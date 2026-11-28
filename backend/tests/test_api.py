@@ -168,3 +168,24 @@ def test_filtered_alerts_summary_search_geometry_status_events_geojson_cap(clien
 def test_unknown_place_returns_404(client):
     response = client.get("/v1/alerts/place", params={"name": "Nowhere"})
     assert response.status_code == 404
+
+
+def test_vercel_entrypoint_and_readonly_tmp_copy(db_path, tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    vercel_tmp_db = tmp_path / "vercel_tmp" / "disaster.db"
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setattr(main, "TMP_DB_PATH", vercel_tmp_db)
+
+    with TestClient(main.app) as c:
+        resp = c.get("/health")
+        assert resp.status_code == 200
+        assert resp.json()["alerts"] == 1
+        assert vercel_tmp_db.exists()
+
+    entry_path = Path(__file__).resolve().parents[2] / "api" / "index.py"
+    spec = importlib.util.spec_from_file_location("vercel_api_index", entry_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.app is main.app

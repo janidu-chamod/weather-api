@@ -5,6 +5,7 @@ venv/
 .env
 .env.*
 *.db
+!backend/disaster.db
 *.db-wal
 *.db-shm
 backend/data/

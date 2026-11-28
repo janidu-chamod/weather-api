@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import shutil
 import sqlite3
 import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
@@ -25,6 +27,7 @@ from seed_places import ensure_schema
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "disaster.db"
+TMP_DB_PATH = Path("/tmp/disaster.db")
 FRONTEND_DIR = BASE_DIR.parent / "frontend"
 
 SEVERITY_RANK = {"high": 0, "low": 1}
@@ -43,8 +46,27 @@ METRIC_FIELDS = (
 )
 
 
+def resolve_runtime_db_path() -> Path:
+    override = os.environ.get("DISASTER_DB_PATH", "").strip()
+    if override:
+        return Path(override)
+
+    source_db = Path(DB_PATH)
+    if os.environ.get("VERCEL") or not os.access(source_db.parent, os.W_OK):
+        target = Path(TMP_DB_PATH)
+        if source_db.exists() and (
+            not target.exists()
+            or source_db.stat().st_mtime > target.stat().st_mtime
+        ):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_db, target)
+            os.chmod(target, 0o644)
+        return target
+    return source_db
+
+
 def get_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    conn = sqlite3.connect(resolve_runtime_db_path(), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000;")
     conn.execute("PRAGMA query_only = ON;")
@@ -53,7 +75,7 @@ def get_db() -> sqlite3.Connection:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    conn = sqlite3.connect(resolve_runtime_db_path(), timeout=10.0)
     conn.row_factory = sqlite3.Row
     ensure_schema(conn)
     conn.commit()
