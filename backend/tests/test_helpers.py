@@ -3,6 +3,14 @@ import sqlite3
 import pymupdf
 
 import extractor
+import places_utils
+
+
+def test_get_gemini_model_default_and_override(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    assert extractor.get_gemini_model() == "gemini-3.8-flash"
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-pro")
+    assert extractor.get_gemini_model() == "gemini-3.8-pro"
 
 
 def test_normalize_name():
@@ -11,9 +19,17 @@ def test_normalize_name():
     assert extractor.normalize_name("Walapane 12") == "walapane"
 
 
+def test_to_utc_timestamp_converts_sri_lanka_time():
+    assert places_utils.to_utc_timestamp("2026-11-27T16:00") == "2026-11-27 10:30:00"
+    assert places_utils.to_utc_timestamp("2026-11-27 23:30") == "2026-11-27 18:00:00"
+    assert places_utils.to_utc_timestamp("2026-11-27T10:30:00Z") == "2026-11-27 10:30:00"
+    assert places_utils.to_utc_timestamp(None) is None
+
+
 def test_verify_snippet():
-    text = "Bulathsinhala and\nPalindanuwara\nLevel 1 (Yellow)"
+    text = "Bulathsinhala and\nPalindanuwara\nLevel 1 (Yellow)\nBadulla\nHaldummulla, Welimada"
     assert extractor.verify_snippet("Bulathsinhala and Palindanuwara", text) == "verified"
+    assert extractor.verify_snippet("Badulla | Haldummulla, Welimada", text) == "verified"
     assert extractor.verify_snippet("Made up village", text) == "unverified_snippet"
 
 
@@ -27,11 +43,16 @@ def test_metric_bounds():
         reason="Test",
         source_snippet="Colombo",
         deaths=4,
+        injured=3,
+        houses_partially_damaged=90,
         rainfall_mm=120.5,
     )
     assert extractor.validate_metric_bounds(item) is None
     item.deaths = 99_999_999
     assert "deaths" in extractor.validate_metric_bounds(item)
+    item.deaths = 0
+    item.injured = -1
+    assert "injured" in extractor.validate_metric_bounds(item)
 
 
 def test_place_resolver(db_path):
@@ -45,7 +66,7 @@ def test_place_resolver(db_path):
     conn.close()
 
 
-def test_ingest_pdf_without_api_key(db_path, tmp_path, monkeypatch):
+def test_ingest_pdf_without_api_key_records_events_and_cache(db_path, tmp_path, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     def forbidden_client():
@@ -66,8 +87,8 @@ def test_ingest_pdf_without_api_key(db_path, tmp_path, monkeypatch):
 
     report = extractor.ExtractedReport.model_validate(
         {
-            "issued_at": "2026-11-27 08:00",
-            "expires_at": None,
+            "issued_at": "2026-11-27 16:00",
+            "expires_at": "2026-11-28 16:00",
             "headline_summary": "Test bulletin",
             "alerts": [
                 {
@@ -86,10 +107,77 @@ def test_ingest_pdf_without_api_key(db_path, tmp_path, monkeypatch):
 
     result = extractor.ingest_pdf(pdf_path, "nbro_landslide", "test://new-bulletin", report=report)
     assert result["status"] == "ingested"
+    assert result["bulletin_type"] == "landslide_ew"
     assert result["alerts_inserted"] == 1
     assert result["unverified_snippets"] == 0
     assert result["rejected"] == []
 
     conn = sqlite3.connect(db_path)
     assert conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] == 2
+    row = conn.execute("SELECT issued_at, expires_at FROM documents WHERE id = ?", (result["document_id"],)).fetchone()
+    assert row == ("2026-11-27 10:30:00", "2026-11-28 10:30:00")
     conn.close()
+
+    assert len(list((tmp_path / "cache").glob("*.json"))) == 1
+
+
+def test_superseding_is_scoped_by_bulletin_type(db_path, tmp_path):
+    def make_pdf(name: str, text: str):
+        p = tmp_path / name
+        d = pymupdf.open()
+        d.new_page().insert_text((72, 72), text)
+        d.save(p)
+        d.close()
+        return p
+
+    adv_pdf = make_pdf("adv.pdf", "THUNDERSTORMS Amber warning\nColombo\nAll DSs\nSevere lightning expected.")
+    adv_report = extractor.ExtractedReport.model_validate(
+        {
+            "issued_at": "2026-11-27 12:01",
+            "expires_at": "2026-11-27 23:30",
+            "bulletin_type": "thunderstorm_advisory",
+            "headline_summary": "Thunderstorm advisory",
+            "alerts": [
+                {
+                    "location_name": "Colombo",
+                    "admin_level": "district",
+                    "hazard": "lightning",
+                    "severity": "high",
+                    "native_level": "Amber",
+                    "reason": "Severe lightning",
+                    "source_snippet": "Colombo",
+                }
+            ],
+        }
+    )
+    fc_pdf = make_pdf("fc.pdf", "Weather Forecast\nWestern\nShowers expected in Western province.")
+    fc_report = extractor.ExtractedReport.model_validate(
+        {
+            "issued_at": "2026-11-27 16:00",
+            "expires_at": None,
+            "bulletin_type": "general_forecast",
+            "headline_summary": "General forecast",
+            "alerts": [
+                {
+                    "location_name": "Western",
+                    "admin_level": "province",
+                    "hazard": "heavy_rain",
+                    "severity": "low",
+                    "native_level": "Showers",
+                    "reason": "Routine forecast",
+                    "source_snippet": "Western",
+                }
+            ],
+        }
+    )
+
+    r1 = extractor.ingest_pdf(adv_pdf, "meteo_advisory", "test://adv", report=adv_report)
+    r2 = extractor.ingest_pdf(fc_pdf, "meteo_advisory", "test://fc", report=fc_report)
+
+    conn = sqlite3.connect(db_path)
+    sup = conn.execute(
+        "SELECT id, is_superseded FROM documents WHERE id IN (?, ?) ORDER BY id",
+        (r1["document_id"], r2["document_id"]),
+    ).fetchall()
+    conn.close()
+    assert sup == [(r1["document_id"], 0), (r2["document_id"], 0)]

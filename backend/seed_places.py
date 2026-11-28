@@ -1,9 +1,10 @@
 import json
-import re
 import sqlite3
 from pathlib import Path
 from shapely.geometry import shape
 from shapely import simplify, to_geojson
+
+from places_utils import normalize_name
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "disaster.db"
@@ -33,12 +34,15 @@ CREATE INDEX IF NOT EXISTS idx_places_level_name ON places(admin_level, normaliz
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_system TEXT NOT NULL,
+    bulletin_type TEXT NOT NULL DEFAULT 'general',
     source_url TEXT UNIQUE,
     content_hash TEXT UNIQUE NOT NULL,
     issued_at DATETIME NOT NULL,
     expires_at DATETIME,
     is_superseded BOOLEAN DEFAULT 0,
-    headline_summary TEXT
+    headline_summary TEXT,
+    headline_summary_si TEXT,
+    headline_summary_ta TEXT
 );
 
 CREATE TABLE IF NOT EXISTS alerts (
@@ -60,11 +64,14 @@ CREATE TABLE IF NOT EXISTS alerts (
     severity TEXT NOT NULL,             -- 'high' | 'low'
     native_level TEXT,
 
-    -- Typed Quantitative Metrics (NULL when not stated; ready for v2 SQL aggregations)
+    -- Typed Quantitative Metrics (NULL when not stated)
     affected_families INTEGER,
     affected_persons INTEGER,
     deaths INTEGER,
+    injured INTEGER,
     missing INTEGER,
+    houses_fully_damaged INTEGER,
+    houses_partially_damaged INTEGER,
     safety_centers INTEGER,
     rainfall_mm REAL,
     water_level_m REAL,
@@ -93,13 +100,54 @@ CREATE TABLE IF NOT EXISTS system_status (
     last_success_at DATETIME,
     status TEXT
 );
+
+CREATE TABLE IF NOT EXISTS alert_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES documents(id),
+    source_system TEXT NOT NULL,
+    bulletin_type TEXT NOT NULL,
+    event_type TEXT NOT NULL,           -- 'new' | 'escalated' | 'deescalated' | 'cleared'
+    admin_level TEXT NOT NULL,
+    p_code TEXT NOT NULL,
+    place_name TEXT NOT NULL,
+    hazard TEXT NOT NULL,
+    previous_severity TEXT,
+    new_severity TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_events_created ON alert_events(created_at DESC);
 """
 
+_MIGRATIONS: dict[str, list[tuple[str, str]]] = {
+    "documents": [
+        ("bulletin_type", "TEXT NOT NULL DEFAULT 'general'"),
+        ("headline_summary_si", "TEXT"),
+        ("headline_summary_ta", "TEXT"),
+    ],
+    "alerts": [
+        ("injured", "INTEGER"),
+        ("houses_fully_damaged", "INTEGER"),
+        ("houses_partially_damaged", "INTEGER"),
+    ],
+}
 
-def normalize_name(name: str) -> str:
-    cleaned = re.sub(r"\(.*?\)", "", name)
-    cleaned = re.sub(r"\s+\d+$", "", cleaned)
-    return re.sub(r"[^a-z0-9]", "", cleaned.lower())
+
+def ensure_schema(conn: sqlite3.Connection) -> None:
+    """Create missing tables/indexes and apply additive column migrations idempotently."""
+    conn.executescript(SCHEMA_SQL)
+    for table, columns in _MIGRATIONS.items():
+        existing = {
+            row[1]
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for col_name, col_def in columns:
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_documents_active "
+        "ON documents(source_system, bulletin_type, is_superseded)"
+    )
 
 
 def get_prop(props: dict, *candidates: str) -> str | None:
@@ -170,7 +218,7 @@ def load_layer(conn: sqlite3.Connection, filepath: Path, admin_level: str):
 
 def main():
     conn = sqlite3.connect(DB_PATH)
-    conn.executescript(SCHEMA_SQL)
+    ensure_schema(conn)
 
     load_layer(conn, DATA_DIR / "lka_admbnda_adm1.geojson", "province")
     load_layer(conn, DATA_DIR / "lka_admbnda_adm2.geojson", "district")

@@ -1,6 +1,7 @@
 """Ingest a PDF using a pre-extracted report JSON (no Gemini API key needed)."""
 
 import argparse
+import json
 from pathlib import Path
 
 from extractor import ExtractedReport, ingest_pdf
@@ -16,9 +17,14 @@ def main():
         choices=("dmc_sitrep", "nbro_landslide", "meteo_advisory"),
     )
     parser.add_argument("--source-url", default=None)
+    parser.add_argument("--bulletin-type", default=None)
     args = parser.parse_args()
 
-    report = ExtractedReport.model_validate_json(Path(args.report).read_text(encoding="utf-8"))
+    payload = json.loads(Path(args.report).read_text(encoding="utf-8"))
+    if args.bulletin_type and not payload.get("bulletin_type"):
+        payload["bulletin_type"] = args.bulletin_type
+
+    report = ExtractedReport.model_validate(payload)
     result = ingest_pdf(
         args.pdf,
         source_system=args.source_system,

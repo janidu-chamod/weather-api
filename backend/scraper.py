@@ -1,3 +1,4 @@
+import inspect
 import logging
 import os
 import sqlite3
@@ -13,6 +14,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 import extractor
+from seed_places import ensure_schema
 
 BASE_URL = "https://www.dmc.gov.lk"
 
@@ -225,8 +227,10 @@ def poll_once(
     fetcher = fetcher or fetch_url
     ingester = ingester or extractor.ingest_pdf
 
-    conn = sqlite3.connect(db_path or extractor.DB_PATH)
+    target_db = db_path or extractor.DB_PATH
+    conn = sqlite3.connect(target_db, timeout=10.0)
     conn.execute("PRAGMA journal_mode=WAL;")
+    ensure_schema(conn)
     try:
         for idx, feed in enumerate(DMC_FEEDS):
             if idx > 0:
@@ -285,11 +289,13 @@ def poll_once(
                             tmp.write(pdf_resp.content)
                             tmp_path = Path(tmp.name)
                         try:
-                            result = ingester(
-                                tmp_path,
-                                source_system=source_system,
-                                source_url=item.url,
-                            )
+                            kwargs = {
+                                "source_system": source_system,
+                                "source_url": item.url,
+                            }
+                            if "db_path" in inspect.signature(ingester).parameters:
+                                kwargs["db_path"] = target_db
+                            result = ingester(tmp_path, **kwargs)
                             logger.info("[%s] Result: %s", source_system, result)
                         finally:
                             tmp_path.unlink(missing_ok=True)

@@ -36,15 +36,24 @@ PLACES = [
 
 def build_test_db(path):
     conn = sqlite3.connect(path)
-    conn.executescript(seed_places.SCHEMA_SQL)
+    seed_places.ensure_schema(conn)
     conn.executemany(f"INSERT INTO places ({PLACE_COLUMNS}) VALUES ({','.join('?' * 13)})", PLACES)
     conn.execute(
         """
         INSERT INTO documents
-            (source_system, source_url, content_hash, issued_at, expires_at, is_superseded, headline_summary)
-        VALUES (?, ?, ?, ?, ?, 0, ?)
+            (source_system, bulletin_type, source_url, content_hash, issued_at, expires_at, is_superseded, headline_summary, headline_summary_si)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
         """,
-        ("nbro_landslide", "test://bulletin", "testhash", "2026-11-27 08:00", "2999-01-01 00:00", "Test bulletin"),
+        (
+            "nbro_landslide",
+            "landslide_ew",
+            "test://bulletin",
+            "testhash",
+            "2026-11-27 02:30:00",
+            "2999-01-01 00:00:00",
+            "Test bulletin",
+            "පරීක්ෂණ නිවේදනය",
+        ),
     )
     conn.execute(
         """
@@ -52,10 +61,11 @@ def build_test_db(path):
             document_id, source_system, admin_level,
             province_pcode, province_name, district_pcode, district_name,
             ds_pcode, ds_name, hazard, severity, native_level,
+            affected_families, injured, houses_partially_damaged,
             reason, source_snippet, verification_status
         ) VALUES (1, 'nbro_landslide', 'ds_division', 'LK1', 'Western', 'LK11', 'Colombo',
                   'LK1127', 'Thimbirigasyaya', 'landslide', 'high', 'Level 2 (Amber)',
-                  'Test reason', 'Thimbirigasyaya', 'verified')
+                  12, 1, 4, 'Test reason', 'Thimbirigasyaya', 'verified')
         """
     )
     conn.commit()
@@ -67,6 +77,7 @@ def db_path(tmp_path, monkeypatch):
     path = tmp_path / "test.db"
     build_test_db(path)
     monkeypatch.setattr(extractor, "DB_PATH", path)
+    monkeypatch.setattr(extractor, "CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(main, "DB_PATH", path)
     return path
 
