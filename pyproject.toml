@@ -1,3 +1,6 @@
 [tool.pytest.ini_options]
 pythonpath = ["backend"]
 testpaths = ["backend/tests"]
+
+[tool.vercel]
+entrypoint = "api/index.py:app"

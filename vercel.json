@@ -1,10 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "version": 2,
-  "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/api/index.py"
+  "framework": "fastapi",
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{backend/main.py,backend/places_utils.py,backend/seed_places.py,backend/disaster.db,frontend/**}"
     }
-  ]
+  }
 }

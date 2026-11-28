@@ -20,4 +20,3 @@ backend/disaster.db-shm
 backend/disaster.db.text
 Dockerfile
 docker-compose.yml
-pyproject.toml
