@@ -2,8 +2,8 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "fastapi",
   "functions": {
-    "api/index.py": {
-      "includeFiles": "{backend/main.py,backend/places_utils.py,backend/seed_places.py,backend/disaster.db,frontend/**}"
+    "api/**/*.py": {
+      "includeFiles": "{backend/disaster.db,frontend/**}"
     }
   }
 }

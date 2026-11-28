@@ -16,14 +16,24 @@ from fastapi.staticfiles import StaticFiles
 from rapidfuzz import fuzz, process
 from shapely import Point, STRtree, from_geojson
 
-from places_utils import (
-    DS_CAPITAL_ALIASES,
-    HAZARD_LABELS,
-    PLACE_ALIASES,
-    SEVERITY_LABELS,
-    normalize_name,
-)
-from seed_places import ensure_schema
+try:
+    from backend.places_utils import (
+        DS_CAPITAL_ALIASES,
+        HAZARD_LABELS,
+        PLACE_ALIASES,
+        SEVERITY_LABELS,
+        normalize_name,
+    )
+    from backend.seed_places import ensure_schema
+except ImportError:
+    from places_utils import (
+        DS_CAPITAL_ALIASES,
+        HAZARD_LABELS,
+        PLACE_ALIASES,
+        SEVERITY_LABELS,
+        normalize_name,
+    )
+    from seed_places import ensure_schema
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "disaster.db"

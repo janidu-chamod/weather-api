@@ -188,4 +188,5 @@ def test_vercel_entrypoint_and_readonly_tmp_copy(db_path, tmp_path, monkeypatch)
     spec = importlib.util.spec_from_file_location("vercel_api_index", entry_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert mod.app is main.app
+    assert mod.app.title == main.app.title
+    assert len(mod.app.routes) == len(main.app.routes)

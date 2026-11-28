@@ -4,7 +4,10 @@ from pathlib import Path
 from shapely.geometry import shape
 from shapely import simplify, to_geojson
 
-from places_utils import normalize_name
+try:
+    from backend.places_utils import normalize_name
+except ImportError:
+    from places_utils import normalize_name
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "disaster.db"
