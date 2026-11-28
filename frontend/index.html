@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sri Lanka Disaster &amp; Weather Alerts</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="pulse-dot" id="healthDot"></span>
+      <div>
+        <h1>Sri Lanka Disaster &amp; Weather Alerts</h1>
+        <p class="subtitle">DMC Situation Reports · NBRO Landslide Warnings · Met Dept Advisories</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <label class="toggle">
+        <input type="checkbox" id="includeExpiredToggle" />
+        <span>Include expired</span>
+      </label>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" class="lang-btn active" data-lang="en">EN</button>
+        <button type="button" class="lang-btn" data-lang="si">සිං</button>
+        <button type="button" class="lang-btn" data-lang="ta">தமிழ்</button>
+      </div>
+      <a class="docs-link" href="/docs" target="_blank" rel="noopener">API Docs</a>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <div class="search-box">
+      <input
+        type="search"
+        id="placeSearchInput"
+        placeholder="Search District or DS Division (e.g. Colombo, Kotmale, Udunuwara)..."
+        autocomplete="off"
+      />
+      <ul id="searchResults" class="search-dropdown hidden"></ul>
+    </div>
+    <div class="filters">
+      <select id="hazardFilter" aria-label="Filter by hazard">
+        <option value="">All Hazards</option>
+        <option value="flood">Flood</option>
+        <option value="landslide">Landslide</option>
+        <option value="heavy_rain">Heavy Rain</option>
+        <option value="lightning">Severe Lightning</option>
+        <option value="strong_wind">Strong Wind</option>
+      </select>
+      <select id="severityFilter" aria-label="Filter by severity">
+        <option value="">All Severities</option>
+        <option value="high">High Severity Only</option>
+        <option value="low">Low / Advisory Only</option>
+      </select>
+      <button type="button" id="resetViewBtn" class="btn-secondary">Reset Selection</button>
+    </div>
+  </section>
+
+  <section class="kpi-grid" id="kpiGrid">
+    <div class="kpi-card">
+      <span class="kpi-label">Active Alerts</span>
+      <strong class="kpi-value" id="kpiTotalAlerts">—</strong>
+    </div>
+    <div class="kpi-card kpi-danger">
+      <span class="kpi-label">High Severity</span>
+      <strong class="kpi-value" id="kpiHighAlerts">—</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Affected Families</span>
+      <strong class="kpi-value" id="kpiFamilies">—</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Deaths / Injured</span>
+      <strong class="kpi-value" id="kpiCasualties">—</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Houses Damaged</span>
+      <strong class="kpi-value" id="kpiHouses">—</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Feed Status</span>
+      <strong class="kpi-value" id="kpiFeedStatus">—</strong>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <section class="map-panel">
+      <div id="map"></div>
+      <div class="map-banner" id="mapBanner">
+        Click anywhere on Sri Lanka to query exact coordinates via <code>/v1/alerts/point</code>.
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-tab="alerts">Alerts (<span id="alertTabCount">0</span>)</button>
+        <button type="button" class="tab-btn" data-tab="events">Events</button>
+        <button type="button" class="tab-btn" data-tab="sources">Sources &amp; Audit</button>
+      </div>
+
+      <div id="tab-alerts" class="tab-content active">
+        <div id="selectionHeader" class="selection-header hidden"></div>
+        <div id="alertsList" class="cards-list"></div>
+      </div>
+
+      <div id="tab-events" class="tab-content">
+        <div id="eventsList" class="cards-list"></div>
+      </div>
+
+      <div id="tab-sources" class="tab-content">
+        <div id="sourcesList" class="cards-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

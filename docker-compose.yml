@@ -1,0 +1,22 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/disaster.db:/app/backend/disaster.db
+      - ./backend/cache:/app/backend/cache
+    environment:
+      - PYTHONPATH=/app/backend
+
+  scraper:
+    build: .
+    command: ["python", "backend/scraper.py", "--loop"]
+    volumes:
+      - ./backend/disaster.db:/app/backend/disaster.db
+      - ./backend/cache:/app/backend/cache
+    environment:
+      - PYTHONPATH=/app/backend
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}

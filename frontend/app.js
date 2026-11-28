@@ -1,0 +1,319 @@
+const state = {
+  lang: "en",
+  includeExpired: false,
+  hazard: "",
+  severity: "",
+  selectedLocationLabel: null,
+  selectedAlerts: null,
+  map: null,
+  geoLayer: null,
+  highlightLayer: null,
+  marker: null,
+};
+
+function esc(value) {
+  const div = document.createElement("div");
+  div.textContent = value == null ? "" : String(value);
+  return div.innerHTML;
+}
+
+async function fetchJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+function initMap() {
+  if (typeof L === "undefined") {
+    document.getElementById("map").innerHTML =
+      '<div style="padding:1.5rem;color:#93a4c3;">Leaflet failed to load (offline mode). List &amp; search still work.</div>';
+    return;
+  }
+  state.map = L.map("map").setView([7.8731, 80.7718], 8);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    attribution: "&copy; OpenStreetMap contributors",
+  }).addTo(state.map);
+
+  state.geoLayer = L.geoJSON([], {
+    style: (feature) => {
+      const isHigh = feature.properties?.severity === "high";
+      return {
+        color: isHigh ? "#ef4444" : "#f59e0b",
+        weight: 2,
+        fillOpacity: isHigh ? 0.35 : 0.2,
+      };
+    },
+    onEachFeature: (feature, layer) => {
+      const p = feature.properties || {};
+      layer.bindPopup(
+        `<strong>${esc(p.place)}</strong><br/>${esc(p.hazard_label)} (${esc(p.native_level)})<br/>${esc(p.reason)}`
+      );
+    },
+  }).addTo(state.map);
+
+  state.highlightLayer = L.geoJSON([], {
+    style: { color: "#38bdf8", weight: 3, fillOpacity: 0.15 },
+  }).addTo(state.map);
+
+  state.map.on("click", async (ev) => {
+    const { lat, lng } = ev.latlng;
+    await queryPoint(lat.toFixed(4), lng.toFixed(4));
+  });
+}
+
+function formatMetricsChips(metrics) {
+  if (!metrics || Object.keys(metrics).length === 0) return "";
+  const labels = {
+    affected_families: "Families",
+    affected_persons: "People",
+    deaths: "Deaths",
+    injured: "Injured",
+    missing: "Missing",
+    houses_fully_damaged: "Houses Full",
+    houses_partially_damaged: "Houses Part",
+    safety_centers: "Safety Centers",
+    rainfall_mm: "Rain (mm)",
+    water_level_m: "Water (m)",
+  };
+  return `<div class="metrics-row">${Object.entries(metrics)
+    .map(([k, v]) => `<span class="metric-chip">${esc(labels[k] || k)}: <strong>${esc(v)}</strong></span>`)
+    .join("")}</div>`;
+}
+
+function renderAlerts(alerts, selectionLabel = null) {
+  const listEl = document.getElementById("alertsList");
+  const headerEl = document.getElementById("selectionHeader");
+  document.getElementById("alertTabCount").textContent = String(alerts.length);
+
+  if (selectionLabel) {
+    headerEl.textContent = selectionLabel;
+    headerEl.classList.remove("hidden");
+  } else {
+    headerEl.classList.add("hidden");
+  }
+
+  if (!alerts.length) {
+    listEl.innerHTML = '<div class="alert-card">No matching alerts for the current filter/selection.</div>';
+    return;
+  }
+
+  listEl.innerHTML = alerts
+    .map(
+      (a) => `
+      <article class="alert-card sev-${esc(a.severity)}">
+        <div class="card-header">
+          <span class="card-title">${esc(a.place)} <small style="color:var(--muted)">(${esc(a.admin_level)})</small></span>
+          <span class="badge ${esc(a.severity)}">${esc(a.hazard_label || a.hazard)} · ${esc(a.severity_label || a.severity)}</span>
+        </div>
+        <div class="card-meta">
+          ${esc(a.native_level)} · ${esc(a.source_system)}/${esc(a.bulletin_type)} ·
+          ${esc(a.issued_at)}${a.expires_at ? ` → ${esc(a.expires_at)}` : ""} ·
+          <span>${esc(a.verification_status)}</span>
+        </div>
+        <p class="card-reason">${esc(a.reason)}</p>
+        ${formatMetricsChips(a.metrics)}
+      </article>`
+    )
+    .join("");
+}
+
+async function loadSummaryAndStatus() {
+  const [summary, status, events] = await Promise.all([
+    fetchJson("/v1/summary"),
+    fetchJson("/v1/status"),
+    fetchJson("/v1/events?limit=25"),
+  ]);
+
+  document.getElementById("kpiTotalAlerts").textContent = summary.total_alerts;
+  document.getElementById("kpiHighAlerts").textContent = summary.high_severity_count;
+  document.getElementById("kpiFamilies").textContent = summary.totals.affected_families;
+  document.getElementById("kpiCasualties").textContent =
+    `${summary.totals.deaths} / ${summary.totals.injured}`;
+  document.getElementById("kpiHouses").textContent =
+    summary.totals.houses_fully_damaged + summary.totals.houses_partially_damaged;
+
+  const dataStatus = status.meta?.data_status || "unknown";
+  document.getElementById("kpiFeedStatus").textContent = dataStatus;
+  document.getElementById("healthDot").classList.toggle("degraded", dataStatus === "degraded");
+
+  const sourcesEl = document.getElementById("sourcesList");
+  const sourceCards = Object.entries(status.meta?.sources || {}).map(
+    ([name, info]) => `
+      <div class="alert-card">
+        <div class="card-header">
+          <span class="card-title">${esc(name)}</span>
+          <span class="badge ${info.status === "live" ? "live" : "low"}">${esc(info.status)}</span>
+        </div>
+        <div class="card-meta">
+          Checked: ${esc(info.last_checked_at || "—")}<br/>
+          Last success: ${esc(info.last_success_at || "—")}
+        </div>
+      </div>`
+  );
+  const auditNote = `<div class="alert-card"><strong>Audit Rejected Rows:</strong> ${esc(status.audit_rejected_count)}</div>`;
+  sourcesEl.innerHTML = sourceCards.join("") + auditNote;
+
+  const eventsEl = document.getElementById("eventsList");
+  eventsEl.innerHTML = events.events.length
+    ? events.events
+        .map(
+          (ev) => `
+          <div class="alert-card">
+            <div class="card-header">
+              <span class="card-title">${esc(ev.place_name)} (${esc(ev.hazard)})</span>
+              <span class="badge">${esc(ev.event_type)}</span>
+            </div>
+            <div class="card-meta">${esc(ev.source_system)}/${esc(ev.bulletin_type)} · ${esc(ev.created_at)}</div>
+          </div>`
+        )
+        .join("")
+    : '<div class="alert-card">No alert transition events recorded yet.</div>';
+}
+
+async function refreshMapAndAlerts() {
+  const params = new URLSearchParams({ lang: state.lang });
+  if (state.includeExpired) params.set("include_expired", "true");
+  if (state.hazard) params.set("hazard", state.hazard);
+  if (state.severity) params.set("severity", state.severity);
+
+  const [alertsRes, geoRes] = await Promise.all([
+    fetchJson(`/v1/alerts?${params.toString()}`),
+    fetchJson(`/v1/alerts/geojson?${params.toString()}`),
+  ]);
+
+  if (state.geoLayer) {
+    state.geoLayer.clearLayers();
+    state.geoLayer.addData(geoRes);
+  }
+  if (!state.selectedLocationLabel) {
+    renderAlerts(alertsRes.alerts, null);
+  }
+}
+
+async function queryPoint(lat, lon) {
+  const banner = document.getElementById("mapBanner");
+  try {
+    const data = await fetchJson(`/v1/alerts/point?lat=${lat}&lon=${lon}&lang=${state.lang}`);
+    const loc = data.resolved_location;
+    banner.textContent = `Point (${lat}, ${lon}) → ${loc.ds_division} DS (${loc.district} District, ${loc.province} Province)`;
+    state.selectedLocationLabel = `${loc.ds_division} DS (${loc.district})`;
+    renderAlerts(data.alerts, `Selected coordinate: ${state.selectedLocationLabel}`);
+
+    if (state.map) {
+      if (state.marker) state.map.removeLayer(state.marker);
+      state.marker = L.marker([lat, lon]).addTo(state.map);
+      const geom = await fetchJson(`/v1/places/${encodeURIComponent(loc.ds_pcode)}/geometry`);
+      state.highlightLayer.clearLayers();
+      state.highlightLayer.addData(geom);
+    }
+  } catch (err) {
+    banner.textContent = `Point (${lat}, ${lon}): ${err.message}`;
+  }
+}
+
+async function selectPlace(place) {
+  document.getElementById("searchResults").classList.add("hidden");
+  document.getElementById("placeSearchInput").value = place.name;
+
+  if (place.admin_level === "province") {
+    const data = await fetchJson(`/v1/alerts/province?name=${encodeURIComponent(place.name)}&lang=${state.lang}`);
+    state.selectedLocationLabel = `${data.resolved_province.name} Province`;
+    renderAlerts(data.alerts, `Selected province: ${state.selectedLocationLabel}`);
+  } else {
+    const data = await fetchJson(`/v1/alerts/place?name=${encodeURIComponent(place.name)}&lang=${state.lang}`);
+    state.selectedLocationLabel = `${data.resolved_location.name} (${data.resolved_location.admin_level})`;
+    renderAlerts(data.alerts, `Selected place: ${state.selectedLocationLabel}`);
+  }
+
+  if (state.map && state.highlightLayer) {
+    const geom = await fetchJson(`/v1/places/${encodeURIComponent(place.p_code)}/geometry`);
+    state.highlightLayer.clearLayers();
+    state.highlightLayer.addData(geom);
+    const bounds = state.highlightLayer.getBounds();
+    if (bounds.isValid()) state.map.fitBounds(bounds, { maxZoom: 11 });
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".lang-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".lang-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.lang = btn.dataset.lang;
+      refreshMapAndAlerts();
+    });
+  });
+
+  document.getElementById("includeExpiredToggle").addEventListener("change", (e) => {
+    state.includeExpired = e.target.checked;
+    state.selectedLocationLabel = null;
+    refreshMapAndAlerts();
+  });
+
+  document.getElementById("hazardFilter").addEventListener("change", (e) => {
+    state.hazard = e.target.value;
+    state.selectedLocationLabel = null;
+    refreshMapAndAlerts();
+  });
+
+  document.getElementById("severityFilter").addEventListener("change", (e) => {
+    state.severity = e.target.value;
+    state.selectedLocationLabel = null;
+    refreshMapAndAlerts();
+  });
+
+  document.getElementById("resetViewBtn").addEventListener("click", () => {
+    state.selectedLocationLabel = null;
+    document.getElementById("placeSearchInput").value = "";
+    if (state.highlightLayer) state.highlightLayer.clearLayers();
+    if (state.marker && state.map) state.map.removeLayer(state.marker);
+    if (state.map) state.map.setView([7.8731, 80.7718], 8);
+    refreshMapAndAlerts();
+  });
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+    });
+  });
+
+  let searchTimer = null;
+  const input = document.getElementById("placeSearchInput");
+  const dropdown = document.getElementById("searchResults");
+  input.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    const q = input.value.trim();
+    if (!q) {
+      dropdown.classList.add("hidden");
+      return;
+    }
+    searchTimer = setTimeout(async () => {
+      const data = await fetchJson(`/v1/places/search?q=${encodeURIComponent(q)}&limit=8`);
+      if (!data.results.length) {
+        dropdown.classList.add("hidden");
+        return;
+      }
+      dropdown.innerHTML = "";
+      data.results.forEach((p) => {
+        const li = document.createElement("li");
+        li.textContent = `${p.name} — ${p.admin_level}${p.district ? `, ${p.district}` : ""}`;
+        li.addEventListener("click", () => selectPlace(p));
+        dropdown.appendChild(li);
+      });
+      dropdown.classList.remove("hidden");
+    }, 180);
+  });
+}
+
+(async function main() {
+  initMap();
+  bindEvents();
+  await Promise.all([loadSummaryAndStatus(), refreshMapAndAlerts()]);
+})();
