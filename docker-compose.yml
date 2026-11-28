@@ -17,6 +17,9 @@ services:
       - ./backend/cache:/app/backend/cache
     environment:
       - PYTHONPATH=/app/backend
+      - LLM_PROVIDER=${LLM_PROVIDER:-auto}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}

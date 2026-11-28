@@ -31,17 +31,60 @@ CACHE_DIR = BASE_DIR / "cache"
 logger = logging.getLogger(__name__)
 
 
+# ==============================================================================
+# LLM Configuration
+# You can paste your API keys directly below, or override via environment vars:
+#   LLM_PROVIDER ("auto" | "openrouter" | "gemini")
+#   OPENROUTER_API_KEY, OPENROUTER_MODEL
+#   GEMINI_API_KEY, GEMINI_MODEL
+# Note: Do not commit real API keys to git if pasting them here.
+# ==============================================================================
+LLM_PROVIDER: str = "openrouter"
+
+OPENROUTER_API_KEY: str = ""
+OPENROUTER_MODEL: str = "openrouter/free"
+OPENROUTER_API_URL: str = "https://openrouter.ai/api/v1/chat/completions"
+
+GEMINI_API_KEY: str = ""
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+
+
+def get_openrouter_api_key() -> str:
+    return os.environ.get("OPENROUTER_API_KEY", "").strip() or OPENROUTER_API_KEY.strip()
+
+
+def get_openrouter_model() -> str:
+    return os.environ.get("OPENROUTER_MODEL", "").strip() or OPENROUTER_MODEL.strip() or "openrouter/free"
+
+
+def get_gemini_api_key() -> str:
+    return os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY.strip()
 
 
 def get_gemini_model() -> str:
     return os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
 
 
+def get_llm_provider() -> str:
+    configured = (os.environ.get("LLM_PROVIDER", "").strip() or LLM_PROVIDER).lower()
+    if configured in ("openrouter", "gemini"):
+        return configured
+    if get_openrouter_api_key():
+        return "openrouter"
+    if get_gemini_api_key():
+        return "gemini"
+    raise RuntimeError(
+        "No LLM API key configured. Paste OPENROUTER_API_KEY or GEMINI_API_KEY in extractor.py "
+        "or set them as environment variables."
+    )
+
+
 def get_genai_client() -> genai.Client:
-    api_key = os.environ.get("GEMINI_API_KEY")
+    api_key = get_gemini_api_key()
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
+        raise RuntimeError(
+            "GEMINI_API_KEY is not set. Paste it in extractor.py or set the GEMINI_API_KEY env var."
+        )
     return genai.Client(api_key=api_key)
 
 
@@ -422,6 +465,91 @@ def _persist_cache(
         logger.warning("Failed to persist ingestion cache for %s", content_hash)
 
 
+def _strip_json_fences(text: str) -> str:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
+    return cleaned.strip()
+
+
+def extract_with_openrouter(raw_text: str, source_system: str) -> ExtractedReport:
+    api_key = get_openrouter_api_key()
+    if not api_key:
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is not set. Paste it in extractor.py or set the OPENROUTER_API_KEY env var."
+        )
+
+    schema_json = json.dumps(ExtractedReport.model_json_schema(), ensure_ascii=False)
+    system_prompt = (
+        f"{SYSTEM_INSTRUCTION.strip()}\n\n"
+        "Return ONLY a single valid JSON object (no markdown fences, no commentary) conforming strictly "
+        f"to this JSON Schema:\n{schema_json}"
+    )
+    user_prompt = f"Extract disaster alert data from this {source_system} document:\n\n{raw_text}"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com/open-civic-sl/weather-api",
+        "X-Title": "Sri Lanka Disaster & Weather Alerts API",
+    }
+    base_payload = {
+        "model": get_openrouter_model(),
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.0,
+    }
+
+    payload_with_fmt = {**base_payload, "response_format": {"type": "json_object"}}
+    resp = httpx.post(OPENROUTER_API_URL, headers=headers, json=payload_with_fmt, timeout=60.0)
+    if resp.status_code == 400 and "response_format" in resp.text.lower():
+        resp = httpx.post(OPENROUTER_API_URL, headers=headers, json=base_payload, timeout=60.0)
+    if resp.status_code >= 400:
+        logger.error("OpenRouter API error (%s): %s", resp.status_code, resp.text)
+    resp.raise_for_status()
+
+    data = resp.json()
+    content = data["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return ExtractedReport.model_validate_json(_strip_json_fences(content))
+
+
+def extract_with_gemini(raw_text: str, source_system: str) -> ExtractedReport:
+    client = get_genai_client()
+    response = client.models.generate_content(
+        model=get_gemini_model(),
+        contents=f"Extract disaster alert data from this {source_system} document:\n\n{raw_text}",
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=ExtractedReport,
+            temperature=0.0,
+        ),
+    )
+    return ExtractedReport.model_validate_json(response.text)
+
+
+def extract_report(raw_text: str, source_system: str) -> ExtractedReport:
+    configured = (os.environ.get("LLM_PROVIDER", "").strip() or LLM_PROVIDER).lower()
+    provider = get_llm_provider()
+    if provider == "openrouter":
+        try:
+            return extract_with_openrouter(raw_text, source_system)
+        except Exception:
+            if configured == "auto" and get_gemini_api_key():
+                logger.warning("OpenRouter extraction failed; falling back to Gemini", exc_info=True)
+                return extract_with_gemini(raw_text, source_system)
+            raise
+    return extract_with_gemini(raw_text, source_system)
+
+
 _UNSET = object()
 
 
@@ -452,18 +580,7 @@ def ingest_pdf(
         return {"status": "skipped_duplicate", "document_id": existing[0]}
 
     if report is None:
-        client = get_genai_client()
-        response = client.models.generate_content(
-            model=get_gemini_model(),
-            contents=f"Extract disaster alert data from this {source_system} document:\n\n{raw_text}",
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                response_mime_type="application/json",
-                response_schema=ExtractedReport,
-                temperature=0.0,
-            ),
-        )
-        report = ExtractedReport.model_validate_json(response.text)
+        report = extract_report(raw_text, source_system)
 
     bulletin_type = report.bulletin_type or infer_bulletin_type(
         source_system, source_url, report.headline_summary, raw_text

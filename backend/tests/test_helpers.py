@@ -13,6 +13,67 @@ def test_get_gemini_model_default_and_override(monkeypatch):
     assert extractor.get_gemini_model() == "gemini-3.8-pro"
 
 
+def test_in_file_api_keys_and_provider_selection(monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.setattr(extractor, "LLM_PROVIDER", "auto")
+    monkeypatch.setattr(extractor, "OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setattr(extractor, "GEMINI_API_KEY", "gm-test")
+
+    assert extractor.get_openrouter_api_key() == "sk-or-test"
+    assert extractor.get_gemini_api_key() == "gm-test"
+    assert extractor.get_llm_provider() == "openrouter"
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    assert extractor.get_llm_provider() == "gemini"
+
+
+def test_openrouter_extraction_and_auto_fallback_to_gemini(monkeypatch):
+    sample_json = (
+        '```json\n'
+        '{"issued_at": "2026-11-27 10:00", "expires_at": null, '
+        '"headline_summary": "Ok", "alerts": []}\n'
+        '```'
+    )
+
+    class FakeResp:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": sample_json}}]}
+
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.setattr(extractor, "LLM_PROVIDER", "auto")
+    monkeypatch.setattr(extractor, "OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setattr(extractor, "GEMINI_API_KEY", "gm-test")
+    monkeypatch.setattr(extractor.httpx, "post", lambda *a, **kw: FakeResp())
+
+    report = extractor.extract_report("Some PDF text", "dmc_sitrep")
+    assert report.headline_summary == "Ok"
+
+    # When OpenRouter errors in auto mode and Gemini key exists, fall back to Gemini.
+    def boom(*a, **kw):
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(extractor.httpx, "post", boom)
+    monkeypatch.setattr(
+        extractor,
+        "extract_with_gemini",
+        lambda raw, src: extractor.ExtractedReport(
+            issued_at="2026-11-27 10:00",
+            headline_summary="Gemini fallback",
+            alerts=[],
+        ),
+    )
+    fallback_report = extractor.extract_report("Some PDF text", "dmc_sitrep")
+    assert fallback_report.headline_summary == "Gemini fallback"
+
+
 def test_normalize_name():
     assert extractor.normalize_name("Ganga Ihala Korale") == "gangaihalakorale"
     assert extractor.normalize_name("Kotmale East (Stage 2)") == "kotmaleeast"
