@@ -27,6 +27,31 @@ def test_health(client):
     assert data["active_alerts"] == 1
 
 
+def test_status_exposes_feed_failure_reason(client, db_path):
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        INSERT INTO system_status
+            (source_system, last_checked_at, last_success_at, status, last_error)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            "nbro_landslide",
+            "2026-11-28 13:35:00",
+            "2026-11-27 13:05:00",
+            "degraded",
+            "ValueError: AI returned bad JSON",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    data = client.get("/v1/status").json()
+    source = data["meta"]["sources"]["nbro_landslide"]
+    assert source["status"] == "degraded"
+    assert source["last_error"] == "ValueError: AI returned bad JSON"
+
+
 def test_all_high_warnings_includes_metrics(client):
     response = client.get("/v1/alerts/all")
     assert response.status_code == 200

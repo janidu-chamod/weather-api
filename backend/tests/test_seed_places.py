@@ -40,6 +40,20 @@ def test_schema_creates_expected_tables(conn):
     assert {"places", "documents", "alerts", "audit_rejected", "system_status"} <= tables
 
 
+def test_ensure_schema_adds_status_reason_to_legacy_db(tmp_path):
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE system_status (source_system TEXT PRIMARY KEY, status TEXT)"
+    )
+    conn.commit()
+
+    seed_places.ensure_schema(conn)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(system_status)")}
+    assert "last_error" in columns
+    conn.close()
+
+
 def test_get_prop_honours_candidate_order():
     props = {"ADM1_PCODE": "LK1", "adm1_pcode": "LK9", "adm1_name": "Western"}
     assert seed_places.get_prop(props, "adm1_pcode", "ADM1_PCODE") == "LK9"

@@ -8,18 +8,22 @@ import places_utils
 
 def test_get_gemini_model_default_and_override(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    assert extractor.get_gemini_model() == "gemini-3.8-flash"
+    assert extractor.get_gemini_model() == "gemini-3.5-flash-lite"
     monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-pro")
     assert extractor.get_gemini_model() == "gemini-3.8-pro"
 
 
-def test_in_file_api_keys_and_provider_selection(monkeypatch):
+def test_api_keys_are_env_only_and_provider_selection(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.setattr(extractor, "LLM_PROVIDER", "auto")
-    monkeypatch.setattr(extractor, "OPENROUTER_API_KEY", "sk-or-test")
-    monkeypatch.setattr(extractor, "GEMINI_API_KEY", "gm-test")
+
+    assert not hasattr(extractor, "OPENROUTER_API_KEY")
+    assert not hasattr(extractor, "GEMINI_API_KEY")
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-test")
 
     assert extractor.get_openrouter_api_key() == "sk-or-test"
     assert extractor.get_gemini_api_key() == "gm-test"
@@ -49,8 +53,8 @@ def test_openrouter_extraction_and_auto_fallback_to_gemini(monkeypatch):
 
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.setattr(extractor, "LLM_PROVIDER", "auto")
-    monkeypatch.setattr(extractor, "OPENROUTER_API_KEY", "sk-or-test")
-    monkeypatch.setattr(extractor, "GEMINI_API_KEY", "gm-test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-test")
     monkeypatch.setattr(extractor.httpx, "post", lambda *a, **kw: FakeResp())
 
     report = extractor.extract_report("Some PDF text", "dmc_sitrep")
@@ -242,3 +246,115 @@ def test_superseding_is_scoped_by_bulletin_type(db_path, tmp_path):
     ).fetchall()
     conn.close()
     assert sup == [(r1["document_id"], 0), (r2["document_id"], 0)]
+
+
+def test_openrouter_retries_rate_limited_requests(monkeypatch):
+    import httpx
+
+    calls = []
+
+    class FakeResp:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"issued_at": "2026-11-27 10:00", "headline_summary": "Ok", "alerts": []}'
+                        }
+                    }
+                ]
+            }
+
+    class RateLimitedResp:
+        status_code = 429
+        text = "rate limited"
+
+        def raise_for_status(self):
+            request = httpx.Request("POST", extractor.OPENROUTER_API_URL)
+            raise httpx.HTTPStatusError(
+                "rate limited", request=request, response=httpx.Response(429, request=request)
+            )
+
+    def flaky_post(*args, **kwargs):
+        calls.append(1)
+        return RateLimitedResp() if len(calls) == 1 else FakeResp()
+
+    monkeypatch.setenv("LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setattr(extractor, "LLM_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(extractor, "LLM_RETRY_BACKOFF_SEC", 0)
+    monkeypatch.setattr(extractor.httpx, "post", flaky_post)
+
+    report = extractor.extract_report("Some PDF text", "dmc_sitrep")
+    assert report.headline_summary == "Ok"
+    assert len(calls) == 2
+
+
+def test_scanned_pdf_uses_gemini_vision(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                text='{"issued_at": "2026-11-27 16:00", "headline_summary": "Scanned PDF", "alerts": []}'
+            )
+
+    class FakeClient:
+        models = FakeModels()
+
+    monkeypatch.setattr(extractor, "get_gemini_api_key", lambda: "gm-test")
+    monkeypatch.setattr(extractor, "get_genai_client", lambda: FakeClient())
+
+    report = extractor.extract_report_from_pdf(b"%PDF-1.4 scanned", "", "nbro_landslide")
+    assert report.headline_summary == "Scanned PDF"
+    assert "scanned" in calls[0]["contents"][0].lower()
+    assert len(calls[0]["contents"]) == 2
+
+
+def test_nbro_timestamp_helpers():
+    assert extractor.parse_report_timestamp("28-11-2026, 16:00 hrs") == "2026-11-28 10:30:00"
+    assert extractor.parse_report_timestamp("not a date") is None
+    issued, expires = extractor.validity_period_from_text(
+        "Validity Period: From 16:00 hrs on 28.11.2026 To 16:00 hrs on 29.11.2026"
+    )
+    assert (issued, expires) == ("2026-11-28 10:30:00", "2026-11-29 10:30:00")
+
+
+def test_ingest_uses_validity_header_fallback(db_path, tmp_path):
+    pdf_path = tmp_path / "validity.pdf"
+    doc = pymupdf.open()
+    doc.new_page().insert_text(
+        (72, 72),
+        "Landslide Early Warning\n"
+        "Validity Period: From 16:00 hrs on 28.11.2026 To 16:00 hrs on 29.11.2026\n",
+    )
+    doc.save(pdf_path)
+    doc.close()
+
+    report = extractor.ExtractedReport.model_validate(
+        {
+            "issued_at": "28-11-2026, 16:00 hrs",
+            "expires_at": None,
+            "headline_summary": "NBRO bulletin",
+            "alerts": [],
+        }
+    )
+    result = extractor.ingest_pdf(
+        pdf_path, "nbro_landslide", "test://validity", report=report
+    )
+    conn = sqlite3.connect(db_path)
+    row = conn.execute(
+        "SELECT issued_at, expires_at FROM documents WHERE id = ?",
+        (result["document_id"],),
+    ).fetchone()
+    conn.close()
+    assert row == ("2026-11-28 10:30:00", "2026-11-29 10:30:00")

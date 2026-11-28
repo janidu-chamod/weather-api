@@ -169,7 +169,8 @@ def health() -> dict:
 
 def get_meta(conn: sqlite3.Connection) -> dict:
     rows = conn.execute(
-        "SELECT source_system, last_checked_at, last_success_at, status FROM system_status"
+        "SELECT source_system, last_checked_at, last_success_at, status, last_error "
+        "FROM system_status"
     ).fetchall()
     if not rows:
         return {"data_status": "seeded_or_local", "sources": {}}
@@ -179,6 +180,7 @@ def get_meta(conn: sqlite3.Connection) -> dict:
             "last_checked_at": r["last_checked_at"],
             "last_success_at": r["last_success_at"],
             "status": r["status"],
+            "last_error": _row_get(r, "last_error"),
         }
         for r in rows
     }

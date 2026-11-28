@@ -252,6 +252,109 @@ def test_fetch_url_does_not_retry_client_errors(monkeypatch):
     assert attempts["count"] == 1
 
 
+def test_status_reason_is_recorded_for_degraded_feed(scraper_db, monkeypatch):
+    feed_url = one_feed(monkeypatch)
+    scraper.poll_once(
+        db_path=scraper_db,
+        fetcher=lambda url: SimpleNamespace(text=FILTER_TABLE),
+        ingester=lambda *a, **kw: None,
+        sleep=lambda _: None,
+    )
+    conn = sqlite3.connect(scraper_db)
+    assert conn.execute("SELECT status, last_error FROM system_status").fetchone() == (
+        "degraded",
+        "No eligible English PDF found in feed",
+    )
+    conn.close()
+
+
+def test_extract_pdf_links_accepts_download_task_links():
+    html = report_table(
+        [("Weather Forecast", "2026-11-27", "16:00", "index.php?task=download&id=7")]
+    )
+    items = scraper.extract_pdf_links(html)
+    assert len(items) == 1
+    assert items[0].url == "https://www.dmc.gov.lk/index.php?task=download&id=7"
+
+
+def test_poll_once_rejects_non_pdf_payloads(scraper_db, monkeypatch):
+    feed_url = one_feed(monkeypatch)
+    html = feed_page([("Weather Forecast", "2026-11-27", "16:00", "/images/1600.pdf")])
+    ingested = []
+
+    def fake_fetch(url):
+        if url == feed_url:
+            return SimpleNamespace(text=html)
+        return SimpleNamespace(content=b"<html>not a pdf</html>")
+
+    def fake_ingest(path, *, source_system, source_url):
+        ingested.append(source_url)
+
+    scraper.poll_once(
+        db_path=scraper_db,
+        fetcher=fake_fetch,
+        ingester=fake_ingest,
+        sleep=lambda _: None,
+    )
+
+    assert ingested == []
+    assert status_of(scraper_db) == "degraded"
+    conn = sqlite3.connect(scraper_db)
+    reason = conn.execute("SELECT last_error FROM system_status").fetchone()[0]
+    conn.close()
+    assert "not a valid PDF" in reason
+
+
+def test_poll_once_routes_bulletin_type_from_title(scraper_db, monkeypatch):
+    one_feed(monkeypatch)
+    html = feed_page(
+        [("Thunderstorm Advisory", "2026-11-27", "16:00", "/images/1600.pdf")]
+    )
+    seen = []
+
+    def fake_fetch(url):
+        if url.endswith("feed"):
+            return SimpleNamespace(text=html)
+        return SimpleNamespace(content=b"%PDF-fake")
+
+    def fake_ingest(path, *, source_system, source_url, bulletin_type=None):
+        seen.append(bulletin_type)
+
+    scraper.poll_once(
+        db_path=scraper_db,
+        fetcher=fake_fetch,
+        ingester=fake_ingest,
+        sleep=lambda _: None,
+    )
+
+    assert seen == ["thunderstorm_advisory"]
+    assert status_of(scraper_db) == "live"
+    assert scraper.resolve_bulletin_type("dmc_sitrep", "Drought Situation Report") == "drought_sitrep"
+
+
+def test_check_feeds_is_a_read_only_dry_run(scraper_db, monkeypatch, capsys):
+    import io
+    from contextlib import redirect_stdout
+
+    one_feed(monkeypatch)
+    html = feed_page([("Weather Forecast", "2026-11-27", "16:00", "/images/1600.pdf")])
+    out = io.StringIO()
+    with redirect_stdout(out):
+        summary = scraper.check_feeds(
+            db_path=scraper_db,
+            fetcher=lambda url: SimpleNamespace(text=html),
+            sleep=lambda _: None,
+        )
+
+    assert summary["meteo_advisory"]["found"] == 1
+    assert len(summary["meteo_advisory"]["new"]) == 1
+    assert "NEW" in out.getvalue()
+    conn = sqlite3.connect(scraper_db)
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM system_status").fetchone()[0] == 0
+    conn.close()
+
+
 def test_fetch_url_respects_insecure_tls_opt_in(monkeypatch):
     monkeypatch.setenv("DMC_INSECURE_TLS", "1")
     client_kwargs = []

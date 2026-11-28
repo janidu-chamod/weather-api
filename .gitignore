@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .env
 .env.*
+!.env.example
 *.db
 !backend/disaster.db
 *.db-wal

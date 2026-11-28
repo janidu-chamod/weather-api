@@ -32,6 +32,7 @@ DS_CAPITAL_ALIASES: dict[str, list[str]] = {
 
 BULLETIN_TYPES = (
     "sitrep",
+    "drought_sitrep",
     "landslide_ew",
     "general_forecast",
     "heavy_rain_advisory",

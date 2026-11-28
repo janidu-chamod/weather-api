@@ -133,6 +133,9 @@ _MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("houses_fully_damaged", "INTEGER"),
         ("houses_partially_damaged", "INTEGER"),
     ],
+    "system_status": [
+        ("last_error", "TEXT"),
+    ],
 }
 
 
