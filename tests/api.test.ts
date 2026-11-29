@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { createApp } from "../src/app.js";
 import { DisasterStore } from "../src/store.js";
@@ -272,4 +275,42 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
       delete process.env.INGEST_API_TOKEN;
     }
   });
+});
+
+test("Vercel serverless entrypoint api/index.ts serves dashboard, static assets, and API from seed", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-api-vercel-"));
+  const prevVercel = process.env.VERCEL;
+  const prevDbPath = process.env.DISASTER_DB_PATH;
+  process.env.VERCEL = "1";
+  process.env.DISASTER_DB_PATH = path.join(tmpDir, "vercel.sqlite");
+
+  try {
+    const { default: vercelApp } = await import("../api/index.js");
+    const server = await new Promise<ReturnType<typeof vercelApp.listen>>((resolve) => {
+      const s = vercelApp.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    try {
+      const addr = server.address() as AddressInfo;
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      const indexResp = await fetch(`${base}/`);
+      assert.equal(indexResp.status, 200);
+      assert.match(await indexResp.text(), /Sri Lanka Disaster/);
+
+      const staticResp = await fetch(`${base}/static/styles.css`);
+      assert.equal(staticResp.status, 200);
+
+      const health = await fetch(`${base}/health`).then((r) => r.json());
+      assert.equal(health.status, "ok");
+      assert.ok(health.alerts > 0);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    }
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevDbPath === undefined) delete process.env.DISASTER_DB_PATH;
+    else process.env.DISASTER_DB_PATH = prevDbPath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

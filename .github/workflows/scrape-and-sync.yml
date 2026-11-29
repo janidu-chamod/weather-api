@@ -16,8 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
-      - run: npm ci
+      - run: npm install --no-audit --no-fund
       - name: Run DMC scraper and export snapshot
         env:
           LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'auto' }}

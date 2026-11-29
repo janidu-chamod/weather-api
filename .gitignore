@@ -2,6 +2,8 @@
 node_modules/
 dist/
 coverage/
+.vercel/
+public_vercel/
 
 # Environment & secrets
 .env

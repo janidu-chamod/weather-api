@@ -3,6 +3,9 @@
   "version": "2.0.0",
   "description": "Sri Lanka Disaster & Weather Alerts API",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build": "tsc",

@@ -10,6 +10,6 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["server.ts", "src/**/*.ts"],
-  "exclude": ["node_modules", "dist", "frontend"]
+  "include": ["server.ts", "src/**/*.ts", "api/**/*.ts"],
+  "exclude": ["node_modules", "dist", "frontend", "public_vercel"]
 }

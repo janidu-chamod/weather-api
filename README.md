@@ -101,6 +101,14 @@ Interactive OpenAPI 3.0.3 documentation is available at **`/docs`** (and raw spe
 
 - `data/disaster-data.json` is tracked in git as the compact administrative boundary + seed snapshot (`places` polygons + initial records).
 - `data/disaster.sqlite` (`-wal`, `-shm`) and `data/cache/` are runtime artifacts ignored by `.gitignore` and auto-created from `data/disaster-data.json` on first run.
-- `.github/workflows/ci.yml` runs `npm ci`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
+- `.github/workflows/ci.yml` runs `npm install`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
 - `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts --export-seed` every 6 hours (using repository secrets `GOOGLE_AI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY`) and commits updates to `data/disaster-data.json`.
 - Note: Legacy `Dockerfile` and `docker-compose.yml` from an earlier Python revision are not used by the Node.js runtime (`package.json`).
+
+## Vercel Deployment
+
+The repository includes `api/index.ts`, `vercel.json`, and `.vercelignore` for serverless Node.js 22 deployment on Vercel:
+
+- `vercel.json` sets `"framework": null` (overriding any legacy FastAPI preset), bundles `data/disaster-data.json` and `frontend/**` with `api/index.ts`, serves `/static/*` from `public_vercel/static`, and rewrites all routes (`/`, `/docs`, `/openapi.json`, `/health`, `/v1/*`) to the Express app.
+- Because Vercel's deployment filesystem is read-only, `api/index.ts` hydrates SQLite into `/tmp/disaster.sqlite` from `data/disaster-data.json` on cold start; scheduled updates come from `.github/workflows/scrape-and-sync.yml` committing refreshed snapshots to `data/disaster-data.json`.
+- Set Vercel Project Settings **Node.js Version** to `22.x` (already declared in `package.json` `engines`) and **Framework Preset** to `Other` if upgrading from the legacy Python project; optionally add `INGEST_API_TOKEN`, `GOOGLE_AI_API_KEY`, or `OPENROUTER_API_KEY` if you invoke `POST /v1/ingest/*` directly.
