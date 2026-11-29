@@ -13,22 +13,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
-      - run: pip install -r backend/requirements.txt
-      - name: Run DMC scraper
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - name: Run DMC scraper and export snapshot
         env:
-          LLM_PROVIDER: auto
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'auto' }}
+          GOOGLE_AI_API_KEY: ${{ secrets.GOOGLE_AI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python backend/scraper.py
-      - name: Commit updated database
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: npx tsx src/cli-scrape.ts --export-seed
+      - name: Commit updated seed snapshot
         run: |
-          if ! git diff --quiet backend/disaster.db; then
+          if ! git diff --quiet data/disaster-data.json; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add backend/disaster.db
-            git commit -m "Update disaster.db bulletins"
+            git add data/disaster-data.json
+            git commit -m "Update disaster-data.json bulletins"
             git push
           fi

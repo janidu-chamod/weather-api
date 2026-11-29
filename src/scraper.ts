@@ -1,0 +1,569 @@
+import http from "node:http";
+import https from "node:https";
+import { load as loadHtml } from "cheerio";
+import { ingestReport, type IngestResult } from "./extractor.js";
+import type { DisasterStore } from "./store.js";
+import type { SourceSystem } from "./types.js";
+
+export const BASE_URL = "https://www.dmc.gov.lk";
+const ALLOWED_DMC_HOSTS = new Set(["www.dmc.gov.lk", "dmc.gov.lk"]);
+
+export interface FeedDefinition {
+  source_system: SourceSystem;
+  url: string;
+}
+
+export const DMC_FEEDS: FeedDefinition[] = [
+  {
+    source_system: "dmc_sitrep",
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=1&Itemid=273&limit=10&lang=en`,
+  },
+  {
+    source_system: "meteo_advisory",
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=2&Itemid=274&limit=10&lang=en`,
+  },
+  {
+    source_system: "nbro_landslide",
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=5&Itemid=276&limit=10&lang=en`,
+  },
+];
+
+const HEADERS = {
+  "User-Agent": "SL-Disaster-OpenAPI-Prototype/2.0 (+https://github.com/janidu-chamod/weather-api; polite-poller)",
+  Accept: "text/html,application/pdf,*/*;q=0.8",
+};
+
+const REQUEST_DELAY_MS = 1500;
+const TIMEOUT_MS = 12_000;
+const MAX_ATTEMPTS = 3;
+const RETRY_BACKOFF_MS = 2000;
+const MAX_NEW_PER_FEED = 5;
+const MAX_PAYLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
+
+const NON_ENGLISH_MARKERS = [
+  "(tamil",
+  "tamil language",
+  "(sinhala",
+  "sinhala language",
+  "_si.",
+  "_ta.",
+];
+
+export interface FeedItem {
+  title: string;
+  published_at: string; // ISO string
+  url: string;
+}
+
+export interface HttpResponsePayload {
+  status: number;
+  text: string;
+  buffer: Buffer;
+}
+
+export function shortError(err: unknown): string {
+  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  if (raw.includes("free-models-per-day")) {
+    return "OpenRouter daily free-model quota exceeded (429 free-models-per-day).";
+  }
+  return raw.slice(0, 300);
+}
+
+function isGlobalQuotaOrKeyError(reason: string): boolean {
+  const lower = reason.toLowerCase();
+  return (
+    lower.includes("free-models-per-day") ||
+    lower.includes("no llm api key configured") ||
+    lower.includes("api_key_invalid") ||
+    lower.includes("permission_denied")
+  );
+}
+
+export function resolveBulletinType(sourceSystem: SourceSystem, title: string, url = ""): string | null {
+  const lower = `${title} ${url}`.toLowerCase();
+  if (sourceSystem === "dmc_sitrep" && lower.includes("drought")) {
+    return "drought_sitrep";
+  }
+  if (sourceSystem === "meteo_advisory") {
+    if (lower.includes("heavy rain") && (lower.includes("advisory") || lower.includes("warning"))) {
+      return "heavy_rain_advisory";
+    }
+    if (lower.includes("thunderstorm") || lower.includes("lightning")) {
+      return "thunderstorm_advisory";
+    }
+    if (
+      ["marine", "fishing", "sea area", "multi-day boat", "deep_sea", "bay of bengal", "special weather bulletin"].some((w) =>
+        lower.includes(w)
+      )
+    ) {
+      return "marine_advisory";
+    }
+    if (lower.includes("forecast") || lower.includes("weather report")) {
+      return "general_forecast";
+    }
+  }
+  return null;
+}
+
+export function selectUnseenBatch(
+  sourceSystem: SourceSystem,
+  unseen: FeedItem[],
+  maxNew: number
+): FeedItem[] {
+  if (maxNew <= 0 || unseen.length <= maxNew) {
+    return unseen;
+  }
+
+  // Prioritize the newest unseen item of each distinct bulletin type so repeated
+  // general forecasts never starve active thunderstorm/heavy-rain/marine advisories.
+  const selected: FeedItem[] = [];
+  const seenTypes = new Set<string>();
+  const usedUrls = new Set<string>();
+
+  for (const item of unseen) {
+    const typeKey = resolveBulletinType(sourceSystem, item.title, item.url) || "unknown";
+    if (!seenTypes.has(typeKey)) {
+      seenTypes.add(typeKey);
+      selected.push(item);
+      usedUrls.add(item.url);
+      if (selected.length >= maxNew) break;
+    }
+  }
+
+  if (selected.length < maxNew) {
+    for (const item of unseen) {
+      if (usedUrls.has(item.url)) continue;
+      selected.push(item);
+      usedUrls.add(item.url);
+      if (selected.length >= maxNew) break;
+    }
+  }
+
+  selected.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  return selected;
+}
+
+export function assertAllowedDmcUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl, BASE_URL);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(`Disallowed protocol '${parsed.protocol}' for DMC feed URL.`);
+  }
+  if (!ALLOWED_DMC_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`Disallowed host '${parsed.hostname}'; expected dmc.gov.lk.`);
+  }
+  return parsed;
+}
+
+class FetchStatusError extends Error {
+  constructor(
+    public readonly status: number,
+    url: string
+  ) {
+    super(`HTTP ${status} fetching ${url}`);
+  }
+}
+
+function requestOnce(
+  targetUrl: URL,
+  verifyTls: boolean,
+  redirectsLeft: number
+): Promise<HttpResponsePayload> {
+  return new Promise((resolve, reject) => {
+    const client = targetUrl.protocol === "https:" ? https : http;
+    const req = client.request(
+      targetUrl,
+      {
+        method: "GET",
+        headers: HEADERS,
+        timeout: TIMEOUT_MS,
+        ...(targetUrl.protocol === "https:" ? { rejectUnauthorized: verifyTls } : {}),
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          if (redirectsLeft <= 0) {
+            return reject(new Error("Too many redirects"));
+          }
+          try {
+            const nextUrl = assertAllowedDmcUrl(new URL(res.headers.location, targetUrl).toString());
+            requestOnce(nextUrl, verifyTls, redirectsLeft - 1).then(resolve, reject);
+          } catch (err) {
+            reject(err);
+          }
+          return;
+        }
+
+        if (status >= 400) {
+          res.resume();
+          return reject(new FetchStatusError(status, targetUrl.toString()));
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on("data", (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_PAYLOAD_BYTES) {
+            req.destroy(new Error(`Payload exceeds ${MAX_PAYLOAD_BYTES} bytes limit`));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          const buffer = Buffer.concat(chunks);
+          resolve({
+            status,
+            buffer,
+            text: buffer.toString("utf-8"),
+          });
+        });
+        res.on("error", reject);
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error(`Request timeout after ${TIMEOUT_MS}ms`));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+export async function fetchDmcUrl(
+  rawUrl: string,
+  sleepFn: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
+): Promise<HttpResponsePayload> {
+  const flag = (process.env.DMC_INSECURE_TLS || "").trim().toLowerCase();
+  const verifyTls = !["1", "true", "yes", "on"].includes(flag);
+  if (!verifyTls) {
+    console.warn("[scraper] DMC_INSECURE_TLS is set: SSL certificate verification is DISABLED");
+  }
+
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      const targetUrl = assertAllowedDmcUrl(rawUrl);
+      return await requestOnce(targetUrl, verifyTls, MAX_REDIRECTS);
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof FetchStatusError) {
+        if (err.status !== 429 && !(err.status >= 500 && err.status < 600)) {
+          throw err;
+        }
+      }
+      if (attempt < MAX_ATTEMPTS) {
+        const delay = RETRY_BACKOFF_MS * 2 ** (attempt - 1);
+        console.warn(
+          `[scraper] Request failed (${err instanceof Error ? err.message : String(err)}); retry ${attempt}/${MAX_ATTEMPTS} in ${delay}ms`
+        );
+        await sleepFn(delay);
+      }
+    }
+  }
+  throw lastErr;
+}
+
+function isNonEnglish(title: string, href: string): boolean {
+  const haystack = `${title} ${href}`.toLowerCase();
+  return NON_ENGLISH_MARKERS.some((marker) => haystack.includes(marker));
+}
+
+function isValidDownloadLink(href: string, anchorText: string): boolean {
+  const lowerHref = href.trim().toLowerCase();
+  const lowerText = anchorText.trim().toLowerCase();
+  return (
+    lowerHref.includes(".pdf") ||
+    lowerHref.includes("task=download") ||
+    lowerText === "download" ||
+    lowerText === "pdf"
+  );
+}
+
+function parsePublishedAt(dateText: string, timeText: string): string | null {
+  const datePart = dateText.trim();
+  const timePart = (timeText || "00:00").trim();
+  const match = `${datePart} ${timePart}`.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/
+  );
+  if (!match) return null;
+  const [, y, m, d, hh = "00", mm = "00", ss = "00"] = match;
+  return `${y}-${m}-${d}T${hh}:${mm}:${ss}`;
+}
+
+export function extractPdfLinks(html: string): FeedItem[] {
+  const $ = loadHtml(html);
+
+  let table = $("table.mtable").first();
+  if (!table.length) {
+    $("table").each((_, el) => {
+      if (table.length) return;
+      const header = $(el).find("tr.mhead").first().length
+        ? $(el).find("tr.mhead").first()
+        : $(el).find("tr").first();
+      const labels = header
+        .find("td, th")
+        .map((__, cell) => $(cell).text().replace(/\s+/g, " ").trim().toLowerCase())
+        .get();
+      if (labels.some((l) => l === "title") && labels.some((l) => l.includes("date"))) {
+        table = $(el);
+      }
+    });
+  }
+
+  if (!table.length) return [];
+
+  const items: FeedItem[] = [];
+  table.find("tr").each((_, row) => {
+    const cols = $(row).children("td");
+    if (cols.length < 3) return;
+
+    const link = $(row).find("a[href]").first();
+    if (!link.length) return;
+    const href = (link.attr("href") || "").trim();
+    const anchorText = link.text().replace(/\s+/g, " ").trim();
+    if (!href || !isValidDownloadLink(href, anchorText)) return;
+
+    const title = $(cols[0]).text().replace(/\s+/g, " ").trim();
+    if (!title || isNonEnglish(title, href)) return;
+
+    const publishedAt = parsePublishedAt(
+      $(cols[1]).text().replace(/\s+/g, " ").trim(),
+      $(cols[2]).text().replace(/\s+/g, " ").trim()
+    );
+    if (!publishedAt) return;
+
+    try {
+      const resolvedUrl = new URL(href, BASE_URL).toString();
+      items.push({ title, published_at: publishedAt, url: resolvedUrl });
+    } catch {
+      // Ignore malformed hrefs
+    }
+  });
+
+  items.sort((a, b) => b.published_at.localeCompare(a.published_at));
+  return items;
+}
+
+export interface CheckFeedSummary {
+  found: number;
+  new: Array<{
+    title: string;
+    published_at: string;
+    url: string;
+    bulletin_type: string | null;
+  }>;
+  error: string | null;
+}
+
+export async function checkFeeds(
+  store: DisasterStore,
+  options: {
+    fetcher?: (url: string) => Promise<HttpResponsePayload>;
+    sleepFn?: (ms: number) => Promise<void>;
+    delayMs?: number;
+  } = {}
+): Promise<Record<string, CheckFeedSummary>> {
+  const fetcher = options.fetcher ?? ((url) => fetchDmcUrl(url, options.sleepFn));
+  const sleepFn = options.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const delayMs = options.delayMs ?? REQUEST_DELAY_MS;
+
+  const summary: Record<string, CheckFeedSummary> = {};
+  for (let idx = 0; idx < DMC_FEEDS.length; idx++) {
+    if (idx > 0 && delayMs > 0) await sleepFn(delayMs);
+    const feed = DMC_FEEDS[idx];
+    const info: CheckFeedSummary = { found: 0, new: [], error: null };
+
+    try {
+      const pageResp = await fetcher(feed.url);
+      const items = extractPdfLinks(pageResp.text);
+      info.found = items.length;
+      for (const item of items) {
+        if (!store.hasDocumentUrl(item.url)) {
+          info.new.push({
+            title: item.title,
+            published_at: item.published_at,
+            url: item.url,
+            bulletin_type: resolveBulletinType(feed.source_system, item.title),
+          });
+        }
+      }
+    } catch (err) {
+      info.error = shortError(err);
+    }
+
+    summary[feed.source_system] = info;
+  }
+  return summary;
+}
+
+export interface PollSourceReport {
+  source_system: SourceSystem;
+  status: "live" | "degraded";
+  found: number;
+  ingested: number;
+  skipped: number;
+  error: string | null;
+  results: IngestResult[];
+}
+
+export async function pollOnce(
+  store: DisasterStore,
+  options: {
+    fetcher?: (url: string) => Promise<HttpResponsePayload>;
+    ingester?: (
+      store: DisasterStore,
+      opts: {
+        sourceSystem: SourceSystem;
+        sourceUrl: string;
+        pdfBytes: Buffer;
+        bulletinType: string | null;
+        cacheDir?: string | null;
+      }
+    ) => Promise<IngestResult>;
+    sleepFn?: (ms: number) => Promise<void>;
+    delayMs?: number;
+    maxNewPerFeed?: number;
+    cacheDir?: string | null;
+  } = {}
+): Promise<PollSourceReport[]> {
+  const fetcher = options.fetcher ?? ((url) => fetchDmcUrl(url, options.sleepFn));
+  const sleepFn = options.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const delayMs = options.delayMs ?? REQUEST_DELAY_MS;
+  const maxNew = options.maxNewPerFeed ?? MAX_NEW_PER_FEED;
+  const ingester =
+    options.ingester ??
+    ((s, opts) =>
+      ingestReport(s, {
+        sourceSystem: opts.sourceSystem,
+        sourceUrl: opts.sourceUrl,
+        pdfBytes: opts.pdfBytes,
+        bulletinType: opts.bulletinType,
+        cacheDir: opts.cacheDir,
+      }));
+
+  const reports: PollSourceReport[] = [];
+  let globalAbortReason: string | null = null;
+
+  for (let idx = 0; idx < DMC_FEEDS.length; idx++) {
+    const feed = DMC_FEEDS[idx];
+    const sourceSystem = feed.source_system;
+
+    if (globalAbortReason) {
+      await store.withWriteLock(() => {
+        store.updateSystemStatus(sourceSystem, false, globalAbortReason);
+        store.persistAtomic();
+      });
+      reports.push({
+        source_system: sourceSystem,
+        status: "degraded",
+        found: 0,
+        ingested: 0,
+        skipped: 0,
+        error: globalAbortReason,
+        results: [],
+      });
+      continue;
+    }
+
+    if (idx > 0 && delayMs > 0) await sleepFn(delayMs);
+
+    const report: PollSourceReport = {
+      source_system: sourceSystem,
+      status: "live",
+      found: 0,
+      ingested: 0,
+      skipped: 0,
+      error: null,
+      results: [],
+    };
+
+    try {
+      const pageResp = await fetcher(feed.url);
+      const items = extractPdfLinks(pageResp.text);
+      report.found = items.length;
+
+      if (!items.length) {
+        const reason = "No eligible English PDF found in feed";
+        report.status = "degraded";
+        report.error = reason;
+        await store.withWriteLock(() => {
+          store.updateSystemStatus(sourceSystem, false, reason);
+          store.persistAtomic();
+        });
+        reports.push(report);
+        continue;
+      }
+
+      let unseen = items.filter((item) => !store.hasDocumentUrl(item.url));
+      if (!unseen.length) {
+        await store.withWriteLock(() => {
+          store.updateSystemStatus(sourceSystem, true);
+          store.persistAtomic();
+        });
+        reports.push(report);
+        continue;
+      }
+
+      unseen = selectUnseenBatch(sourceSystem, unseen, maxNew);
+
+      // Oldest first so the newest bulletin stays active under granular supersession
+      const batch = [...unseen].reverse();
+      let ok = true;
+      let lastReason: string | null = null;
+
+      for (const item of batch) {
+        if (delayMs > 0) await sleepFn(delayMs);
+        try {
+          const pdfResp = await fetcher(item.url);
+          const trimmedHead = pdfResp.buffer.subarray(0, 16).toString("utf-8").trimStart();
+          if (!trimmedHead.startsWith("%PDF")) {
+            throw new Error("Downloaded payload is not a valid PDF");
+          }
+          const bulletinType = resolveBulletinType(sourceSystem, item.title, item.url);
+          const result = await ingester(store, {
+            sourceSystem,
+            sourceUrl: item.url,
+            pdfBytes: pdfResp.buffer,
+            bulletinType,
+            cacheDir: options.cacheDir,
+          });
+          report.results.push(result);
+          if (result.status === "ingested") {
+            report.ingested += 1;
+          } else {
+            report.skipped += 1;
+          }
+        } catch (err) {
+          lastReason = shortError(err);
+          ok = false;
+          console.warn(`[scraper] [${sourceSystem}] Deferred '${item.title}': ${lastReason}`);
+          if (isGlobalQuotaOrKeyError(lastReason)) {
+            globalAbortReason = lastReason;
+            break;
+          }
+        }
+      }
+
+      report.status = ok ? "live" : "degraded";
+      report.error = lastReason;
+      await store.withWriteLock(() => {
+        store.updateSystemStatus(sourceSystem, ok, lastReason);
+        store.persistAtomic();
+      });
+    } catch (err) {
+      const reason = shortError(err);
+      report.status = "degraded";
+      report.error = reason;
+      console.warn(`[scraper] [${sourceSystem}] Poll degraded: ${reason}`);
+      await store.withWriteLock(() => {
+        store.updateSystemStatus(sourceSystem, false, reason);
+        store.persistAtomic();
+      });
+    }
+
+    reports.push(report);
+  }
+
+  return reports;
+}

@@ -1,123 +1,106 @@
 # Sri Lanka Disaster & Weather Alerts API
 
-FastAPI service + Leaflet dashboard for Sri Lanka DMC / NBRO / Meteo Department bulletins.
+Node.js, TypeScript, Express, and `node:sqlite` service + Leaflet dashboard for official Sri Lanka DMC, NBRO, and Department of Meteorology bulletins.
 
-The pipeline is:
+## Architecture
 
-1. `backend/scraper.py` polls three DMC report pages every 6 hours (GitHub Actions) or every 20 minutes (`--loop`).
-2. New PDFs are downloaded and parsed by `backend/extractor.py` (PyMuPDF text + table extraction, then an LLM normalises it to JSON).
-3. Alerts are written to `backend/disaster.db` (committed to git) with place names resolved against province / district / DS-division boundaries.
-4. `backend/main.py` serves the JSON API and the dashboard from `frontend/`.
+1. `src/scraper.ts` & `src/cli-scrape.ts` poll three official DMC report feeds (`dmc_sitrep`, `meteo_advisory`, `nbro_landslide`).
+2. `src/pdf.ts` extracts text and structured column-aligned tables (`[STRUCTURED TABLES]`) from downloaded PDFs using `pdfjs-dist`.
+3. `src/extractor.ts` normalizes warnings into structured JSON (Gemini or OpenRouter, with scanned-PDF fallback) and runs `src/sitrep.ts` deterministic column reconciliation plus `src/places.ts` boundary matching against Provinces, Districts, and DS Divisions.
+4. `src/store.ts` persists `places`, `documents`, `alerts`, `audit_rejected`, `system_status`, and `alert_events` in SQLite (`node:sqlite`, WAL mode) at `data/disaster.sqlite`. On first startup, it automatically migrates `data/disaster-data.json` into SQLite so a fresh checkout works immediately.
+5. `src/app.ts` and `server.ts` serve the JSON REST API, GeoJSON, OASIS CAP 1.2 XML feed, Swagger UI (`/docs`), and dashboard (`frontend/`).
 
-The committed database means a fresh checkout works without API keys or GeoJSON files.
+## Quick Start
 
-## Quick start
-
-Requires Python 3.12+.
+Requires **Node.js 22+** (built-in `node:sqlite`).
 
 ```bash
-python -m venv backend/.venv
-source backend/.venv/bin/activate
-pip install -r backend/requirements-dev.txt
-uvicorn main:app --app-dir backend --reload
-# open http://127.0.0.1:8000/
+npm install
+npm run dev
+# Dashboard: http://localhost:3000/
+# Interactive API docs: http://localhost:3000/docs
 ```
 
-Tests:
+Production build & run:
 
 ```bash
-pytest -q
+npm run build
+npm start
+```
+
+Tests & typecheck:
+
+```bash
+npm test
+npm run lint
 ```
 
 ## Configuration
 
-Copy `.env.example` to `.env` and fill in what you need. All values are environment variables — **never put API keys in `backend/extractor.py`**.
+Copy `.env.example` to `.env` and set the values you need. **Never commit `.env` or hardcode API keys.**
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `LLM_PROVIDER` | `auto` | `auto` tries OpenRouter first, then Gemini; or force `openrouter` / `gemini` |
-| `OPENROUTER_API_KEY` | – | Required for OpenRouter extraction |
-| `OPENROUTER_MODEL` | `openrouter/free` | Free OpenRouter model |
-| `GEMINI_API_KEY` | – | Required for Gemini extraction and scanned-PDF vision fallback |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Free Gemini model |
-| `ALERT_WEBHOOK_URL` | – | Optional POST webhook when alerts appear/change/clear |
-| `DMC_INSECURE_TLS` | unset | Set to `1` only if you must bypass DMC certificate verification |
-| `DISASTER_DB_PATH` | `backend/disaster.db` | Override the SQLite path (used by some scripts) |
+| `PORT` | `3000` | HTTP server port |
+| `LLM_PROVIDER` | `auto` | `auto` tries OpenRouter first, then Gemini; or set `gemini` / `openrouter` |
+| `GOOGLE_AI_API_KEY` | – | Gemini API key (also accepts `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or `GEMINI_FREE_KEY`) |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | Gemini model used for text/structured PDF extraction |
+| `OPENROUTER_API_KEY` | – | OpenRouter API key |
+| `OPENROUTER_MODEL` | `openrouter/free` | OpenRouter model alias |
+| `DISASTER_DB_PATH` | `data/disaster.sqlite` | SQLite database file path |
+| `DISASTER_DATA_PATH` | `data/disaster-data.json` | Initial seed + Sri Lanka boundary dataset migrated into SQLite on first boot |
+| `INGEST_API_TOKEN` | unset | Bearer token protecting `POST /v1/ingest/*` (returns `503` if unset) |
+| `ALERT_WEBHOOK_URL` | – | Optional HTTP POST webhook notified on alert state transitions (`new`, `escalated`, `deescalated`, `cleared`) |
+| `DMC_INSECURE_TLS` | unset | Set to `1` only if you must bypass TLS verification for `dmc.gov.lk` |
+| `SCRAPE_INTERVAL_MINUTES` | `20` (if LLM key set, else `0`) | Background DMC poll cadence in `server.ts` (`0` disables background polling) |
 
-Both default models are on free tiers. With no keys, you can still run the API against the committed DB and ingest pre-extracted JSON via `backend/ingest_report.py`.
+Without any LLM key, the API and dashboard still boot cleanly against the seeded database.
 
-## Scraper / ingestion commands
+## Scraper Commands
 
 ```bash
-# Dry run: show feeds, new PDFs and inferred bulletin types. No DB writes, no LLM calls.
-python backend/scraper.py --check
+# Dry run: list feeds, discovered PDFs, and inferred bulletin types (no DB writes or LLM calls)
+npm run scrape:check
 
-# One poll now (downloads + ingests new PDFs)
-python backend/scraper.py
+# Run one poll cycle now (downloads & ingests new PDFs into data/disaster.sqlite)
+npm run scrape
 
 # Continuous poller (every 20 minutes)
-python backend/scraper.py --loop
-
-# Ingest a pre-extracted report JSON without calling an LLM.
-# Fixture PDFs are git-ignored; place the matching PDF locally first.
-python backend/ingest_report.py \
-  backend/fixtures/landslide_2026-11-26.pdf \
-  backend/fixtures/landslide_2026-11-26.report.json \
-  --source-system nbro_landslide
+npx tsx src/cli-scrape.ts --loop
 ```
 
-`system_status` records `last_error` for each degraded feed. Check it with:
+Check feed health and recent audit rejections at any time:
 
 ```bash
-curl http://127.0.0.1:8000/v1/status
+curl http://localhost:3000/v1/status
 ```
 
-## Docker
+## API Endpoints
 
-```bash
-docker compose up --build api
-# API + dashboard: http://localhost:8000
+Interactive OpenAPI 3.0.3 documentation is available at **`/docs`** (and raw spec at **`/openapi.json`**). Most alert endpoints support `?lang=en|si|ta` for localized hazard/severity labels and bulletin summaries.
 
-# One-off dry run
-docker compose run --rm scraper python backend/scraper.py --check
+| Method & Path | Description |
+|---|---|
+| `GET /health` | Service status, total alerts, active alerts, and audit rejection count |
+| `GET /v1/alerts` | Filter active or historical alerts (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `verification_status`, `include_expired`, `include_geo`, `lang`) |
+| `GET /v1/alerts/all` | List all active high-severity warnings (`include_geo`, `lang`) |
+| `GET /v1/alerts/point` | Query active warnings by `lat` & `lon` inside Sri Lanka (`lang`) |
+| `GET /v1/alerts/place` | Query active warnings by District or DS Division `name` (`lang`) |
+| `GET /v1/alerts/province` | Query active warnings by Province `name` (`include_geo`, `lang`) |
+| `GET /v1/alerts/geojson` | GeoJSON `FeatureCollection` of matching alerts (`hazard`, `severity`, `source_system`, `include_expired`, `lang`) |
+| `GET /v1/alerts/cap` | OASIS CAP 1.2 XML feed of active alerts (`severity`) |
+| `GET /v1/summary` | Aggregate national KPIs (`affected_families`, `affected_persons`, `deaths`, `injured`, `missing`, `houses_fully_damaged`, `houses_partially_damaged`, `safety_centers`), hazard/source counts, and district breakdown |
+| `GET /v1/places/search` | Fuzzy search Sri Lankan Provinces, Districts, and DS Divisions (`q`, `level`, `limit`) |
+| `GET /v1/places/{p_code}/geometry` | GeoJSON boundary polygon for a place `p_code` with `ETag` caching |
+| `GET /v1/status` | Per-feed scraper status, configured LLM providers, active documents, and recent audit rejections |
+| `GET /v1/events` | Recent alert state transitions (`limit`) |
+| `POST /v1/ingest/poll` | Trigger a live DMC/NBRO/Meteo poll cycle (requires `Authorization: Bearer <INGEST_API_TOKEN>`) |
+| `POST /v1/ingest/report` | Ingest a pre-extracted structured report JSON without calling an LLM (requires `Authorization: Bearer <INGEST_API_TOKEN>`) |
 
-# Continuous scraper (shares ./backend/disaster.db with the API)
-docker compose up scraper
-```
+## Persistence & GitHub Workflows
 
-`.dockerignore` keeps `.venv`, git metadata, tests and large data files out of the image.
-
-## Vercel
-
-The existing `vercel.json` deploys `api/index.py` (the FastAPI app). Vercel installs dependencies from `[project].dependencies` in `pyproject.toml` and includes `backend/disaster.db` and `frontend/**` alongside the Python sources.
-
-- The API is read-only on Vercel; the scheduled GitHub Actions workflow is the only writer of `backend/disaster.db`.
-- Set `LLM_PROVIDER`, `OPENROUTER_API_KEY` and `GEMINI_API_KEY` as Vercel environment variables only if you run ingestion there (normally you do not).
-- Keep `pyproject.toml` in sync with what `main.py` imports when changing API dependencies.
-
-## Re-seeding places from GeoJSON
-
-`backend/data/*.geojson` are ~96 MB and are intentionally git-ignored. A fresh clone still works because `backend/disaster.db` is committed. To rebuild the `places` table:
-
-1. Download the OCHA COD-AB Sri Lanka GeoJSON bundle from <https://data.humdata.org/dataset/cod-ab-lka>.
-2. Extract and rename the files to:
-   - `backend/data/lka_admbnda_adm1.geojson` (provinces)
-   - `backend/data/lka_admbnda_adm2.geojson` (districts)
-   - `backend/data/lka_admbnda_adm3.geojson` (DS divisions)
-3. Run `python backend/seed_places.py`.
-
-The files must keep COD-AB property names such as `admin1Pcode` / `admin1Name_en` (or the uppercase `ADM1_*` variants) — see `load_layer()` in `backend/seed_places.py`.
-
-## Main endpoints
-
-- `/health`
-- `/v1/alerts`, `/v1/alerts/all`, `/v1/alerts/point`, `/v1/alerts/place`, `/v1/alerts/province`
-- `/v1/alerts/geojson`, `/v1/alerts/cap`
-- `/v1/summary`, `/v1/events`, `/v1/status`
-- `/v1/places/search`, `/v1/places/{p_code}/geometry`
-
-Interactive OpenAPI docs are at `/docs`.
-
-## Dependency notes
-
-`backend/requirements.txt` (scraper + extractor) is pinned to the versions used locally. `backend/requirements-dev.txt` adds pytest, and `pyproject.toml` declares the Vercel API runtime dependencies. When upgrading, update these files together and re-run `pytest -q` plus `python backend/scraper.py --check`.
+- `data/disaster-data.json` is tracked in git as the compact administrative boundary + seed snapshot (`places` polygons + initial records).
+- `data/disaster.sqlite` (`-wal`, `-shm`) and `data/cache/` are runtime artifacts ignored by `.gitignore` and auto-created from `data/disaster-data.json` on first run.
+- `.github/workflows/ci.yml` runs `npm ci`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
+- `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts --export-seed` every 6 hours (using repository secrets `GOOGLE_AI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY`) and commits updates to `data/disaster-data.json`.
+- Note: Legacy `Dockerfile` and `docker-compose.yml` from an earlier Python revision are not used by the Node.js runtime (`package.json`).

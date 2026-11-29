@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  assertAllowedDmcUrl,
+  checkFeeds,
+  extractPdfLinks,
+  pollOnce,
+  resolveBulletinType,
+  selectUnseenBatch,
+} from "../src/scraper.js";
+import { DisasterStore } from "../src/store.js";
+import type { SeedDataset } from "../src/types.js";
+
+const SAMPLE_HTML = `
+<html><body>
+  <table class="mtable">
+    <tr class="mhead"><th>Title</th><th>Date</th><th>Time</th><th>Download</th></tr>
+    <tr>
+      <td>Situation Report at 10:00 hrs on 2026-11-28</td>
+      <td>2026-11-28</td>
+      <td>10:00</td>
+      <td><a href="/images/dmcreports/sitrep_en.pdf">Download</a></td>
+    </tr>
+    <tr>
+      <td>Situation Report (Sinhala Language)</td>
+      <td>2026-11-28</td>
+      <td>10:00</td>
+      <td><a href="/images/dmcreports/sitrep_si.pdf">Download</a></td>
+    </tr>
+    <tr>
+      <td>Situation Report (Tamil)</td>
+      <td>2026-11-28</td>
+      <td>10:00</td>
+      <td><a href="/images/dmcreports/sitrep_ta.pdf">Download</a></td>
+    </tr>
+    <tr>
+      <td>Situation Report at 06:00 hrs on 2026-11-27</td>
+      <td>2026-11-27</td>
+      <td>06:00</td>
+      <td><a href="/index.php?option=com_dmcreports&task=download&id=99">PDF</a></td>
+    </tr>
+  </table>
+</body></html>
+`;
+
+function makeEmptyStore() {
+  const seed: SeedDataset = {
+    places: [],
+    documents: [],
+    alerts: [],
+    audit_rejected: [],
+    system_status: [],
+    alert_events: [],
+  };
+  return new DisasterStore(seed, null);
+}
+
+test("extractPdfLinks filters non-English links and sorts newest first", () => {
+  const items = extractPdfLinks(SAMPLE_HTML);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].url, "https://www.dmc.gov.lk/images/dmcreports/sitrep_en.pdf");
+  assert.equal(items[0].published_at, "2026-11-28T10:00:00");
+  assert.equal(items[1].url, "https://www.dmc.gov.lk/index.php?option=com_dmcreports&task=download&id=99");
+});
+
+test("resolveBulletinType classifies mixed feeds accurately", () => {
+  assert.equal(resolveBulletinType("dmc_sitrep", "Drought Situation Report"), "drought_sitrep");
+  assert.equal(resolveBulletinType("meteo_advisory", "Advisory for Severe Lightning"), "thunderstorm_advisory");
+  assert.equal(resolveBulletinType("meteo_advisory", "Warning for Heavy Rain Advisory"), "heavy_rain_advisory");
+  assert.equal(resolveBulletinType("meteo_advisory", "Weather Forecast for Sea Areas"), "marine_advisory");
+  assert.equal(
+    resolveBulletinType("meteo_advisory", "SPECIAL WEATHER BULLETIN For Multi-day boats"),
+    "marine_advisory"
+  );
+  assert.equal(resolveBulletinType("meteo_advisory", "General Weather Report"), "general_forecast");
+});
+
+test("selectUnseenBatch prioritizes distinct bulletin types before repeats", () => {
+  const unseen = [
+    { title: "Weather Forecast", published_at: "2026-11-29T16:00:00", url: "https://www.dmc.gov.lk/f1.pdf" },
+    { title: "Weather forecast", published_at: "2026-11-29T14:00:00", url: "https://www.dmc.gov.lk/f2.pdf" },
+    { title: "Thunderstorms Report", published_at: "2026-11-29T12:00:00", url: "https://www.dmc.gov.lk/t1.pdf" },
+    { title: "Heavy Rain advisory Report", published_at: "2026-11-28T12:00:00", url: "https://www.dmc.gov.lk/h1.pdf" },
+  ];
+  const selected = selectUnseenBatch("meteo_advisory", unseen, 2);
+  assert.equal(selected.length, 2);
+  assert.deepEqual(
+    selected.map((s) => s.url),
+    ["https://www.dmc.gov.lk/f1.pdf", "https://www.dmc.gov.lk/t1.pdf"]
+  );
+});
+
+test("assertAllowedDmcUrl enforces dmc.gov.lk host allowlist", () => {
+  assert.equal(assertAllowedDmcUrl("https://www.dmc.gov.lk/test.pdf").hostname, "www.dmc.gov.lk");
+  assert.throws(() => assertAllowedDmcUrl("https://evil.example.com/test.pdf"));
+  assert.throws(() => assertAllowedDmcUrl("http://127.0.0.1/test.pdf"));
+  assert.throws(() => assertAllowedDmcUrl("file:///etc/passwd"));
+});
+
+test("checkFeeds and pollOnce handle ingestion order and degraded states", async () => {
+  const store = makeEmptyStore();
+
+  const dryRun = await checkFeeds(store, {
+    delayMs: 0,
+    fetcher: async () => ({
+      status: 200,
+      text: SAMPLE_HTML,
+      buffer: Buffer.from(SAMPLE_HTML),
+    }),
+  });
+  assert.equal(dryRun.dmc_sitrep.found, 2);
+  assert.equal(dryRun.dmc_sitrep.new.length, 2);
+
+  const ingestedUrls: string[] = [];
+  const pollResults = await pollOnce(store, {
+    delayMs: 0,
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=1")) {
+        return { status: 200, text: SAMPLE_HTML, buffer: Buffer.from(SAMPLE_HTML) };
+      }
+      if (url.includes("report_type_id=2")) {
+        return { status: 200, text: "<html><body></body></html>", buffer: Buffer.from("") };
+      }
+      if (url.includes("report_type_id=5")) {
+        throw new Error("Upstream timeout");
+      }
+      const pdfBytes = Buffer.from("%PDF-1.4 mock pdf bytes");
+      return { status: 200, text: "", buffer: pdfBytes };
+    },
+    ingester: async (_s, opts) => {
+      ingestedUrls.push(opts.sourceUrl);
+      return { status: "ingested", document_id: ingestedUrls.length };
+    },
+  });
+
+  // Oldest first order for dmc_sitrep
+  assert.deepEqual(ingestedUrls, [
+    "https://www.dmc.gov.lk/index.php?option=com_dmcreports&task=download&id=99",
+    "https://www.dmc.gov.lk/images/dmcreports/sitrep_en.pdf",
+  ]);
+  assert.equal(pollResults.find((r) => r.source_system === "dmc_sitrep")?.status, "live");
+  assert.equal(pollResults.find((r) => r.source_system === "meteo_advisory")?.status, "degraded");
+  assert.equal(pollResults.find((r) => r.source_system === "nbro_landslide")?.status, "degraded");
+});
+
+test("pollOnce short-circuits remaining feeds on global quota error", async () => {
+  const store = makeEmptyStore();
+  let ingestCalls = 0;
+
+  const results = await pollOnce(store, {
+    delayMs: 0,
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=")) {
+        return { status: 200, text: SAMPLE_HTML, buffer: Buffer.from(SAMPLE_HTML) };
+      }
+      return { status: 200, text: "", buffer: Buffer.from("%PDF-1.4 mock") };
+    },
+    ingester: async () => {
+      ingestCalls += 1;
+      throw new Error('HTTP 429: {"error":{"message":"Rate limit exceeded: free-models-per-day"}}');
+    },
+  });
+
+  assert.equal(ingestCalls, 1);
+  assert.equal(results.length, 3);
+  for (const r of results) {
+    assert.equal(r.status, "degraded");
+    assert.match(r.error || "", /429 free-models-per-day/);
+  }
+});

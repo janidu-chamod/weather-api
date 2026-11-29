@@ -1,0 +1,6 @@
+{
+  "name": "Sri Lanka Disaster & Weather Alerts",
+  "description": "Dashboard and spatial REST API for Sri Lanka DMC, NBRO landslide, and Meteo Department disaster alerts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

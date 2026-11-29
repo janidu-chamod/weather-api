@@ -1,0 +1,1035 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { HAZARD_LABELS, SEVERITY_LABELS } from "./places.js";
+import type {
+  AlertEventRecord,
+  AlertRecord,
+  AuditRejectedRecord,
+  DocumentRecord,
+  JoinedAlert,
+  Lang,
+  PlaceRecord,
+  SeedDataset,
+  SystemStatusRecord,
+} from "./types.js";
+
+const SEVERITY_RANK: Record<string, number> = { high: 0, low: 1 };
+const LEVEL_RANK: Record<string, number> = { ds_division: 0, district: 1, province: 2 };
+
+export const METRIC_FIELDS = [
+  "affected_families",
+  "affected_persons",
+  "deaths",
+  "injured",
+  "missing",
+  "houses_fully_damaged",
+  "houses_partially_damaged",
+  "safety_centers",
+  "rainfall_mm",
+  "water_level_m",
+] as const;
+
+export interface ActiveAlertSnapshotEntry {
+  admin_level: string;
+  p_code: string;
+  place_name: string;
+  hazard: string;
+  severity: "high" | "low";
+}
+
+function parseUtcTimestampMs(ts: string): number {
+  const normalized = ts.includes("T") ? ts : ts.replace(" ", "T");
+  const withZone = /[Z+-]\d{2}:?\d{2}$|Z$/i.test(normalized) ? normalized : `${normalized}Z`;
+  return Date.parse(withZone);
+}
+
+export function isDocActive(doc: DocumentRecord | undefined, includeExpired = false): boolean {
+  if (!doc) return false;
+  if (Number(doc.is_superseded) !== 0) return false;
+  if (includeExpired) return true;
+  if (!doc.expires_at) return true;
+  const expiresMs = parseUtcTimestampMs(doc.expires_at);
+  return Number.isNaN(expiresMs) || expiresMs > Date.now();
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS places (
+  p_code TEXT PRIMARY KEY,
+  admin_level TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  province_pcode TEXT NOT NULL,
+  province_name TEXT NOT NULL,
+  district_pcode TEXT,
+  district_name TEXT,
+  min_lon REAL NOT NULL,
+  min_lat REAL NOT NULL,
+  max_lon REAL NOT NULL,
+  max_lat REAL NOT NULL,
+  geometry_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_places_level_norm ON places(admin_level, normalized_name);
+
+CREATE TABLE IF NOT EXISTS documents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_system TEXT NOT NULL,
+  bulletin_type TEXT NOT NULL,
+  source_url TEXT,
+  content_hash TEXT NOT NULL UNIQUE,
+  issued_at TEXT NOT NULL,
+  expires_at TEXT,
+  is_superseded INTEGER NOT NULL DEFAULT 0,
+  headline_summary TEXT,
+  headline_summary_si TEXT,
+  headline_summary_ta TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_docs_active ON documents(source_system, bulletin_type, is_superseded, issued_at);
+CREATE INDEX IF NOT EXISTS idx_docs_url ON documents(source_url);
+
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  source_system TEXT NOT NULL,
+  admin_level TEXT NOT NULL,
+  province_pcode TEXT NOT NULL,
+  province_name TEXT NOT NULL,
+  district_pcode TEXT,
+  district_name TEXT,
+  ds_pcode TEXT,
+  ds_name TEXT,
+  hazard TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  native_level TEXT,
+  affected_families INTEGER,
+  affected_persons INTEGER,
+  deaths INTEGER,
+  injured INTEGER,
+  missing INTEGER,
+  houses_fully_damaged INTEGER,
+  houses_partially_damaged INTEGER,
+  safety_centers INTEGER,
+  rainfall_mm REAL,
+  water_level_m REAL,
+  reason TEXT NOT NULL,
+  source_snippet TEXT,
+  verification_status TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_doc ON alerts(document_id);
+CREATE INDEX IF NOT EXISTS idx_alerts_filters ON alerts(hazard, severity, source_system, admin_level);
+
+CREATE TABLE IF NOT EXISTS audit_rejected (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  raw_location_name TEXT NOT NULL,
+  admin_level TEXT NOT NULL,
+  rejection_reason TEXT NOT NULL,
+  source_snippet TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_doc ON audit_rejected(document_id);
+
+CREATE TABLE IF NOT EXISTS system_status (
+  source_system TEXT PRIMARY KEY,
+  last_checked_at TEXT,
+  last_success_at TEXT,
+  status TEXT NOT NULL,
+  last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS alert_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  source_system TEXT NOT NULL,
+  bulletin_type TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  admin_level TEXT NOT NULL,
+  p_code TEXT NOT NULL,
+  place_name TEXT NOT NULL,
+  hazard TEXT NOT NULL,
+  previous_severity TEXT,
+  new_severity TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_doc ON alert_events(document_id);
+`;
+
+function toPlainObject<T extends object>(row: unknown): T {
+  return Object.assign({}, row) as T;
+}
+
+export class DisasterStore {
+  public readonly dataFilePath: string | null;
+  private readonly dataDir: string | null;
+  private readonly db: DatabaseSync;
+  private placesCache: PlaceRecord[] = [];
+  private placesByPcode = new Map<string, PlaceRecord>();
+  private dsPlaces: PlaceRecord[] = [];
+  private writeChain: Promise<void> = Promise.resolve();
+
+  constructor(dataset: SeedDataset | null, dbFilePath: string | null = null) {
+    if (dbFilePath) {
+      const resolved = path.resolve(dbFilePath);
+      this.dataFilePath = resolved;
+      this.dataDir = path.dirname(resolved);
+      if (!resolved.startsWith(this.dataDir + path.sep)) {
+        throw new Error("Database path escapes configured data directory.");
+      }
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      this.db = new DatabaseSync(resolved);
+      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
+    } else {
+      this.dataFilePath = null;
+      this.dataDir = null;
+      this.db = new DatabaseSync(":memory:");
+      this.db.exec("PRAGMA foreign_keys = ON;");
+    }
+
+    this.db.exec(SCHEMA_SQL);
+
+    if (dataset) {
+      this.importSeedDataset(dataset);
+    }
+    this.loadPlacesCache();
+  }
+
+  static fromFile(dbFilePath: string, legacyJsonSeedPath?: string | null): DisasterStore {
+    const resolvedDb = path.resolve(dbFilePath);
+    const dbExists = fs.existsSync(resolvedDb);
+
+    if (dbExists) {
+      const store = new DisasterStore(null, resolvedDb);
+      const counts = store.db
+        .prepare(
+          "SELECT (SELECT COUNT(*) FROM places) AS p_cnt, (SELECT COUNT(*) FROM documents) AS d_cnt"
+        )
+        .get() as { p_cnt: number; d_cnt: number };
+      if (counts.p_cnt > 0 || counts.d_cnt > 0 || !legacyJsonSeedPath) {
+        return store;
+      }
+      const resolvedSeed = path.resolve(legacyJsonSeedPath);
+      if (fs.existsSync(resolvedSeed)) {
+        console.info(`[store] Importing legacy JSON seed ${resolvedSeed} into SQLite ${resolvedDb}...`);
+        const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
+        store.importSeedDataset(parsed);
+        store.loadPlacesCache();
+      }
+      return store;
+    }
+
+    const candidateSeeds = [
+      legacyJsonSeedPath ? path.resolve(legacyJsonSeedPath) : null,
+      path.join(path.dirname(resolvedDb), "disaster-data.json"),
+    ].filter((p): p is string => Boolean(p));
+
+    for (const seedPath of candidateSeeds) {
+      if (fs.existsSync(seedPath)) {
+        console.info(`[store] Migrating ${seedPath} to SQLite database at ${resolvedDb}...`);
+        const parsed = JSON.parse(fs.readFileSync(seedPath, "utf-8")) as SeedDataset;
+        return new DisasterStore(parsed, resolvedDb);
+      }
+    }
+
+    console.warn(`[store] Database and seed not found at ${resolvedDb}, initializing empty SQLite store.`);
+    return new DisasterStore(
+      {
+        places: [],
+        documents: [],
+        alerts: [],
+        audit_rejected: [],
+        system_status: [],
+        alert_events: [],
+      },
+      resolvedDb
+    );
+  }
+
+  private importSeedDataset(dataset: SeedDataset): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const insertPlace = this.db.prepare(`
+        INSERT OR REPLACE INTO places (
+          p_code, admin_level, name_en, normalized_name, province_pcode, province_name,
+          district_pcode, district_name, min_lon, min_lat, max_lon, max_lat, geometry_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const p of dataset.places || []) {
+        insertPlace.run(
+          p.p_code,
+          p.admin_level,
+          p.name_en,
+          p.normalized_name,
+          p.province_pcode,
+          p.province_name,
+          p.district_pcode ?? null,
+          p.district_name ?? null,
+          p.min_lon,
+          p.min_lat,
+          p.max_lon,
+          p.max_lat,
+          JSON.stringify(p.geometry)
+        );
+      }
+
+      const insertDoc = this.db.prepare(`
+        INSERT OR IGNORE INTO documents (
+          id, source_system, bulletin_type, source_url, content_hash, issued_at, expires_at,
+          is_superseded, headline_summary, headline_summary_si, headline_summary_ta
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const d of dataset.documents || []) {
+        insertDoc.run(
+          d.id,
+          d.source_system,
+          d.bulletin_type,
+          d.source_url ?? null,
+          d.content_hash,
+          d.issued_at,
+          d.expires_at ?? null,
+          Number(d.is_superseded ?? 0),
+          d.headline_summary ?? null,
+          d.headline_summary_si ?? null,
+          d.headline_summary_ta ?? null
+        );
+      }
+
+      const insertAlert = this.db.prepare(`
+        INSERT OR IGNORE INTO alerts (
+          id, document_id, source_system, admin_level, province_pcode, province_name,
+          district_pcode, district_name, ds_pcode, ds_name, hazard, severity, native_level,
+          affected_families, affected_persons, deaths, injured, missing,
+          houses_fully_damaged, houses_partially_damaged, safety_centers,
+          rainfall_mm, water_level_m, reason, source_snippet, verification_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const a of dataset.alerts || []) {
+        insertAlert.run(
+          a.id,
+          a.document_id,
+          a.source_system,
+          a.admin_level,
+          a.province_pcode,
+          a.province_name,
+          a.district_pcode ?? null,
+          a.district_name ?? null,
+          a.ds_pcode ?? null,
+          a.ds_name ?? null,
+          a.hazard,
+          a.severity,
+          a.native_level ?? null,
+          a.affected_families ?? null,
+          a.affected_persons ?? null,
+          a.deaths ?? null,
+          a.injured ?? null,
+          a.missing ?? null,
+          a.houses_fully_damaged ?? null,
+          a.houses_partially_damaged ?? null,
+          a.safety_centers ?? null,
+          a.rainfall_mm ?? null,
+          a.water_level_m ?? null,
+          a.reason,
+          a.source_snippet ?? null,
+          a.verification_status
+        );
+      }
+
+      const insertRej = this.db.prepare(`
+        INSERT OR IGNORE INTO audit_rejected (
+          id, document_id, raw_location_name, admin_level, rejection_reason, source_snippet
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const r of dataset.audit_rejected || []) {
+        insertRej.run(
+          r.id,
+          r.document_id,
+          r.raw_location_name,
+          r.admin_level,
+          r.rejection_reason,
+          r.source_snippet ?? null
+        );
+      }
+
+      const insertStatus = this.db.prepare(`
+        INSERT OR REPLACE INTO system_status (
+          source_system, last_checked_at, last_success_at, status, last_error
+        ) VALUES (?, ?, ?, ?, ?)
+      `);
+      for (const s of dataset.system_status || []) {
+        insertStatus.run(
+          s.source_system,
+          s.last_checked_at ?? null,
+          s.last_success_at ?? null,
+          s.status,
+          s.last_error ?? null
+        );
+      }
+
+      const insertEvent = this.db.prepare(`
+        INSERT OR IGNORE INTO alert_events (
+          id, document_id, source_system, bulletin_type, event_type, admin_level,
+          p_code, place_name, hazard, previous_severity, new_severity, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const e of dataset.alert_events || []) {
+        insertEvent.run(
+          e.id,
+          e.document_id,
+          e.source_system,
+          e.bulletin_type,
+          e.event_type,
+          e.admin_level,
+          e.p_code,
+          e.place_name,
+          e.hazard,
+          e.previous_severity ?? null,
+          e.new_severity ?? null,
+          e.created_at
+        );
+      }
+
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  private loadPlacesCache(): void {
+    const rows = this.db.prepare("SELECT * FROM places ORDER BY p_code ASC").all() as Array<{
+      p_code: string;
+      admin_level: PlaceRecord["admin_level"];
+      name_en: string;
+      normalized_name: string;
+      province_pcode: string;
+      province_name: string;
+      district_pcode: string | null;
+      district_name: string | null;
+      min_lon: number;
+      min_lat: number;
+      max_lon: number;
+      max_lat: number;
+      geometry_json: string;
+    }>;
+
+    this.placesCache = rows.map((r) => ({
+      p_code: r.p_code,
+      admin_level: r.admin_level,
+      name_en: r.name_en,
+      normalized_name: r.normalized_name,
+      province_pcode: r.province_pcode,
+      province_name: r.province_name,
+      district_pcode: r.district_pcode,
+      district_name: r.district_name,
+      min_lon: r.min_lon,
+      min_lat: r.min_lat,
+      max_lon: r.max_lon,
+      max_lat: r.max_lat,
+      geometry: JSON.parse(r.geometry_json),
+    }));
+    this.placesByPcode = new Map(this.placesCache.map((p) => [p.p_code, p]));
+    this.dsPlaces = this.placesCache.filter((p) => p.admin_level === "ds_division");
+  }
+
+  close(): void {
+    if (this.db.isOpen) {
+      this.db.close();
+    }
+  }
+
+  async withWriteLock<T>(fn: () => Promise<T> | T): Promise<T> {
+    let release!: () => void;
+    const prev = this.writeChain;
+    this.writeChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = await fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure if transaction was already closed
+      }
+      throw err;
+    } finally {
+      release();
+    }
+  }
+
+  persistAtomic(): void {
+    if (!this.dataFilePath || !this.db.isOpen) return;
+    // Checkpoint WAL lazily when called outside an active write transaction
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    } catch {
+      // Safe no-op if a transaction is still active; COMMIT persists durability
+    }
+  }
+
+  exportSeedFile(targetPath: string): void {
+    const resolved = path.resolve(targetPath);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    const snapshot: SeedDataset = {
+      places: this.allPlaces,
+      documents: this.documents,
+      alerts: this.alerts,
+      audit_rejected: this.auditRejected,
+      system_status: this.systemStatus,
+      alert_events: this.alertEvents,
+    };
+    const tmpPath = `${resolved}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(snapshot), "utf-8");
+    fs.renameSync(tmpPath, resolved);
+  }
+
+  get allPlaces(): PlaceRecord[] {
+    return this.placesCache;
+  }
+
+  get dsDivisions(): PlaceRecord[] {
+    return this.dsPlaces;
+  }
+
+  get documents(): DocumentRecord[] {
+    return this.db
+      .prepare("SELECT * FROM documents ORDER BY id ASC")
+      .all()
+      .map((r) => toPlainObject<DocumentRecord>(r));
+  }
+
+  get alerts(): AlertRecord[] {
+    return this.db
+      .prepare("SELECT * FROM alerts ORDER BY id ASC")
+      .all()
+      .map((r) => toPlainObject<AlertRecord>(r));
+  }
+
+  get auditRejected(): AuditRejectedRecord[] {
+    return this.db
+      .prepare("SELECT * FROM audit_rejected ORDER BY id ASC")
+      .all()
+      .map((r) => toPlainObject<AuditRejectedRecord>(r));
+  }
+
+  get systemStatus(): SystemStatusRecord[] {
+    return this.db
+      .prepare("SELECT * FROM system_status ORDER BY source_system ASC")
+      .all()
+      .map((r) => toPlainObject<SystemStatusRecord>(r));
+  }
+
+  get alertEvents(): AlertEventRecord[] {
+    return this.db
+      .prepare("SELECT * FROM alert_events ORDER BY id ASC")
+      .all()
+      .map((r) => toPlainObject<AlertEventRecord>(r));
+  }
+
+  getPlaceByPcode(pCode: string): PlaceRecord | undefined {
+    return this.placesByPcode.get(pCode);
+  }
+
+  getDocumentById(docId: number): DocumentRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM documents WHERE id = ?").get(docId);
+    return row ? toPlainObject<DocumentRecord>(row) : undefined;
+  }
+
+  findDocumentByHash(contentHash: string): DocumentRecord | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM documents WHERE content_hash = ? LIMIT 1")
+      .get(contentHash);
+    return row ? toPlainObject<DocumentRecord>(row) : undefined;
+  }
+
+  hasDocumentUrl(sourceUrl: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS found FROM documents WHERE source_url = ? LIMIT 1")
+      .get(sourceUrl);
+    return Boolean(row);
+  }
+
+  joinAlert(alert: AlertRecord): JoinedAlert | null {
+    const doc = this.getDocumentById(alert.document_id);
+    if (!doc) return null;
+    return {
+      ...alert,
+      issued_at: doc.issued_at,
+      expires_at: doc.expires_at,
+      bulletin_type: doc.bulletin_type || "general",
+      headline_summary: doc.headline_summary,
+      headline_summary_si: doc.headline_summary_si,
+      headline_summary_ta: doc.headline_summary_ta,
+      source_url: doc.source_url,
+    };
+  }
+
+  getMeta() {
+    const rows = this.systemStatus;
+    if (!rows.length) {
+      return { data_status: "seeded_or_local", sources: {} };
+    }
+    const sources: Record<
+      string,
+      {
+        last_checked_at: string | null;
+        last_success_at: string | null;
+        status: string;
+        last_error: string | null;
+      }
+    > = {};
+    let degraded = false;
+    for (const row of rows) {
+      if (row.status === "degraded") degraded = true;
+      sources[row.source_system] = {
+        last_checked_at: row.last_checked_at,
+        last_success_at: row.last_success_at,
+        status: row.status,
+        last_error: row.last_error ?? null,
+      };
+    }
+    return {
+      data_status: degraded ? "degraded" : "live",
+      sources,
+    };
+  }
+
+  formatAlerts(rows: JoinedAlert[], includeGeo = false, lang: Lang = "en") {
+    const sorted = [...rows].sort((a, b) => {
+      const sevDiff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
+      if (sevDiff !== 0) return sevDiff;
+      return (LEVEL_RANK[a.admin_level] ?? 9) - (LEVEL_RANK[b.admin_level] ?? 9);
+    });
+
+    const hazardMap = HAZARD_LABELS[lang] || HAZARD_LABELS.en;
+    const severityMap = SEVERITY_LABELS[lang] || SEVERITY_LABELS.en;
+
+    return sorted.map((r) => {
+      const placeName =
+        r.admin_level === "ds_division"
+          ? r.ds_name
+          : r.admin_level === "district"
+            ? r.district_name
+            : r.province_name;
+
+      const metrics: Record<string, number> = {};
+      for (const field of METRIC_FIELDS) {
+        const val = r[field];
+        if (val !== null && val !== undefined) {
+          metrics[field] = val;
+        }
+      }
+
+      const headlineSummary =
+        lang === "si"
+          ? r.headline_summary_si || r.headline_summary
+          : lang === "ta"
+            ? r.headline_summary_ta || r.headline_summary
+            : r.headline_summary;
+
+      const item: Record<string, unknown> = {
+        id: r.id,
+        place: placeName,
+        admin_level: r.admin_level,
+        ds_division: r.ds_name,
+        district: r.district_name,
+        province: r.province_name,
+        hazard: r.hazard,
+        hazard_label: hazardMap[r.hazard] || r.hazard,
+        severity: r.severity,
+        severity_label: severityMap[r.severity] || r.severity,
+        native_level: r.native_level,
+        reason: r.reason,
+        metrics,
+        source_system: r.source_system,
+        bulletin_type: r.bulletin_type || "general",
+        headline_summary: headlineSummary,
+        source_url: r.source_url,
+        source_snippet: r.source_snippet,
+        verification_status: r.verification_status,
+        issued_at: r.issued_at,
+        expires_at: r.expires_at,
+      };
+
+      if (includeGeo) {
+        const pcode = r.ds_pcode || r.district_pcode || r.province_pcode;
+        const place = pcode ? this.placesByPcode.get(pcode) : undefined;
+        if (place?.geometry) {
+          item.geometry = place.geometry;
+        }
+      }
+
+      return item;
+    });
+  }
+
+  queryFilteredAlerts(options: {
+    hazard?: string;
+    severity?: string;
+    source_system?: string;
+    bulletin_type?: string;
+    admin_level?: string;
+    verification_status?: string;
+    include_expired?: boolean;
+  }): JoinedAlert[] {
+    const clauses: string[] = ["d.is_superseded = 0"];
+    const params: Array<string | number> = [];
+
+    if (options.hazard) {
+      clauses.push("a.hazard = ?");
+      params.push(options.hazard);
+    }
+    if (options.severity) {
+      clauses.push("a.severity = ?");
+      params.push(options.severity);
+    }
+    if (options.source_system) {
+      clauses.push("a.source_system = ?");
+      params.push(options.source_system);
+    }
+    if (options.bulletin_type) {
+      clauses.push("COALESCE(NULLIF(d.bulletin_type, ''), 'general') = ?");
+      params.push(options.bulletin_type);
+    }
+    if (options.admin_level) {
+      clauses.push("a.admin_level = ?");
+      params.push(options.admin_level);
+    }
+    if (options.verification_status) {
+      clauses.push("a.verification_status = ?");
+      params.push(options.verification_status);
+    }
+
+    const sql = `
+      SELECT
+        a.*,
+        d.issued_at AS issued_at,
+        d.expires_at AS expires_at,
+        COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
+        d.headline_summary AS headline_summary,
+        d.headline_summary_si AS headline_summary_si,
+        d.headline_summary_ta AS headline_summary_ta,
+        d.source_url AS source_url,
+        d.is_superseded AS doc_is_superseded
+      FROM alerts a
+      INNER JOIN documents d ON d.id = a.document_id
+      WHERE ${clauses.join(" AND ")}
+      ORDER BY a.id ASC
+    `;
+
+    const rows = this.db.prepare(sql).all(...params) as unknown as Array<
+      JoinedAlert & { doc_is_superseded: number }
+    >;
+
+    const results: JoinedAlert[] = [];
+    for (const rawRow of rows) {
+      const { doc_is_superseded, ...joined } = toPlainObject<
+        JoinedAlert & { doc_is_superseded: number }
+      >(rawRow);
+      if (!options.include_expired && joined.expires_at) {
+        const expiresMs = parseUtcTimestampMs(joined.expires_at);
+        if (!Number.isNaN(expiresMs) && expiresMs <= Date.now()) {
+          continue;
+        }
+      }
+      if (Number(doc_is_superseded) !== 0) continue;
+      results.push(joined);
+    }
+    return results;
+  }
+
+  snapshotActiveAlerts(
+    sourceSystem: string,
+    bulletinType: string
+  ): Map<string, ActiveAlertSnapshotEntry> {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT a.*
+        FROM alerts a
+        INNER JOIN documents d ON d.id = a.document_id
+        WHERE d.source_system = ? AND d.bulletin_type = ? AND d.is_superseded = 0
+        ORDER BY a.id ASC
+      `
+      )
+      .all(sourceSystem, bulletinType)
+      .map((r) => toPlainObject<AlertRecord>(r));
+
+    const snapshot = new Map<string, ActiveAlertSnapshotEntry>();
+    for (const a of rows) {
+      const pCode = a.ds_pcode || a.district_pcode || a.province_pcode;
+      const placeName =
+        (a.admin_level === "ds_division"
+          ? a.ds_name
+          : a.admin_level === "district"
+            ? a.district_name
+            : a.province_name) || pCode;
+      const key = `${pCode}::${a.hazard}`;
+      const existing = snapshot.get(key);
+      if (!existing || a.severity === "high") {
+        snapshot.set(key, {
+          admin_level: a.admin_level,
+          p_code: pCode,
+          place_name: placeName,
+          hazard: a.hazard,
+          severity: a.severity,
+        });
+      }
+    }
+    return snapshot;
+  }
+
+  getLatestActiveDocument(sourceSystem: string, bulletinType: string): DocumentRecord | undefined {
+    const row = this.db
+      .prepare(
+        `
+        SELECT * FROM documents
+        WHERE source_system = ? AND bulletin_type = ? AND is_superseded = 0
+        ORDER BY issued_at DESC, id DESC
+        LIMIT 1
+      `
+      )
+      .get(sourceSystem, bulletinType);
+    return row ? toPlainObject<DocumentRecord>(row) : undefined;
+  }
+
+  supersedeDocuments(sourceSystem: string, bulletinType: string): void {
+    this.db
+      .prepare(
+        `
+        UPDATE documents
+        SET is_superseded = 1
+        WHERE source_system = ? AND bulletin_type = ? AND is_superseded = 0
+      `
+      )
+      .run(sourceSystem, bulletinType);
+  }
+
+  insertDocument(
+    docInput: Omit<DocumentRecord, "id" | "is_superseded"> & { is_superseded?: number }
+  ): DocumentRecord {
+    const isSuperseded = docInput.is_superseded ?? 0;
+    const res = this.db
+      .prepare(
+        `
+        INSERT INTO documents (
+          source_system, bulletin_type, source_url, content_hash, issued_at, expires_at,
+          is_superseded, headline_summary, headline_summary_si, headline_summary_ta
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `
+      )
+      .run(
+        docInput.source_system,
+        docInput.bulletin_type,
+        docInput.source_url ?? null,
+        docInput.content_hash,
+        docInput.issued_at,
+        docInput.expires_at ?? null,
+        isSuperseded,
+        docInput.headline_summary ?? null,
+        docInput.headline_summary_si ?? null,
+        docInput.headline_summary_ta ?? null
+      );
+
+    return {
+      ...docInput,
+      id: Number(res.lastInsertRowid),
+      is_superseded: isSuperseded,
+    };
+  }
+
+  insertAlert(alertInput: Omit<AlertRecord, "id">): AlertRecord {
+    const res = this.db
+      .prepare(
+        `
+        INSERT INTO alerts (
+          document_id, source_system, admin_level, province_pcode, province_name,
+          district_pcode, district_name, ds_pcode, ds_name, hazard, severity, native_level,
+          affected_families, affected_persons, deaths, injured, missing,
+          houses_fully_damaged, houses_partially_damaged, safety_centers,
+          rainfall_mm, water_level_m, reason, source_snippet, verification_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `
+      )
+      .run(
+        alertInput.document_id,
+        alertInput.source_system,
+        alertInput.admin_level,
+        alertInput.province_pcode,
+        alertInput.province_name,
+        alertInput.district_pcode ?? null,
+        alertInput.district_name ?? null,
+        alertInput.ds_pcode ?? null,
+        alertInput.ds_name ?? null,
+        alertInput.hazard,
+        alertInput.severity,
+        alertInput.native_level ?? null,
+        alertInput.affected_families ?? null,
+        alertInput.affected_persons ?? null,
+        alertInput.deaths ?? null,
+        alertInput.injured ?? null,
+        alertInput.missing ?? null,
+        alertInput.houses_fully_damaged ?? null,
+        alertInput.houses_partially_damaged ?? null,
+        alertInput.safety_centers ?? null,
+        alertInput.rainfall_mm ?? null,
+        alertInput.water_level_m ?? null,
+        alertInput.reason,
+        alertInput.source_snippet ?? null,
+        alertInput.verification_status
+      );
+
+    return {
+      ...alertInput,
+      id: Number(res.lastInsertRowid),
+    };
+  }
+
+  insertAuditRejected(rejectedInput: Omit<AuditRejectedRecord, "id">): AuditRejectedRecord {
+    const res = this.db
+      .prepare(
+        `
+        INSERT INTO audit_rejected (
+          document_id, raw_location_name, admin_level, rejection_reason, source_snippet
+        ) VALUES (?, ?, ?, ?, ?)
+      `
+      )
+      .run(
+        rejectedInput.document_id,
+        rejectedInput.raw_location_name,
+        rejectedInput.admin_level,
+        rejectedInput.rejection_reason,
+        rejectedInput.source_snippet ?? null
+      );
+
+    return {
+      ...rejectedInput,
+      id: Number(res.lastInsertRowid),
+    };
+  }
+
+  recordAlertEvents(
+    docId: number,
+    sourceSystem: string,
+    bulletinType: string,
+    previous: Map<string, ActiveAlertSnapshotEntry>,
+    current: Map<string, ActiveAlertSnapshotEntry>
+  ): AlertEventRecord[] {
+    const now = new Date().toISOString().replace("T", " ").slice(0, 19);
+    const created: AlertEventRecord[] = [];
+    const insertEvt = this.db.prepare(
+      `
+      INSERT INTO alert_events (
+        document_id, source_system, bulletin_type, event_type, admin_level,
+        p_code, place_name, hazard, previous_severity, new_severity, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `
+    );
+
+    for (const [key, cur] of current.entries()) {
+      const prev = previous.get(key);
+      let eventType: AlertEventRecord["event_type"] | null = null;
+      let prevSev: string | null = null;
+
+      if (!prev) {
+        eventType = "new";
+      } else if (prev.severity === "low" && cur.severity === "high") {
+        eventType = "escalated";
+        prevSev = "low";
+      } else if (prev.severity === "high" && cur.severity === "low") {
+        eventType = "deescalated";
+        prevSev = "high";
+      }
+
+      if (!eventType) continue;
+      const res = insertEvt.run(
+        docId,
+        sourceSystem,
+        bulletinType,
+        eventType,
+        cur.admin_level,
+        cur.p_code,
+        cur.place_name,
+        cur.hazard,
+        prevSev,
+        cur.severity,
+        now
+      );
+      created.push({
+        id: Number(res.lastInsertRowid),
+        document_id: docId,
+        source_system: sourceSystem,
+        bulletin_type: bulletinType,
+        event_type: eventType,
+        admin_level: cur.admin_level,
+        p_code: cur.p_code,
+        place_name: cur.place_name,
+        hazard: cur.hazard,
+        previous_severity: prevSev,
+        new_severity: cur.severity,
+        created_at: now,
+      });
+    }
+
+    for (const [key, prev] of previous.entries()) {
+      if (!current.has(key)) {
+        const res = insertEvt.run(
+          docId,
+          sourceSystem,
+          bulletinType,
+          "cleared",
+          prev.admin_level,
+          prev.p_code,
+          prev.place_name,
+          prev.hazard,
+          prev.severity,
+          null,
+          now
+        );
+        created.push({
+          id: Number(res.lastInsertRowid),
+          document_id: docId,
+          source_system: sourceSystem,
+          bulletin_type: bulletinType,
+          event_type: "cleared",
+          admin_level: prev.admin_level,
+          p_code: prev.p_code,
+          place_name: prev.place_name,
+          hazard: prev.hazard,
+          previous_severity: prev.severity,
+          new_severity: null,
+          created_at: now,
+        });
+      }
+    }
+
+    return created;
+  }
+
+  updateSystemStatus(sourceSystem: string, ok: boolean, reason: string | null = null): void {
+    const now = new Date().toISOString();
+    const errText = ok ? null : reason || "Unknown failure";
+    this.db
+      .prepare(
+        `
+        INSERT INTO system_status (
+          source_system, last_checked_at, last_success_at, status, last_error
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(source_system) DO UPDATE SET
+          last_checked_at = excluded.last_checked_at,
+          last_success_at = CASE WHEN excluded.status = 'live' THEN excluded.last_success_at ELSE system_status.last_success_at END,
+          status = excluded.status,
+          last_error = excluded.last_error
+      `
+      )
+      .run(
+        sourceSystem,
+        now,
+        ok ? now : null,
+        ok ? "live" : "degraded",
+        errText
+      );
+  }
+}
