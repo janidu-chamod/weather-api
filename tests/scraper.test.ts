@@ -4,6 +4,7 @@ import {
   assertAllowedDmcUrl,
   checkFeeds,
   extractPdfLinks,
+  fetchDmcUrl,
   pollOnce,
   resolveBulletinType,
   selectUnseenBatch,
@@ -73,6 +74,16 @@ test("resolveBulletinType classifies mixed feeds accurately", () => {
     "marine_advisory"
   );
   assert.equal(resolveBulletinType("meteo_advisory", "General Weather Report"), "general_forecast");
+  assert.equal(resolveBulletinType("irrigation_hydrology", "Water Level & Rainfall"), "water_level_report");
+  assert.equal(
+    resolveBulletinType("irrigation_flood", "Flood Warning for Kuda Ganga SubBasin"),
+    "river_flood_warning"
+  );
+  assert.equal(
+    resolveBulletinType("irrigation_flood", "Withdrawal of Flood warning"),
+    "river_flood_withdrawal"
+  );
+  assert.equal(resolveBulletinType("meteo_tsunami", "NO TSUNAMI THREAT BULLETIN"), "tsunami_advisory");
 });
 
 test("selectUnseenBatch prioritizes distinct bulletin types before repeats", () => {
@@ -88,6 +99,11 @@ test("selectUnseenBatch prioritizes distinct bulletin types before repeats", () 
     selected.map((s) => s.url),
     ["https://www.dmc.gov.lk/f1.pdf", "https://www.dmc.gov.lk/t1.pdf"]
   );
+
+  // Hydrology keeps only the single newest snapshot per poll
+  const hydroSelected = selectUnseenBatch("irrigation_hydrology", unseen, 5);
+  assert.equal(hydroSelected.length, 1);
+  assert.equal(hydroSelected[0].url, "https://www.dmc.gov.lk/f1.pdf");
 });
 
 test("assertAllowedDmcUrl enforces dmc.gov.lk host allowlist", () => {
@@ -102,14 +118,30 @@ test("checkFeeds and pollOnce handle ingestion order and degraded states", async
 
   const dryRun = await checkFeeds(store, {
     delayMs: 0,
-    fetcher: async () => ({
-      status: 200,
-      text: SAMPLE_HTML,
-      buffer: Buffer.from(SAMPLE_HTML),
-    }),
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=2")) {
+        const meteoHtml = `
+          <table class="mtable">
+            <tr>
+              <td>Advisory</td>
+              <td>2026-11-29</td>
+              <td>10:00</td>
+              <td><a href="/images/dmcreports/Heavy_Rain_advisory_Report_2026.pdf">Download</a></td>
+            </tr>
+          </table>
+        `;
+        return { status: 200, text: meteoHtml, buffer: Buffer.from(meteoHtml) };
+      }
+      return {
+        status: 200,
+        text: SAMPLE_HTML,
+        buffer: Buffer.from(SAMPLE_HTML),
+      };
+    },
   });
   assert.equal(dryRun.dmc_sitrep.found, 2);
   assert.equal(dryRun.dmc_sitrep.new.length, 2);
+  assert.equal(dryRun.meteo_advisory.new[0]?.bulletin_type, "heavy_rain_advisory");
 
   const ingestedUrls: string[] = [];
   const pollResults = await pollOnce(store, {
@@ -138,9 +170,11 @@ test("checkFeeds and pollOnce handle ingestion order and degraded states", async
     "https://www.dmc.gov.lk/index.php?option=com_dmcreports&task=download&id=99",
     "https://www.dmc.gov.lk/images/dmcreports/sitrep_en.pdf",
   ]);
+  assert.equal(pollResults.length, 6);
   assert.equal(pollResults.find((r) => r.source_system === "dmc_sitrep")?.status, "live");
   assert.equal(pollResults.find((r) => r.source_system === "meteo_advisory")?.status, "degraded");
   assert.equal(pollResults.find((r) => r.source_system === "nbro_landslide")?.status, "degraded");
+  assert.equal(pollResults.find((r) => r.source_system === "irrigation_hydrology")?.status, "degraded");
 });
 
 test("pollOnce short-circuits remaining feeds on global quota error", async () => {
@@ -162,9 +196,21 @@ test("pollOnce short-circuits remaining feeds on global quota error", async () =
   });
 
   assert.equal(ingestCalls, 1);
-  assert.equal(results.length, 3);
+  assert.equal(results.length, 6);
   for (const r of results) {
     assert.equal(r.status, "degraded");
     assert.match(r.error || "", /429 free-models-per-day/);
   }
+});
+
+test("fetchDmcUrl rejects disallowed hosts immediately without retrying", async () => {
+  let sleepCalls = 0;
+  await assert.rejects(
+    () =>
+      fetchDmcUrl("https://example.com/report.pdf", async () => {
+        sleepCalls += 1;
+      }),
+    /Disallowed host/
+  );
+  assert.equal(sleepCalls, 0);
 });

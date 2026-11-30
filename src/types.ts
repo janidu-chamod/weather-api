@@ -2,10 +2,23 @@ import { z } from "zod";
 
 export type Lang = "en" | "si" | "ta";
 export type AdminLevel = "province" | "district" | "ds_division";
-export type SourceSystem = "dmc_sitrep" | "nbro_landslide" | "meteo_advisory";
+export type SourceSystem =
+  | "dmc_sitrep"
+  | "nbro_landslide"
+  | "meteo_advisory"
+  | "irrigation_hydrology"
+  | "irrigation_flood"
+  | "meteo_tsunami";
 export type Severity = "high" | "low";
 
-export const SourceSystemSchema = z.enum(["dmc_sitrep", "nbro_landslide", "meteo_advisory"]);
+export const SourceSystemSchema = z.enum([
+  "dmc_sitrep",
+  "nbro_landslide",
+  "meteo_advisory",
+  "irrigation_hydrology",
+  "irrigation_flood",
+  "meteo_tsunami",
+]);
 export const AdminLevelSchema = z.preprocess(
   (v) => (typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, "_") : v),
   z.enum(["province", "district", "ds_division"])
@@ -19,6 +32,7 @@ export const HazardSchema = z.preprocess(
     "strong_wind",
     "lightning",
     "heat",
+    "tsunami",
     "general_disaster",
   ])
 );

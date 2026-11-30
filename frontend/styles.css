@@ -154,14 +154,29 @@ body {
 }
 
 .search-dropdown li {
+  border-bottom: 1px solid var(--border);
+}
+
+.search-result-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text);
   padding: 0.55rem 0.85rem;
   cursor: pointer;
-  border-bottom: 1px solid var(--border);
   font-size: 0.85rem;
 }
 
-.search-dropdown li:hover {
+.search-result-btn:hover,
+.search-result-btn:focus-visible {
   background: #203153;
+  outline: none;
+}
+
+.source-error {
+  color: #fca5a5;
 }
 
 .filters {

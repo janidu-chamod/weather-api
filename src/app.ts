@@ -2,7 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { getGeminiApiKey, getOpenrouterApiKey, ingestReport } from "./extractor.js";
+import {
+  getGeminiApiKey,
+  getGeminiModel,
+  getOpenrouterApiKey,
+  getOpenrouterModel,
+  ingestReport,
+} from "./extractor.js";
 import {
   distanceToGeometry,
   normalizeName,
@@ -121,9 +127,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "strong_wind",
       "lightning",
       "heat",
+      "tsunami",
       "general_disaster",
     ];
-    const sourceEnum = ["dmc_sitrep", "nbro_landslide", "meteo_advisory"];
+    const sourceEnum = [
+      "dmc_sitrep",
+      "nbro_landslide",
+      "meteo_advisory",
+      "irrigation_hydrology",
+      "irrigation_flood",
+      "meteo_tsunami",
+    ];
     const adminLevelEnum = ["province", "district", "ds_division"];
 
     res.json({
@@ -281,7 +295,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               {
                 name: "verification_status",
                 in: "query",
-                schema: { type: "string", enum: ["verified", "unverified"] },
+                schema: { type: "string", enum: ["verified", "unverified_snippet"] },
               },
               includeExpiredParam,
               includeGeoParam,
@@ -550,7 +564,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       status: "ok",
       alerts: store.alerts.length,
       active_alerts: activeAlerts,
-      audit_rejected: store.auditRejected.length,
+      audit_rejected: store.getActiveAuditRejected(false).length,
     });
   });
 
@@ -1123,29 +1137,31 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         headline_summary: d.headline_summary,
       }));
 
-    const rejectedRecent = [...store.auditRejected]
-      .sort((a, b) => b.id - a.id)
-      .slice(0, 20)
-      .map((r) => ({
-        id: r.id,
-        document_id: r.document_id,
-        source_system: store.getDocumentById(r.document_id)?.source_system ?? "unknown",
-        raw_location_name: r.raw_location_name,
-        admin_level: r.admin_level,
-        rejection_reason: r.rejection_reason,
-        source_snippet: r.source_snippet,
-      }));
+    const activeRejected = store.getActiveAuditRejected(false);
+    const rejectedRecent = activeRejected.slice(0, 20).map((r) => ({
+      id: r.id,
+      document_id: r.document_id,
+      source_system: r.source_system,
+      raw_location_name: r.raw_location_name,
+      admin_level: r.admin_level,
+      rejection_reason: r.rejection_reason,
+      source_snippet: r.source_snippet,
+    }));
 
     res.json({
       meta: {
         ...store.getMeta(),
         llm_providers: {
+          mode: (process.env.LLM_PROVIDER || "auto").trim().toLowerCase() || "auto",
           openrouter: Boolean(getOpenrouterApiKey()),
+          openrouter_model: getOpenrouterModel(),
           gemini: Boolean(getGeminiApiKey()),
+          gemini_model: getGeminiModel(),
         },
       },
       active_documents: activeDocs,
-      audit_rejected_count: store.auditRejected.length,
+      audit_rejected_count: activeRejected.length,
+      audit_rejected_total: store.auditRejected.length,
       audit_rejected_recent: rejectedRecent,
     });
   });

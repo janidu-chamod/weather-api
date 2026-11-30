@@ -4,9 +4,9 @@ Node.js, TypeScript, Express, and `node:sqlite` service + Leaflet dashboard for 
 
 ## Architecture
 
-1. `src/scraper.ts` & `src/cli-scrape.ts` poll three official DMC report feeds (`dmc_sitrep`, `meteo_advisory`, `nbro_landslide`).
+1. `src/scraper.ts` & `src/cli-scrape.ts` poll six official DMC report feeds (`dmc_sitrep`, `meteo_advisory`, `nbro_landslide`, `irrigation_hydrology`, `meteo_tsunami`, `irrigation_flood`).
 2. `src/pdf.ts` extracts text and structured column-aligned tables (`[STRUCTURED TABLES]`) from downloaded PDFs using `pdfjs-dist`.
-3. `src/extractor.ts` normalizes warnings into structured JSON (Gemini or OpenRouter, with scanned-PDF fallback) and runs `src/sitrep.ts` deterministic column reconciliation plus `src/places.ts` boundary matching against Provinces, Districts, and DS Divisions.
+3. `src/extractor.ts` parses hydrology river water-level tables deterministically (`src/waterlevel.ts`, filtering out `Normal` stations), normalizes remaining warnings into structured JSON (Gemini or OpenRouter, with scanned-PDF fallback), and runs `src/sitrep.ts` column reconciliation plus `src/places.ts` boundary matching against Provinces, Districts, and DS Divisions.
 4. `src/store.ts` persists `places`, `documents`, `alerts`, `audit_rejected`, `system_status`, and `alert_events` in SQLite (`node:sqlite`, WAL mode) at `data/disaster.sqlite`. On first startup, it automatically migrates `data/disaster-data.json` into SQLite so a fresh checkout works immediately.
 5. `src/app.ts` and `server.ts` serve the JSON REST API, GeoJSON, OASIS CAP 1.2 XML feed, Swagger UI (`/docs`), and dashboard (`frontend/`).
 
@@ -44,7 +44,7 @@ Copy `.env.example` to `.env` and set the values you need. **Never commit `.env`
 | `PORT` | `3000` | HTTP server port |
 | `LLM_PROVIDER` | `auto` | `auto` tries OpenRouter first, then Gemini; or set `gemini` / `openrouter` |
 | `GOOGLE_AI_API_KEY` | – | Gemini API key (also accepts `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or `GEMINI_FREE_KEY`) |
-| `GEMINI_MODEL` | `gemini-4-hydrogen` | Gemini model used for text/structured PDF extraction |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Gemini model used for text/structured PDF extraction |
 | `OPENROUTER_API_KEY` | – | OpenRouter API key |
 | `OPENROUTER_MODEL` | `openrouter/free` | OpenRouter model alias |
 | `DISASTER_DB_PATH` | `data/disaster.sqlite` | SQLite database file path |
@@ -103,7 +103,7 @@ Interactive OpenAPI 3.0.3 documentation is available at **`/docs`** (and raw spe
 - `data/disaster.sqlite` (`-wal`, `-shm`) and `data/cache/` are runtime artifacts ignored by `.gitignore` and auto-created from `data/disaster-data.json` on first run.
 - `.github/workflows/ci.yml` runs `npm install`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
 - `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts --export-seed` every 6 hours (using repository secrets `GOOGLE_AI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY`) and commits updates to `data/disaster-data.json`.
-- Note: Legacy `Dockerfile` and `docker-compose.yml` from an earlier Python revision are not used by the Node.js runtime (`package.json`).
+- `Dockerfile` and `docker-compose.yml` package the Node.js 22 API (`port 3000`) and `--loop` scraper with `./data` mounted to `/app/data`.
 
 ## Vercel Deployment
 

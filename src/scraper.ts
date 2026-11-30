@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import { load as loadHtml } from "cheerio";
 import { ingestReport, type IngestResult } from "./extractor.js";
+import { parseReportTimestamp } from "./places.js";
 import type { DisasterStore } from "./store.js";
 import type { SourceSystem } from "./types.js";
 
@@ -26,11 +27,25 @@ export const DMC_FEEDS: FeedDefinition[] = [
     source_system: "nbro_landslide",
     url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=5&Itemid=276&limit=10&lang=en`,
   },
+  {
+    source_system: "irrigation_hydrology",
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=6&Itemid=277&limit=5&lang=en`,
+  },
+  {
+    source_system: "meteo_tsunami",
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=7&limit=5&lang=en`,
+  },
+  {
+    source_system: "irrigation_flood",
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=8&limit=5&lang=en`,
+  },
 ];
 
 const HEADERS = {
   "User-Agent": "SL-Disaster-OpenAPI-Prototype/2.0 (+https://github.com/janidu-chamod/weather-api; polite-poller)",
   Accept: "text/html,application/pdf,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9",
+  Connection: "close",
 };
 
 const REQUEST_DELAY_MS = 1500;
@@ -81,9 +96,18 @@ function isGlobalQuotaOrKeyError(reason: string): boolean {
 }
 
 export function resolveBulletinType(sourceSystem: SourceSystem, title: string, url = ""): string | null {
-  const lower = `${title} ${url}`.toLowerCase();
+  const lower = `${title} ${url}`.toLowerCase().replace(/[_-]+/g, " ");
   if (sourceSystem === "dmc_sitrep" && lower.includes("drought")) {
     return "drought_sitrep";
+  }
+  if (sourceSystem === "irrigation_hydrology") {
+    return "water_level_report";
+  }
+  if (sourceSystem === "meteo_tsunami") {
+    return "tsunami_advisory";
+  }
+  if (sourceSystem === "irrigation_flood") {
+    return lower.includes("withdraw") ? "river_flood_withdrawal" : "river_flood_warning";
   }
   if (sourceSystem === "meteo_advisory") {
     if (lower.includes("heavy rain") && (lower.includes("advisory") || lower.includes("warning"))) {
@@ -93,7 +117,7 @@ export function resolveBulletinType(sourceSystem: SourceSystem, title: string, u
       return "thunderstorm_advisory";
     }
     if (
-      ["marine", "fishing", "sea area", "multi-day boat", "deep_sea", "bay of bengal", "special weather bulletin"].some((w) =>
+      ["marine", "fishing", "sea area", "multi day boat", "deep sea", "bay of bengal", "special weather bulletin"].some((w) =>
         lower.includes(w)
       )
     ) {
@@ -111,7 +135,14 @@ export function selectUnseenBatch(
   unseen: FeedItem[],
   maxNew: number
 ): FeedItem[] {
-  if (maxNew <= 0 || unseen.length <= maxNew) {
+  const effectiveMax =
+    sourceSystem === "irrigation_hydrology" || sourceSystem === "meteo_tsunami"
+      ? Math.min(maxNew, 1)
+      : sourceSystem === "irrigation_flood"
+        ? Math.min(maxNew, 2)
+        : maxNew;
+
+  if (effectiveMax <= 0 || unseen.length <= effectiveMax) {
     return unseen;
   }
 
@@ -127,16 +158,16 @@ export function selectUnseenBatch(
       seenTypes.add(typeKey);
       selected.push(item);
       usedUrls.add(item.url);
-      if (selected.length >= maxNew) break;
+      if (selected.length >= effectiveMax) break;
     }
   }
 
-  if (selected.length < maxNew) {
+  if (selected.length < effectiveMax) {
     for (const item of unseen) {
       if (usedUrls.has(item.url)) continue;
       selected.push(item);
       usedUrls.add(item.url);
-      if (selected.length >= maxNew) break;
+      if (selected.length >= effectiveMax) break;
     }
   }
 
@@ -175,6 +206,7 @@ function requestOnce(
       targetUrl,
       {
         method: "GET",
+        agent: false,
         headers: HEADERS,
         timeout: TIMEOUT_MS,
         ...(targetUrl.protocol === "https:" ? { rejectUnauthorized: verifyTls } : {}),
@@ -240,10 +272,10 @@ export async function fetchDmcUrl(
     console.warn("[scraper] DMC_INSECURE_TLS is set: SSL certificate verification is DISABLED");
   }
 
+  const targetUrl = assertAllowedDmcUrl(rawUrl);
   let lastErr: unknown;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const targetUrl = assertAllowedDmcUrl(rawUrl);
       return await requestOnce(targetUrl, verifyTls, MAX_REDIRECTS);
     } catch (err) {
       lastErr = err;
@@ -251,11 +283,16 @@ export async function fetchDmcUrl(
         if (err.status !== 429 && !(err.status >= 500 && err.status < 600)) {
           throw err;
         }
+      } else if (
+        err instanceof Error &&
+        (err.message.startsWith("Disallowed ") || err.message === "Too many redirects")
+      ) {
+        throw err;
       }
       if (attempt < MAX_ATTEMPTS) {
         const delay = RETRY_BACKOFF_MS * 2 ** (attempt - 1);
-        console.warn(
-          `[scraper] Request failed (${err instanceof Error ? err.message : String(err)}); retry ${attempt}/${MAX_ATTEMPTS} in ${delay}ms`
+        console.info(
+          `[scraper] Transient response (${err instanceof Error ? err.message : String(err)}); retry ${attempt}/${MAX_ATTEMPTS} in ${delay}ms`
         );
         await sleepFn(delay);
       }
@@ -384,7 +421,7 @@ export async function checkFeeds(
             title: item.title,
             published_at: item.published_at,
             url: item.url,
-            bulletin_type: resolveBulletinType(feed.source_system, item.title),
+            bulletin_type: resolveBulletinType(feed.source_system, item.title, item.url),
           });
         }
       }
@@ -496,6 +533,29 @@ export async function pollOnce(
       }
 
       let unseen = items.filter((item) => !store.hasDocumentUrl(item.url));
+      if (
+        unseen.length > 0 &&
+        (sourceSystem === "irrigation_hydrology" ||
+          sourceSystem === "meteo_tsunami" ||
+          sourceSystem === "irrigation_flood")
+      ) {
+        const existingDocs = store.documents.filter((d) => d.source_system === sourceSystem);
+        if (existingDocs.length > 0) {
+          const latestIssuedMs = Math.max(
+            ...existingDocs
+              .map((d) => Date.parse(d.issued_at.replace(" ", "T") + (d.issued_at.endsWith("Z") ? "" : "Z")))
+              .filter(Number.isFinite)
+          );
+          if (Number.isFinite(latestIssuedMs)) {
+            unseen = unseen.filter((item) => {
+              const utc = parseReportTimestamp(item.published_at.replace("T", " "));
+              if (!utc) return true;
+              const itemMs = Date.parse(utc.replace(" ", "T") + "Z");
+              return !Number.isFinite(itemMs) || itemMs >= latestIssuedMs - 24 * 3600_000;
+            });
+          }
+        }
+      }
       if (!unseen.length) {
         await store.withWriteLock(() => {
           store.updateSystemStatus(sourceSystem, true);

@@ -1,14 +1,20 @@
-FROM python:3.12-slim
+FROM node:22-slim
 
 WORKDIR /app
 
-COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --no-cache-dir -r /app/backend/requirements.txt
+COPY package.json package-lock.json* ./
+RUN npm install --no-audit --no-fund
 
-COPY backend /app/backend
-COPY frontend /app/frontend
+COPY tsconfig.json server.ts ./
+COPY src ./src
+COPY api ./api
+COPY frontend ./frontend
+COPY data/disaster-data.json ./data/disaster-data.json
 
-ENV PYTHONPATH=/app/backend
-EXPOSE 8000
+RUN npm run build && npm prune --omit=dev
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+ENV NODE_ENV=production
+ENV PORT=3000
+EXPOSE 3000
+
+CMD ["npm", "start"]

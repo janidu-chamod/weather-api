@@ -17,7 +17,7 @@
       <span class="pulse-dot" id="healthDot"></span>
       <div>
         <h1>Sri Lanka Disaster &amp; Weather Alerts</h1>
-        <p class="subtitle">DMC Situation Reports · NBRO Landslide Warnings · Met Dept Advisories</p>
+        <p class="subtitle">DMC SitReps · NBRO Landslides · Meteo &amp; Tsunami · Irrigation Hydrology</p>
       </div>
     </div>
     <div class="topbar-controls">
@@ -39,6 +39,7 @@
       <input
         type="search"
         id="placeSearchInput"
+        aria-label="Search District or DS Division"
         placeholder="Search District or DS Division (e.g. Colombo, Kotmale, Udunuwara)..."
         autocomplete="off"
       />
@@ -52,6 +53,9 @@
         <option value="heavy_rain">Heavy Rain</option>
         <option value="lightning">Severe Lightning</option>
         <option value="strong_wind">Strong Wind</option>
+        <option value="heat">Extreme Heat</option>
+        <option value="tsunami">Tsunami</option>
+        <option value="general_disaster">Disaster Alert</option>
       </select>
       <select id="severityFilter" aria-label="Filter by severity">
         <option value="">All Severities</option>

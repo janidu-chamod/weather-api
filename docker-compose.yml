@@ -2,24 +2,33 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "3000:3000"
     volumes:
-      - ./backend/disaster.db:/app/backend/disaster.db
-      - ./backend/cache:/app/backend/cache
+      - ./data:/app/data
     environment:
-      - PYTHONPATH=/app/backend
-
-  scraper:
-    build: .
-    command: ["python", "backend/scraper.py", "--loop"]
-    volumes:
-      - ./backend/disaster.db:/app/backend/disaster.db
-      - ./backend/cache:/app/backend/cache
-    environment:
-      - PYTHONPATH=/app/backend
+      - PORT=3000
+      - DISASTER_DB_PATH=/app/data/disaster.sqlite
+      - DISASTER_DATA_PATH=/app/data/disaster-data.json
+      - SCRAPE_INTERVAL_MINUTES=${SCRAPE_INTERVAL_MINUTES:-0}
       - LLM_PROVIDER=${LLM_PROVIDER:-auto}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      - INGEST_API_TOKEN=${INGEST_API_TOKEN:-}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+
+  scraper:
+    build: .
+    command: ["npx", "tsx", "src/cli-scrape.ts", "--loop"]
+    volumes:
+      - ./data:/app/data
+    environment:
+      - DISASTER_DB_PATH=/app/data/disaster.sqlite
+      - DISASTER_DATA_PATH=/app/data/disaster-data.json
+      - LLM_PROVIDER=${LLM_PROVIDER:-auto}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}

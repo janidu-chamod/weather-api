@@ -175,6 +175,10 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
     assert.equal(openApi.openapi, "3.0.3");
     assert.equal(openApi.components.securitySchemes.bearerAuth.scheme, "bearer");
     assert.ok(openApi.paths["/v1/alerts"].get.parameters.some((p: { name: string }) => p.name === "bulletin_type"));
+    const verifParam = openApi.paths["/v1/alerts"].get.parameters.find(
+      (p: { name: string }) => p.name === "verification_status"
+    );
+    assert.deepEqual(verifParam?.schema?.enum, ["verified", "unverified_snippet"]);
     assert.ok(openApi.paths["/v1/alerts/point"].get.parameters.some((p: { name: string }) => p.name === "lat"));
     assert.ok(openApi.paths["/v1/ingest/report"].post.requestBody.required);
     assert.deepEqual(openApi.paths["/v1/ingest/poll"].post.security, [{ bearerAuth: [] }]);
@@ -274,6 +278,41 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
     } finally {
       delete process.env.INGEST_API_TOKEN;
     }
+  });
+});
+
+test("/v1/status and /health exclude stale audit_rejected rows from superseded documents", async () => {
+  const store = buildTestStore();
+  await store.withWriteLock(() => {
+    const staleDoc = store.insertDocument({
+      source_system: "meteo_advisory",
+      bulletin_type: "thunderstorm_advisory",
+      source_url: "https://www.dmc.gov.lk/stale.pdf",
+      content_hash: "stale-hash-1",
+      issued_at: "2026-11-27 10:00:00",
+      expires_at: null,
+      is_superseded: 1,
+      headline_summary: "Old superseded warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    store.insertAuditRejected({
+      document_id: staleDoc.id,
+      raw_location_name: "OldUnknownTown",
+      admin_level: "ds_division",
+      rejection_reason: "Unmatched place name",
+      source_snippet: "OldUnknownTown",
+    });
+  });
+
+  await withServer(store, async (base) => {
+    const health = await fetch(`${base}/health`).then((r) => r.json());
+    assert.equal(health.audit_rejected, 0);
+
+    const statusData = await fetch(`${base}/v1/status`).then((r) => r.json());
+    assert.equal(statusData.audit_rejected_count, 0);
+    assert.equal(statusData.audit_rejected_total, 1);
+    assert.deepEqual(statusData.audit_rejected_recent, []);
   });
 });
 

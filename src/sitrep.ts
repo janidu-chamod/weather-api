@@ -144,14 +144,30 @@ export function extractSitrepDistrictTotals(
   const headerResetRe =
     /^(?:Situation Report|Administrative purview|Affected\s+Houses|Damages to\s+critical|No\.\s+of Safety|Province\s+District)/i;
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (/Province Total\b|GRAND TOTAL\b/i.test(line) || headerResetRe.test(line)) {
       blockLines = [];
       continue;
     }
 
     if (/District Total\b/i.test(line)) {
-      const nums = parseTrailingIntegers(line, /\/?\s*District Total\b/i);
+      let nums = parseTrailingIntegers(line, /\/?\s*District Total\b/i);
+      let districtTotalLine = line;
+      if (nums.length < 12 && i + 1 < lines.length) {
+        const nextLine = lines[i + 1];
+        if (
+          !/District Total\b|Province Total\b|GRAND TOTAL\b/i.test(nextLine) &&
+          !headerResetRe.test(nextLine)
+        ) {
+          const nextNums = parseTrailingIntegers(nextLine, /^/);
+          if (nums.length + nextNums.length === 12) {
+            nums = [...nums, ...nextNums];
+            districtTotalLine = `${line} ${nextLine}`;
+            i += 1;
+          }
+        }
+      }
       if (nums.length === 12) {
         const district = findDistrictInBlock(blockLines, places);
         if (district) {
@@ -170,7 +186,7 @@ export function extractSitrepDistrictTotals(
             safety_centers: nums[9],
             safe_families: nums[10],
             safe_persons: nums[11],
-            districtTotalLine: line,
+            districtTotalLine,
           });
         }
       }
@@ -209,7 +225,7 @@ export function reconcileSitrepAlerts(
   let reconciledCount = 0;
   for (const [districtPcode, metrics] of districtTotals.entries()) {
     const entries = byDistrict.get(districtPcode);
-    if (!entries || entries.length !== 1) continue;
+    if (!entries || entries.length === 0) continue;
 
     const target = entries[0];
     target.item = {
@@ -226,6 +242,20 @@ export function reconcileSitrepAlerts(
     if (target.verificationStatus !== "verified") {
       target.item.source_snippet = metrics.districtTotalLine;
       target.verificationStatus = "verified";
+    }
+    // Avoid double-counting district totals if an LLM split one district across multiple hazard rows
+    for (let i = 1; i < entries.length; i++) {
+      entries[i].item = {
+        ...entries[i].item,
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+      };
     }
     reconciledCount += 1;
   }

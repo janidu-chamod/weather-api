@@ -21,6 +21,9 @@ const LEGACY_TAMIL_KNOWN = new Set([
   "khfhzk;",
   "kz;rhpt",
   "mdu;j;jk",
+  "fdjpahd",
+  "jp.kiy",
+  "rld;",
 ]);
 
 export function isLegacyTamilNoiseToken(token: string): boolean {
@@ -37,9 +40,34 @@ export function isLegacyTamilNoiseToken(token: string): boolean {
   return false;
 }
 
+const LEGACY_SINHALA_KNOWN = new Set([
+  "wxlh",
+  "oskh",
+  "jpf",
+  "ckj",
+  "vdj",
+  "fomd",
+]);
+
+export function isLegacySinhalaNoiseToken(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("@")) return false;
+  // FM-Abhaya / DL-Manel legacy Sinhala ASCII encoding embeds Latin-1 diacritics/symbols
+  // (`ß`, `¾`, `ï`, `³`, `•`, `œ`), leading `*` / `;` / `³` / `^`, or punctuation inside words.
+  if (/[ß¾ï³•œæø]/.test(trimmed)) return true;
+  if (/^[*³;^<][a-zA-Z0-9=.,;:'"&()-]+$/.test(trimmed)) return true;
+  if (/[a-zA-Z][!<^&][a-zA-Z0-9]/.test(trimmed)) return true;
+  if (/^[a-z]{1,3}\.[a-z]{1,2}$/i.test(trimmed) && !/^(?:a\.m|p\.m|no\.|mr\.|ms\.|dr\.|rs\.|vs\.|st\.|e\.g|i\.e)$/i.test(trimmed)) {
+    return true;
+  }
+  if (LEGACY_SINHALA_KNOWN.has(trimmed.toLowerCase())) return true;
+  return false;
+}
+
 export function stripLegacyFontNoise(text: string): string {
   const tokens = text.split(/\s+/);
-  const kept = tokens.filter((tok) => !isLegacyTamilNoiseToken(tok));
+  const kept = tokens.filter((tok) => !isLegacyTamilNoiseToken(tok) && !isLegacySinhalaNoiseToken(tok));
   return kept.join(" ").replace(/\s+/g, " ").trim();
 }
 
@@ -180,7 +208,7 @@ export function buildStructuredTablesBlock(rows: VisualRow[]): string {
 
   const flushTable = () => {
     const multiCellCount = currentTable.filter((r) => r.cells.length >= 2).length;
-    if (currentTable.length >= 2 && multiCellCount >= 1) {
+    if (currentTable.length >= 2 && multiCellCount >= 2) {
       const anchors = clusterColumnAnchors(currentTable);
       if (anchors.length >= 2) {
         const lines: string[] = [];
@@ -238,6 +266,182 @@ export function buildStructuredTablesBlock(rows: VisualRow[]): string {
   return blocks.join("\n\n");
 }
 
+export interface NbroColumnBounds {
+  bDistL1: number;
+  bL1L2: number;
+  bL2L3: number;
+}
+
+export interface NbroContinuationContext {
+  bounds: NbroColumnBounds;
+  carryoverDistrict: string | null;
+}
+
+export interface NbroExtractionResult {
+  table: string;
+  bounds: NbroColumnBounds;
+  ended: boolean;
+  carryoverDistrict: string | null;
+}
+
+export function extractNbroTableWithBounds(
+  runs: TextRun[],
+  inherited?: NbroContinuationContext | null
+): NbroExtractionResult | null {
+  const cleanRuns = runs
+    .map((r) => ({ ...r, text: stripLegacyFontNoise(r.text.replace(/\s+/g, " ").trim()) }))
+    .filter((r) => r.text.length > 0);
+
+  const l1 = cleanRuns.find((r) => /^Level\s*1\b/i.test(r.text));
+  const l2 = cleanRuns.find((r) => /^Level\s*2\b/i.test(r.text));
+  const l3 = cleanRuns.find((r) => /^Level\s*3\b/i.test(r.text));
+  const distHdr = cleanRuns.find((r) => /^District$/i.test(r.text));
+
+  const hasFullHeaders = Boolean(l1 && l2 && l3 && distHdr);
+  if (!hasFullHeaders && !inherited) return null;
+
+  let bounds: NbroColumnBounds;
+  let headerY: number;
+
+  if (hasFullHeaders && l1 && l2 && l3 && distHdr) {
+    headerY = Math.min(distHdr.y, l1.y, l2.y, l3.y);
+    bounds = {
+      bDistL1: Math.min(l1.x - 12, distHdr.x + distHdr.width + 12),
+      bL1L2: Math.min(l2.x - 12, l1.x + l1.width + 25),
+      bL2L3: Math.min(l3.x - 12, l2.x + l2.width + 15),
+    };
+  } else if (inherited) {
+    const pageText = cleanRuns.map((r) => r.text).join(" ");
+    const hasRiskContinuationSignal = /divisional secretariat|surrounding areas|\bdsd\b|\ball\s+dss?\b/i.test(
+      pageText
+    );
+    if (!hasRiskContinuationSignal) return null;
+    bounds = inherited.bounds;
+    const topAnchor = cleanRuns
+      .filter((r) => /^(?:Locations for Potential Risk|Previous Message ID)/i.test(r.text))
+      .sort((a, b) => a.y - b.y)[0];
+    headerY = topAnchor ? topAnchor.y - 2 : Infinity;
+  } else {
+    return null;
+  }
+
+  const stopRun = cleanRuns
+    .filter((r) => r.y < headerY - 10 && /^(?:Note:|Special Note:|Areas and places|Issued by\b)/i.test(r.text))
+    .sort((a, b) => b.y - a.y)[0];
+  const minY = stopRun ? stopRun.y + 2 : -Infinity;
+
+  const bodyRuns = cleanRuns
+    .filter((r) => r.y < headerY - 4 && r.y > minY)
+    .sort((a, b) => b.y - a.y || a.x - b.x);
+  if (!bodyRuns.length) return null;
+
+  // Group into visual rows with tight y tolerance
+  const visualRows: Array<{ y: number; dist: string[]; l1: string[]; l2: string[]; l3: string[] }> = [];
+  for (const run of bodyRuns) {
+    let row = visualRows.find((vr) => Math.abs(vr.y - run.y) <= 4);
+    if (!row) {
+      row = { y: run.y, dist: [], l1: [], l2: [], l3: [] };
+      visualRows.push(row);
+    }
+    if (run.x < bounds.bDistL1) row.dist.push(run.text);
+    else if (run.x < bounds.bL1L2) row.l1.push(run.text);
+    else if (run.x < bounds.bL2L3) row.l2.push(run.text);
+    else row.l3.push(run.text);
+  }
+
+  // Merge multi-line cells belonging to each district block.
+  // Note: NBRO centers the District name vertically inside its multi-line cell, so
+  // Level 1/2/3 DS lines often start ABOVE the District y-coordinate and end at
+  // "Divisional Secretariat Division(s) (DSD) and surrounding areas."
+  const districtRows: Array<{ dist: string; l1: string; l2: string; l3: string }> = [];
+  let active = { dist: [] as string[], l1: [] as string[], l2: [] as string[], l3: [] as string[] };
+  let lastDistY: number | null = null;
+  let seenDistrictOnPage = false;
+  let lastFinishedWithSurrounding = false;
+
+  const flushDistrict = (endedWithSurrounding: boolean) => {
+    const distText = active.dist.join(" ").replace(/\s+/g, " ").trim();
+    const l1Text = active.l1.join(" ").replace(/\s+/g, " ").trim();
+    const l2Text = active.l2.join(" ").replace(/\s+/g, " ").trim();
+    const l3Text = active.l3.join(" ").replace(/\s+/g, " ").trim();
+    if (distText && distText.length <= 40 && (l1Text || l2Text || l3Text)) {
+      districtRows.push({ dist: distText, l1: l1Text, l2: l2Text, l3: l3Text });
+    }
+    active = { dist: [], l1: [], l2: [], l3: [] };
+    lastDistY = null;
+    lastFinishedWithSurrounding = endedWithSurrounding;
+  };
+
+  for (const vr of visualRows) {
+    const rowPlain = [...vr.dist, ...vr.l1, ...vr.l2, ...vr.l3].join(" ").trim();
+    if (
+      !hasFullHeaders &&
+      /^(?:Page\s+\d+|LANDSLIDE EARLY WARNING|National Building Research|Date\s*:|Time\s*:|Message ID\b)/i.test(
+        rowPlain
+      )
+    ) {
+      continue;
+    }
+
+    const dText = vr.dist.join(" ").trim();
+    if (dText) {
+      seenDistrictOnPage = true;
+      if (
+        active.dist.length > 0 &&
+        lastDistY !== null &&
+        Math.abs(lastDistY - vr.y) > 20 &&
+        (active.l1.length || active.l2.length || active.l3.length)
+      ) {
+        flushDistrict(false);
+      }
+      active.dist.push(dText);
+      lastDistY = vr.y;
+    } else if (!hasFullHeaders && !seenDistrictOnPage && active.dist.length === 0 && inherited?.carryoverDistrict) {
+      if (vr.l1.length || vr.l2.length || vr.l3.length) {
+        active.dist.push(inherited.carryoverDistrict);
+        seenDistrictOnPage = true;
+      }
+    }
+
+    if (vr.l1.length) active.l1.push(vr.l1.join(" "));
+    if (vr.l2.length) active.l2.push(vr.l2.join(" "));
+    if (vr.l3.length) active.l3.push(vr.l3.join(" "));
+
+    const rowCombined = [...vr.l1, ...vr.l2, ...vr.l3].join(" ");
+    if (active.dist.length > 0 && /surrounding areas\.?$/i.test(rowCombined.trim())) {
+      flushDistrict(true);
+    }
+  }
+
+  let carryoverDistrict: string | null = null;
+  if (active.dist.length > 0 || active.l1.length > 0 || active.l2.length > 0 || active.l3.length > 0) {
+    const activeDistName = active.dist.join(" ").replace(/\s+/g, " ").trim();
+    if (activeDistName && !stopRun) {
+      carryoverDistrict = activeDistName;
+    }
+    flushDistrict(false);
+  } else if (lastFinishedWithSurrounding) {
+    carryoverDistrict = null;
+  }
+
+  if (!districtRows.length) return null;
+
+  const lines = ["District | Level 1 (Yellow) | Level 2 (Amber) | Level 3 (Red)"];
+  for (const r of districtRows) {
+    lines.push(`${r.dist} | ${r.l1 || "-"} | ${r.l2 || "-"} | ${r.l3 || "-"}`);
+  }
+  return {
+    table: lines.join("\n"),
+    bounds,
+    ended: Boolean(stopRun),
+    carryoverDistrict,
+  };
+}
+
+export function extractNbroColumnsFromRuns(runs: TextRun[]): string | null {
+  return extractNbroTableWithBounds(runs)?.table ?? null;
+}
+
 export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<string> {
   const data = pdfBytes instanceof Uint8Array ? new Uint8Array(pdfBytes) : new Uint8Array(pdfBytes);
   const loadingTask = getDocument({
@@ -250,6 +454,8 @@ export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<str
   const doc = await loadingTask.promise;
   try {
     const pages: string[] = [];
+    let nbroContext: NbroContinuationContext | null = null;
+
     for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
       const page = await doc.getPage(pageNum);
       const content = await page.getTextContent();
@@ -267,7 +473,16 @@ export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<str
 
       const rows = groupRunsIntoRows(runs);
       const plain = rows.map((r) => r.plain).filter(Boolean).join("\n").trim();
-      const tables = buildStructuredTablesBlock(rows);
+      const nbroResult = extractNbroTableWithBounds(runs, nbroContext);
+      if (nbroResult) {
+        nbroContext = nbroResult.ended
+          ? null
+          : { bounds: nbroResult.bounds, carryoverDistrict: nbroResult.carryoverDistrict };
+      } else if (nbroContext && /^(?:Note:|Special Note:|Issued by\b)/im.test(plain)) {
+        nbroContext = null;
+      }
+
+      const tables = nbroResult?.table ?? buildStructuredTablesBlock(rows);
       if (tables) {
         pages.push(`${plain}\n\n[STRUCTURED TABLES]\n${tables}`);
       } else if (plain) {

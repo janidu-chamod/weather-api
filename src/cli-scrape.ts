@@ -1,6 +1,15 @@
+import fs from "node:fs";
 import path from "node:path";
 import { checkFeeds, pollOnce } from "./scraper.js";
 import { DisasterStore } from "./store.js";
+
+if (fs.existsSync(".env") && typeof process.loadEnvFile === "function") {
+  try {
+    process.loadEnvFile(".env");
+  } catch {
+    // Ignore optional .env parse failures
+  }
+}
 
 const DB_FILE = process.env.DISASTER_DB_PATH
   ? path.resolve(process.env.DISASTER_DB_PATH)

@@ -21,6 +21,12 @@ export const PLACE_ALIASES: Record<string, string[]> = {
   weke: ["dompe"],
   rajangane: ["rajanganaya"],
   anuradhapuranewtown: ["nuwaragampalathaeast"],
+  kaluthara: ["kalutara"],
+  pujapitiya: ["poojapitiya"],
+  mahawa: ["maho"],
+  ridigama: ["rideegama"],
+  katupota: ["bamunakotuwa"],
+  katupotha: ["bamunakotuwa"],
 };
 
 export const DS_CAPITAL_ALIASES: Record<string, string[]> = {
@@ -37,6 +43,10 @@ export const BULLETIN_TYPES = [
   "heavy_rain_advisory",
   "thunderstorm_advisory",
   "marine_advisory",
+  "water_level_report",
+  "river_flood_warning",
+  "river_flood_withdrawal",
+  "tsunami_advisory",
   "advisory",
 ] as const;
 
@@ -48,6 +58,7 @@ export const HAZARD_LABELS: Record<Lang, Record<string, string>> = {
     strong_wind: "Strong Wind",
     lightning: "Severe Lightning",
     heat: "Extreme Heat",
+    tsunami: "Tsunami",
     general_disaster: "Disaster Alert",
   },
   si: {
@@ -57,6 +68,7 @@ export const HAZARD_LABELS: Record<Lang, Record<string, string>> = {
     strong_wind: "තද සුළං",
     lightning: "ප්‍රබල අකුණු",
     heat: "අධික උෂ්ණත්වය",
+    tsunami: "සුනාමි",
     general_disaster: "ආපදා නිවේදනය",
   },
   ta: {
@@ -66,6 +78,7 @@ export const HAZARD_LABELS: Record<Lang, Record<string, string>> = {
     strong_wind: "பலத்த காற்று",
     lightning: "கடும் மின்னல்",
     heat: "அதிக வெப்பம்",
+    tsunami: "சுனாமி",
     general_disaster: "பேரிடர் எச்சரிக்கை",
   },
 };
@@ -167,8 +180,8 @@ function slLocalToUtcDate(
 }
 
 function parseNaiveParts(raw: string): Date | null {
-  // ISO-like YYYY-MM-DD[ HH:MM[:SS]]
-  let m = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](.+))?$/);
+  // ISO-like YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD [ HH:MM[:SS]]
+  let m = raw.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[T\s](.+))?$/);
   if (m) {
     const [, y, mo, d, t] = m;
     const parsedTime = parseTimeToken(t);
@@ -183,9 +196,9 @@ function parseNaiveParts(raw: string): Date | null {
     if (!parsedTime) return null;
     return slLocalToUtcDate(Number(y), Number(mo), Number(d), parsedTime.hour, parsedTime.minute, parsedTime.second);
   }
-  // "29 November 2026 [11:48 am]" or "28th November 2026 [at 1000hrs]" or "30-Nov-2026"
+  // "29 November 2026 [11:48 am]" or "22 of September 2026" or "28th November 2026 [at 1000hrs]" or "30-Nov-2026"
   m = raw.match(
-    /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]+)[\s,-]+(\d{4})(?:(?:\s+at|\s*,|\s+)(.+))?$/i
+    /^(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?[\s-]+([A-Za-z]+)[\s,-]+(\d{4})(?:(?:\s+at|\s*,|\s+)(.+))?$/i
   );
   if (m) {
     const [, d, monName, y, t] = m;
@@ -220,13 +233,14 @@ export function toUtcTimestamp(value: string | null | undefined): string | null 
 }
 
 const TIME_TOKEN_RE = String.raw`(?:\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|hrs?|hours?)?|\d{4}\s*(?:hrs?|hours?))`;
-const DATE_TOKEN_RE = String.raw`(?:\d{1,2}[-./]\d{1,2}[-./]\d{4}|\d{1,2}(?:st|nd|rd|th)?[\s-]+[A-Za-z]+[\s,-]+\d{4}|\d{4}-\d{1,2}-\d{1,2})`;
+const DATE_TOKEN_RE = String.raw`(?:\d{1,2}[-./]\d{1,2}[-./]\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?[\s-]+[A-Za-z]+[\s,-]+\d{4}|\d{4}[-./]\d{1,2}[-./]\d{1,2})`;
 const PHRASE_DATETIME_RE = new RegExp(
   `(?:(${TIME_TOKEN_RE})\\s*(?:on|at)\\s+)?(${DATE_TOKEN_RE})(?:\\s*(?:at|,|\\s)\\s*(${TIME_TOKEN_RE}))?`,
   "i"
 );
 const COMMA_DATETIME_RE = /(\d{1,2}[-./]\d{1,2}[-./]\d{4})\s*,\s*(\d{1,2}[:.]\d{2}(?::\d{2})?(?:\s*(?:a\.?m\.?|p\.?m\.?))?)/i;
 const VALIDITY_RE = /Validity\s+Period\s*:\s*From\s+([^\n]+?)\s+To\s+([^\n]+)/i;
+const VALID_TILL_RE = /Valid\s+(?:till|until)\s+([^\n]+)/i;
 const METEO_TABLE_DATES_RE =
   /Issued at\s+Valid From\s+Valid Until\s+Bulletin No[^\n]*\n([^\n]+)\n([^\n]+)/i;
 
@@ -239,7 +253,7 @@ export function parseReportTimestamp(value: string | null | undefined): string |
     raw = `${commaMatch[1]} ${commaMatch[2]}`;
   } else {
     const phraseMatch = raw.match(PHRASE_DATETIME_RE);
-    if (phraseMatch && !/^\d{4}-\d{1,2}-\d{1,2}[T\s]/.test(raw)) {
+    if (phraseMatch && !/^\d{4}[-./]\d{1,2}[-./]\d{1,2}[T\s]/.test(raw)) {
       const timePart = phraseMatch[1] || phraseMatch[3] || "00:00";
       raw = `${phraseMatch[2]} ${timePart}`;
     } else {
@@ -274,6 +288,11 @@ export function validityPeriodFromText(rawText: string): [string | null, string 
     }
   }
 
+  const validTillMatch = rawText.match(VALID_TILL_RE);
+  if (validTillMatch) {
+    return [null, parseReportTimestamp(validTillMatch[1])];
+  }
+
   return [null, null];
 }
 
@@ -284,7 +303,21 @@ export function extractIssuedFromText(rawText: string): string | null {
     const parsed = parseReportTimestamp(sitrepMatch[1]);
     if (parsed) return parsed;
   }
-  const issuedAtMatch = rawText.match(/Issued\s+at\s+([^\n]+)/i);
+  const hydroMatch = rawText.match(
+    /DATE\s*:\s*(\d{1,2}[-\s]+[A-Za-z]+[-\s]+\d{4})[\s|]{1,40}TIME\s*:\s*(\d{1,2}[:.]\d{2}\s*(?:a\.?m\.?|p\.?m\.?))/i
+  );
+  if (hydroMatch) {
+    const parsed = parseReportTimestamp(`${hydroMatch[1]} ${hydroMatch[2]}`);
+    if (parsed) return parsed;
+  }
+  const irrigationMatch = rawText.match(
+    /\bDate\s+(\d{4}[./-]\d{1,2}[./-]\d{1,2})[\s\S]{0,160}?Time\s*[:-]+\s*(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?)/i
+  );
+  if (irrigationMatch) {
+    const parsed = parseReportTimestamp(`${irrigationMatch[1]} ${irrigationMatch[2]}`);
+    if (parsed) return parsed;
+  }
+  const issuedAtMatch = rawText.match(/Issued\s+at\s*[:\-]?\s*([^\n]+)/i);
   if (issuedAtMatch && !issuedAtMatch[1].toLowerCase().includes("valid from")) {
     const parsed = parseReportTimestamp(issuedAtMatch[1]);
     if (parsed) return parsed;
@@ -292,6 +325,11 @@ export function extractIssuedFromText(rawText: string): string | null {
   const nbroIssuedMatch = rawText.match(/([^\n]+)\n\s*Date and time issued/i);
   if (nbroIssuedMatch) {
     const parsed = parseReportTimestamp(nbroIssuedMatch[1]);
+    if (parsed) return parsed;
+  }
+  const plainIsoDateMatch = rawText.match(/\bDate\s+(\d{4}[./-]\d{1,2}[./-]\d{1,2})\b/);
+  if (plainIsoDateMatch) {
+    const parsed = parseReportTimestamp(plainIsoDateMatch[1]);
     if (parsed) return parsed;
   }
   return tableIssued;
@@ -308,51 +346,60 @@ export function inferBulletinType(
     return h.includes("drought") ? "drought_sitrep" : "sitrep";
   }
   if (sourceSystem === "nbro_landslide") return "landslide_ew";
+  if (sourceSystem === "irrigation_hydrology") return "water_level_report";
+  if (sourceSystem === "meteo_tsunami") return "tsunami_advisory";
+  if (sourceSystem === "irrigation_flood") {
+    const h = `${sourceUrl || ""} ${headline} ${rawText.slice(0, 2000)}`.toLowerCase();
+    return h.includes("withdraw") ? "river_flood_withdrawal" : "river_flood_warning";
+  }
 
-  const head = `${sourceUrl || ""} ${headline} ${rawText.slice(0, 2500)}`.toLowerCase();
+  const fullLower = `${sourceUrl || ""} ${headline} ${rawText}`.toLowerCase();
+  const head = `${sourceUrl || ""} ${headline} ${rawText.slice(0, 3500)}`.toLowerCase();
   const hasHeavyRainMarker =
     head.includes("heavy_rain_advisory") ||
     head.includes("heavy rain advisory") ||
     head.includes("warning for heavy rain") ||
-    head.includes("heavy falls above") ||
-    rawText.toLowerCase().includes("heavy falls above 100mm");
+    fullLower.includes("heavy falls above");
 
   // Prioritize deterministic computer-generated Meteo bulletin markers
   if (
-    head.includes("lsa/") ||
-    head.includes("multi-day boats") ||
-    head.includes("deep_sea_areas") ||
-    head.includes("deep sea areas") ||
-    head.includes("naval and fishing") ||
-    head.includes("sea area") ||
-    head.includes("fishermen") ||
-    head.includes("deep depression") ||
-    head.includes("cyclonic")
+    fullLower.includes("lsa/") ||
+    fullLower.includes("multi-day boats") ||
+    fullLower.includes("deep_sea_areas") ||
+    fullLower.includes("deep sea areas") ||
+    fullLower.includes("naval and fishing") ||
+    fullLower.includes("deep depression") ||
+    fullLower.includes("cyclonic storm")
   ) {
     return "marine_advisory";
+  }
+  if (
+    fullLower.includes("general weather forecast") ||
+    fullLower.includes("weather_report") ||
+    fullLower.includes("weather forecast for ")
+  ) {
+    return "general_forecast";
   }
   if (hasHeavyRainMarker) {
     return "heavy_rain_advisory";
   }
   if (
-    head.includes("lla26") ||
-    head.includes("lla/") ||
+    fullLower.includes("lla26") ||
+    fullLower.includes("lla/") ||
     head.includes("thunderstorm_advisory") ||
     head.includes("severe_lightning") ||
-    (head.includes("natural hazards early warning centre") && head.includes("lightning"))
+    (fullLower.includes("natural hazards early warning centre") && fullLower.includes("lightning"))
   ) {
     return "thunderstorm_advisory";
   }
-  if (
-    head.includes("general weather forecast") ||
-    head.includes("weather_report") ||
-    head.includes("weather forecast for") ||
-    head.includes("weather forecast")
-  ) {
+  if (head.includes("weather forecast")) {
     return "general_forecast";
   }
   if (head.includes("thunderstorm") || head.includes("lightning")) {
     return "thunderstorm_advisory";
+  }
+  if (head.includes("sea area") || head.includes("fishermen")) {
+    return "marine_advisory";
   }
   return "advisory";
 }

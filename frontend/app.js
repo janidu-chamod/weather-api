@@ -4,6 +4,7 @@ const state = {
   hazard: "",
   severity: "",
   selectedLocationLabel: null,
+  selectedQuery: null,
   selectedAlerts: null,
   map: null,
   geoLayer: null,
@@ -151,6 +152,7 @@ async function loadSummaryAndStatus() {
         <div class="card-meta">
           Checked: ${esc(info.last_checked_at || "—")}<br/>
           Last success: ${esc(info.last_success_at || "—")}
+          ${info.last_error ? `<br/><span class="source-error">Error: ${esc(info.last_error)}</span>` : ""}
         </div>
       </div>`
   );
@@ -201,6 +203,7 @@ async function queryPoint(lat, lon) {
     const loc = data.resolved_location;
     banner.textContent = `Point (${lat}, ${lon}) → ${loc.ds_division} DS (${loc.district} District, ${loc.province} Province)`;
     state.selectedLocationLabel = `${loc.ds_division} DS (${loc.district})`;
+    state.selectedQuery = { type: "point", lat, lon };
     renderAlerts(data.alerts, `Selected coordinate: ${state.selectedLocationLabel}`);
 
     if (state.map) {
@@ -216,63 +219,99 @@ async function queryPoint(lat, lon) {
 }
 
 async function selectPlace(place) {
+  const banner = document.getElementById("mapBanner");
   document.getElementById("searchResults").classList.add("hidden");
   document.getElementById("placeSearchInput").value = place.name;
 
-  if (place.admin_level === "province") {
-    const data = await fetchJson(`/v1/alerts/province?name=${encodeURIComponent(place.name)}&lang=${state.lang}`);
-    state.selectedLocationLabel = `${data.resolved_province.name} Province`;
-    renderAlerts(data.alerts, `Selected province: ${state.selectedLocationLabel}`);
-  } else {
-    const data = await fetchJson(`/v1/alerts/place?name=${encodeURIComponent(place.name)}&lang=${state.lang}`);
-    state.selectedLocationLabel = `${data.resolved_location.name} (${data.resolved_location.admin_level})`;
-    renderAlerts(data.alerts, `Selected place: ${state.selectedLocationLabel}`);
-  }
+  try {
+    if (place.admin_level === "province") {
+      const data = await fetchJson(`/v1/alerts/province?name=${encodeURIComponent(place.name)}&lang=${state.lang}`);
+      state.selectedLocationLabel = `${data.resolved_province.name} Province`;
+      state.selectedQuery = { type: "place", place };
+      renderAlerts(data.alerts, `Selected province: ${state.selectedLocationLabel}`);
+    } else {
+      const data = await fetchJson(`/v1/alerts/place?name=${encodeURIComponent(place.name)}&lang=${state.lang}`);
+      state.selectedLocationLabel = `${data.resolved_location.name} (${data.resolved_location.admin_level})`;
+      state.selectedQuery = { type: "place", place };
+      renderAlerts(data.alerts, `Selected place: ${state.selectedLocationLabel}`);
+    }
 
-  if (state.map && state.highlightLayer) {
-    const geom = await fetchJson(`/v1/places/${encodeURIComponent(place.p_code)}/geometry`);
-    state.highlightLayer.clearLayers();
-    state.highlightLayer.addData(geom);
-    const bounds = state.highlightLayer.getBounds();
-    if (bounds.isValid()) state.map.fitBounds(bounds, { maxZoom: 11 });
+    if (state.map && state.highlightLayer) {
+      const geom = await fetchJson(`/v1/places/${encodeURIComponent(place.p_code)}/geometry`);
+      state.highlightLayer.clearLayers();
+      state.highlightLayer.addData(geom);
+      const bounds = state.highlightLayer.getBounds();
+      if (bounds.isValid()) state.map.fitBounds(bounds, { maxZoom: 11 });
+    }
+  } catch (err) {
+    banner.textContent = `Could not load alerts for ${place.name}: ${err.message}`;
+  }
+}
+
+async function reloadSelectedQuery() {
+  if (!state.selectedQuery) return;
+  if (state.selectedQuery.type === "point") {
+    await queryPoint(state.selectedQuery.lat, state.selectedQuery.lon);
+  } else if (state.selectedQuery.type === "place") {
+    await selectPlace(state.selectedQuery.place);
   }
 }
 
 function bindEvents() {
   document.querySelectorAll(".lang-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       document.querySelectorAll(".lang-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.lang = btn.dataset.lang;
-      refreshMapAndAlerts();
+      try {
+        await Promise.all([
+          refreshMapAndAlerts(),
+          state.selectedQuery ? reloadSelectedQuery() : Promise.resolve(),
+        ]);
+      } catch (err) {
+        document.getElementById("mapBanner").textContent = `Language update failed: ${err.message}`;
+      }
     });
   });
 
   document.getElementById("includeExpiredToggle").addEventListener("change", (e) => {
     state.includeExpired = e.target.checked;
     state.selectedLocationLabel = null;
-    refreshMapAndAlerts();
+    state.selectedQuery = null;
+    refreshMapAndAlerts().catch((err) => {
+      document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
+    });
   });
 
   document.getElementById("hazardFilter").addEventListener("change", (e) => {
     state.hazard = e.target.value;
     state.selectedLocationLabel = null;
-    refreshMapAndAlerts();
+    state.selectedQuery = null;
+    refreshMapAndAlerts().catch((err) => {
+      document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
+    });
   });
 
   document.getElementById("severityFilter").addEventListener("change", (e) => {
     state.severity = e.target.value;
     state.selectedLocationLabel = null;
-    refreshMapAndAlerts();
+    state.selectedQuery = null;
+    refreshMapAndAlerts().catch((err) => {
+      document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
+    });
   });
 
   document.getElementById("resetViewBtn").addEventListener("click", () => {
     state.selectedLocationLabel = null;
+    state.selectedQuery = null;
     document.getElementById("placeSearchInput").value = "";
+    document.getElementById("searchResults").classList.add("hidden");
     if (state.highlightLayer) state.highlightLayer.clearLayers();
     if (state.marker && state.map) state.map.removeLayer(state.marker);
     if (state.map) state.map.setView([7.8731, 80.7718], 8);
-    refreshMapAndAlerts();
+    refreshMapAndAlerts().catch((err) => {
+      document.getElementById("mapBanner").textContent = `Failed to reset alerts: ${err.message}`;
+    });
   });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -295,25 +334,50 @@ function bindEvents() {
       return;
     }
     searchTimer = setTimeout(async () => {
-      const data = await fetchJson(`/v1/places/search?q=${encodeURIComponent(q)}&limit=8`);
-      if (!data.results.length) {
+      try {
+        const data = await fetchJson(`/v1/places/search?q=${encodeURIComponent(q)}&limit=8`);
+        if (!data.results.length) {
+          dropdown.classList.add("hidden");
+          return;
+        }
+        dropdown.innerHTML = "";
+        data.results.forEach((p) => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "search-result-btn";
+          btn.textContent = `${p.name} — ${p.admin_level}${p.district ? `, ${p.district}` : ""}`;
+          btn.addEventListener("click", () => selectPlace(p));
+          li.appendChild(btn);
+          dropdown.appendChild(li);
+        });
+        dropdown.classList.remove("hidden");
+      } catch {
         dropdown.classList.add("hidden");
-        return;
       }
-      dropdown.innerHTML = "";
-      data.results.forEach((p) => {
-        const li = document.createElement("li");
-        li.textContent = `${p.name} — ${p.admin_level}${p.district ? `, ${p.district}` : ""}`;
-        li.addEventListener("click", () => selectPlace(p));
-        dropdown.appendChild(li);
-      });
-      dropdown.classList.remove("hidden");
     }, 180);
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      dropdown.classList.add("hidden");
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".search-box")) {
+      dropdown.classList.add("hidden");
+    }
   });
 }
 
 (async function main() {
   initMap();
   bindEvents();
-  await Promise.all([loadSummaryAndStatus(), refreshMapAndAlerts()]);
+  try {
+    await Promise.all([loadSummaryAndStatus(), refreshMapAndAlerts()]);
+  } catch (err) {
+    document.getElementById("alertsList").innerHTML =
+      `<div class="alert-card">Failed to load alert data: ${esc(err.message)}</div>`;
+  }
 })();

@@ -514,6 +514,57 @@ export class DisasterStore {
       .map((r) => toPlainObject<AuditRejectedRecord>(r));
   }
 
+  getActiveAuditRejected(includeExpired = false): Array<
+    AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }
+  > {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          r.*,
+          d.source_system AS source_system,
+          d.bulletin_type AS bulletin_type,
+          d.issued_at AS issued_at,
+          d.expires_at AS expires_at,
+          d.is_superseded AS is_superseded
+        FROM audit_rejected r
+        INNER JOIN documents d ON d.id = r.document_id
+        WHERE d.is_superseded = 0
+        ORDER BY r.id DESC
+      `
+      )
+      .all() as unknown as Array<
+      AuditRejectedRecord & {
+        source_system: string;
+        bulletin_type: string;
+        issued_at: string;
+        expires_at: string | null;
+        is_superseded: number;
+      }
+    >;
+
+    const active: Array<AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }> =
+      [];
+    for (const rawRow of rows) {
+      const { expires_at, is_superseded, ...rest } = toPlainObject<
+        AuditRejectedRecord & {
+          source_system: string;
+          bulletin_type: string;
+          issued_at: string;
+          expires_at: string | null;
+          is_superseded: number;
+        }
+      >(rawRow);
+      if (Number(is_superseded) !== 0) continue;
+      if (!includeExpired && expires_at) {
+        const expiresMs = parseUtcTimestampMs(expires_at);
+        if (!Number.isNaN(expiresMs) && expiresMs <= Date.now()) continue;
+      }
+      active.push(rest);
+    }
+    return active;
+  }
+
   get systemStatus(): SystemStatusRecord[] {
     return this.db
       .prepare("SELECT * FROM system_status ORDER BY source_system ASC")
@@ -742,19 +793,21 @@ export class DisasterStore {
 
   snapshotActiveAlerts(
     sourceSystem: string,
-    bulletinType: string
+    bulletinType: string | string[]
   ): Map<string, ActiveAlertSnapshotEntry> {
+    const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
+    const placeholders = types.map(() => "?").join(", ");
     const rows = this.db
       .prepare(
         `
         SELECT a.*
         FROM alerts a
         INNER JOIN documents d ON d.id = a.document_id
-        WHERE d.source_system = ? AND d.bulletin_type = ? AND d.is_superseded = 0
+        WHERE d.source_system = ? AND d.bulletin_type IN (${placeholders}) AND d.is_superseded = 0
         ORDER BY a.id ASC
       `
       )
-      .all(sourceSystem, bulletinType)
+      .all(sourceSystem, ...types)
       .map((r) => toPlainObject<AlertRecord>(r));
 
     const snapshot = new Map<string, ActiveAlertSnapshotEntry>();
@@ -781,30 +834,37 @@ export class DisasterStore {
     return snapshot;
   }
 
-  getLatestActiveDocument(sourceSystem: string, bulletinType: string): DocumentRecord | undefined {
+  getLatestActiveDocument(
+    sourceSystem: string,
+    bulletinType: string | string[]
+  ): DocumentRecord | undefined {
+    const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
+    const placeholders = types.map(() => "?").join(", ");
     const row = this.db
       .prepare(
         `
         SELECT * FROM documents
-        WHERE source_system = ? AND bulletin_type = ? AND is_superseded = 0
+        WHERE source_system = ? AND bulletin_type IN (${placeholders}) AND is_superseded = 0
         ORDER BY issued_at DESC, id DESC
         LIMIT 1
       `
       )
-      .get(sourceSystem, bulletinType);
+      .get(sourceSystem, ...types);
     return row ? toPlainObject<DocumentRecord>(row) : undefined;
   }
 
-  supersedeDocuments(sourceSystem: string, bulletinType: string): void {
+  supersedeDocuments(sourceSystem: string, bulletinType: string | string[]): void {
+    const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
+    const placeholders = types.map(() => "?").join(", ");
     this.db
       .prepare(
         `
         UPDATE documents
         SET is_superseded = 1
-        WHERE source_system = ? AND bulletin_type = ? AND is_superseded = 0
+        WHERE source_system = ? AND bulletin_type IN (${placeholders}) AND is_superseded = 0
       `
       )
-      .run(sourceSystem, bulletinType);
+      .run(sourceSystem, ...types);
   }
 
   insertDocument(
