@@ -7,6 +7,7 @@ import type {
   AlertRecord,
   AuditRejectedRecord,
   DocumentRecord,
+  FailedUrlRecord,
   JoinedAlert,
   Lang,
   PlaceRecord,
@@ -45,19 +46,45 @@ export interface ActiveAlertSnapshotEntry {
   severity: "high" | "low";
 }
 
-function parseUtcTimestampMs(ts: string): number {
-  const normalized = ts.includes("T") ? ts : ts.replace(" ", "T");
-  const withZone = /[Z+-]\d{2}:?\d{2}$|Z$/i.test(normalized) ? normalized : `${normalized}Z`;
-  return Date.parse(withZone);
+export const DEFAULT_ALERT_TTL_HOURS = 48;
+export const DEFAULT_HYDROLOGY_TTL_HOURS = 12;
+
+export function getDefaultTtlHours(sourceSystem?: string | null, bulletinType?: string | null): number {
+  if (sourceSystem === "irrigation_hydrology" || bulletinType === "water_level_report") {
+    return DEFAULT_HYDROLOGY_TTL_HOURS;
+  }
+  return DEFAULT_ALERT_TTL_HOURS;
 }
 
-export function isDocActive(doc: DocumentRecord | undefined, includeExpired = false): boolean {
+export function toIsoUtc(ts: string | null | undefined): string | null {
+  if (!ts) return null;
+  const trimmed = ts.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
+  return /(?:[+-]\d{2}:?\d{2}|Z)$/i.test(normalized) ? normalized : `${normalized}Z`;
+}
+
+function parseUtcTimestampMs(ts: string): number {
+  const iso = toIsoUtc(ts);
+  return iso ? Date.parse(iso) : NaN;
+}
+
+export function isDocActive(
+  doc: Pick<DocumentRecord, "is_superseded" | "issued_at" | "expires_at" | "source_system" | "bulletin_type"> | undefined,
+  includeExpired = false,
+  nowMs = Date.now()
+): boolean {
   if (!doc) return false;
   if (Number(doc.is_superseded) !== 0) return false;
   if (includeExpired) return true;
-  if (!doc.expires_at) return true;
-  const expiresMs = parseUtcTimestampMs(doc.expires_at);
-  return Number.isNaN(expiresMs) || expiresMs > Date.now();
+  if (doc.expires_at) {
+    const expiresMs = parseUtcTimestampMs(doc.expires_at);
+    return Number.isNaN(expiresMs) || expiresMs > nowMs;
+  }
+  const issuedMs = parseUtcTimestampMs(doc.issued_at);
+  if (Number.isNaN(issuedMs)) return true;
+  const fallbackTtlMs = getDefaultTtlHours(doc.source_system, doc.bulletin_type) * 3600_000;
+  return issuedMs + fallbackTtlMs > nowMs;
 }
 
 const SCHEMA_SQL = `
@@ -100,6 +127,14 @@ CREATE TABLE IF NOT EXISTS seen_urls (
   document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_seen_urls_doc ON seen_urls(document_id);
+
+CREATE TABLE IF NOT EXISTS failed_urls (
+  url TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 1,
+  last_error TEXT,
+  next_retry_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_failed_urls_retry ON failed_urls(next_retry_at);
 
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -187,10 +222,6 @@ export class DisasterStore {
       const resolved = path.resolve(dbFilePath);
       this.dataFilePath = resolved;
       this.dataDir = path.dirname(resolved);
-      const dirPrefix = this.dataDir.endsWith(path.sep) ? this.dataDir : this.dataDir + path.sep;
-      if (!resolved.startsWith(dirPrefix)) {
-        throw new Error("Database path escapes configured data directory.");
-      }
       fs.mkdirSync(this.dataDir, { recursive: true });
       this.db = new DatabaseSync(resolved);
       this.db.exec(
@@ -433,6 +464,27 @@ export class DisasterStore {
         }
       }
 
+      if (dataset.failed_urls?.length) {
+        const insertFailed = this.db.prepare(
+          "INSERT OR REPLACE INTO failed_urls (url, attempts, last_error, next_retry_at) VALUES (?, ?, ?, ?)"
+        );
+        for (const entry of dataset.failed_urls) {
+          if (
+            entry &&
+            typeof entry.url === "string" &&
+            entry.url.trim() &&
+            typeof entry.next_retry_at === "string"
+          ) {
+            insertFailed.run(
+              entry.url.trim(),
+              Math.max(1, Number(entry.attempts) || 1),
+              entry.last_error ?? null,
+              entry.next_retry_at
+            );
+          }
+        }
+      }
+
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -566,6 +618,7 @@ export class DisasterStore {
       system_status: this.systemStatus,
       alert_events: this.alertEvents,
       seen_urls: this.seenUrls,
+      failed_urls: this.failedUrls,
     };
     const tmpPath = `${resolved}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(snapshot), "utf-8");
@@ -577,6 +630,56 @@ export class DisasterStore {
       .prepare("SELECT url, document_id FROM seen_urls ORDER BY url ASC")
       .all()
       .map((r) => toPlainObject<SeenUrlRecord>(r));
+  }
+
+  get failedUrls(): FailedUrlRecord[] {
+    return this.db
+      .prepare("SELECT url, attempts, last_error, next_retry_at FROM failed_urls ORDER BY url ASC")
+      .all()
+      .map((r) => toPlainObject<FailedUrlRecord>(r));
+  }
+
+  isUrlInBackoff(sourceUrl: string, nowMs = Date.now()): boolean {
+    const row = this.db
+      .prepare("SELECT next_retry_at FROM failed_urls WHERE url = ? LIMIT 1")
+      .get(sourceUrl) as { next_retry_at: string } | undefined;
+    if (!row) return false;
+    const retryMs = parseUtcTimestampMs(row.next_retry_at);
+    return Number.isFinite(retryMs) && retryMs > nowMs;
+  }
+
+  recordFailedUrl(sourceUrl: string, error: string, nowMs = Date.now()): FailedUrlRecord {
+    const existing = this.db
+      .prepare("SELECT attempts FROM failed_urls WHERE url = ? LIMIT 1")
+      .get(sourceUrl) as { attempts: number } | undefined;
+    const attempts = (existing?.attempts ?? 0) + 1;
+    // Exponential backoff: 30m, 2h, 6h, 24h, capped at 72h
+    const backoffMinutes = [30, 120, 360, 1440, 4320];
+    const delayMin = backoffMinutes[Math.min(attempts - 1, backoffMinutes.length - 1)];
+    const nextRetryAt = new Date(nowMs + delayMin * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const lastError = error.slice(0, 300);
+    this.db
+      .prepare(
+        `
+        INSERT INTO failed_urls (url, attempts, last_error, next_retry_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(url) DO UPDATE SET
+          attempts = excluded.attempts,
+          last_error = excluded.last_error,
+          next_retry_at = excluded.next_retry_at
+      `
+      )
+      .run(sourceUrl, attempts, lastError, nextRetryAt);
+    return {
+      url: sourceUrl,
+      attempts,
+      last_error: lastError,
+      next_retry_at: nextRetryAt,
+    };
+  }
+
+  clearFailedUrl(sourceUrl: string): void {
+    this.db.prepare("DELETE FROM failed_urls WHERE url = ?").run(sourceUrl);
   }
 
   get allPlaces(): PlaceRecord[] {
@@ -616,7 +719,37 @@ export class DisasterStore {
       .map((r) => toPlainObject<AuditRejectedRecord>(r));
   }
 
-  getActiveAuditRejected(includeExpired = false): Array<
+  getDocumentCount(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM documents").get() as { cnt: number };
+    return Number(row?.cnt ?? 0);
+  }
+
+  getAlertCount(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM alerts").get() as { cnt: number };
+    return Number(row?.cnt ?? 0);
+  }
+
+  getAuditRejectedCount(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM audit_rejected").get() as { cnt: number };
+    return Number(row?.cnt ?? 0);
+  }
+
+  getActiveDocuments(includeExpired = false, nowMs = Date.now()): DocumentRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM documents WHERE is_superseded = 0 ORDER BY issued_at DESC, id DESC")
+      .all()
+      .map((r) => toPlainObject<DocumentRecord>(r));
+    return rows.filter((d) => isDocActive(d, includeExpired, nowMs));
+  }
+
+  getLatestIssuedAtBySource(sourceSystem: string): string | null {
+    const row = this.db
+      .prepare("SELECT MAX(issued_at) AS latest FROM documents WHERE source_system = ?")
+      .get(sourceSystem) as { latest: string | null } | undefined;
+    return row?.latest ?? null;
+  }
+
+  getActiveAuditRejected(includeExpired = false, nowMs = Date.now()): Array<
     AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }
   > {
     const rows = this.db
@@ -648,7 +781,7 @@ export class DisasterStore {
     const active: Array<AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }> =
       [];
     for (const rawRow of rows) {
-      const { expires_at, is_superseded, ...rest } = toPlainObject<
+      const plain = toPlainObject<
         AuditRejectedRecord & {
           source_system: string;
           bulletin_type: string;
@@ -657,11 +790,8 @@ export class DisasterStore {
           is_superseded: number;
         }
       >(rawRow);
-      if (Number(is_superseded) !== 0) continue;
-      if (!includeExpired && expires_at) {
-        const expiresMs = parseUtcTimestampMs(expires_at);
-        if (!Number.isNaN(expiresMs) && expiresMs <= Date.now()) continue;
-      }
+      if (!isDocActive(plain, includeExpired, nowMs)) continue;
+      const { expires_at: _exp, is_superseded: _sup, ...rest } = plain;
       active.push(rest);
     }
     return active;
@@ -679,6 +809,42 @@ export class DisasterStore {
       .prepare("SELECT * FROM alert_events ORDER BY id ASC")
       .all()
       .map((r) => toPlainObject<AlertEventRecord>(r));
+  }
+
+  getRecentAlertEvents(limit: number): AlertEventRecord[] {
+    return this.db
+      .prepare("SELECT * FROM alert_events ORDER BY id DESC LIMIT ?")
+      .all(limit)
+      .map((r) => toPlainObject<AlertEventRecord>(r));
+  }
+
+  pruneOldData(
+    retentionDays = 30,
+    nowMs = Date.now()
+  ): { documentsDeleted: number; eventsDeleted: number; failedUrlsDeleted: number } {
+    const safeDays = Number.isFinite(retentionDays) && retentionDays > 0 ? retentionDays : 30;
+    const cutoffDate = new Date(nowMs - safeDays * 86_400_000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const cutoffSql =
+      `${cutoffDate.getUTCFullYear()}-${pad(cutoffDate.getUTCMonth() + 1)}-${pad(cutoffDate.getUTCDate())} ` +
+      `${pad(cutoffDate.getUTCHours())}:${pad(cutoffDate.getUTCMinutes())}:${pad(cutoffDate.getUTCSeconds())}`;
+    const cutoffIso = cutoffDate.toISOString().replace(/\.\d{3}Z$/, "Z");
+
+    const docsRes = this.db
+      .prepare("DELETE FROM documents WHERE is_superseded = 1 AND issued_at < ?")
+      .run(cutoffSql);
+    const eventsRes = this.db
+      .prepare("DELETE FROM alert_events WHERE created_at < ?")
+      .run(cutoffSql);
+    const failedRes = this.db
+      .prepare("DELETE FROM failed_urls WHERE next_retry_at < ?")
+      .run(cutoffIso);
+
+    return {
+      documentsDeleted: Number(docsRes.changes ?? 0),
+      eventsDeleted: Number(eventsRes.changes ?? 0),
+      failedUrlsDeleted: Number(failedRes.changes ?? 0),
+    };
   }
 
   getPlaceByPcode(pCode: string): PlaceRecord | undefined {
@@ -751,8 +917,8 @@ export class DisasterStore {
     for (const row of rows) {
       if (row.status === "degraded") degraded = true;
       sources[row.source_system] = {
-        last_checked_at: row.last_checked_at,
-        last_success_at: row.last_success_at,
+        last_checked_at: toIsoUtc(row.last_checked_at),
+        last_success_at: toIsoUtc(row.last_success_at),
         status: row.status,
         last_error: row.last_error ?? null,
       };
@@ -830,8 +996,8 @@ export class DisasterStore {
         source_url: r.source_url,
         source_snippet: r.source_snippet,
         verification_status: r.verification_status,
-        issued_at: r.issued_at,
-        expires_at: r.expires_at,
+        issued_at: toIsoUtc(r.issued_at) ?? r.issued_at,
+        expires_at: toIsoUtc(r.expires_at),
       };
 
       if (includeGeo) {
@@ -853,7 +1019,9 @@ export class DisasterStore {
     bulletin_type?: string;
     admin_level?: string;
     verification_status?: string;
+    include_unverified?: boolean;
     include_expired?: boolean;
+    nowMs?: number;
   }): JoinedAlert[] {
     const clauses: string[] = ["d.is_superseded = 0"];
     const params: Array<string | number> = [];
@@ -881,6 +1049,8 @@ export class DisasterStore {
     if (options.verification_status) {
       clauses.push("a.verification_status = ?");
       params.push(options.verification_status);
+    } else if (!options.include_unverified) {
+      clauses.push("a.verification_status = 'verified'");
     }
 
     const sql = `
@@ -904,18 +1074,27 @@ export class DisasterStore {
       JoinedAlert & { doc_is_superseded: number }
     >;
 
+    const nowMs = options.nowMs ?? Date.now();
     const results: JoinedAlert[] = [];
     for (const rawRow of rows) {
       const { doc_is_superseded, ...joined } = toPlainObject<
         JoinedAlert & { doc_is_superseded: number }
       >(rawRow);
-      if (!options.include_expired && joined.expires_at) {
-        const expiresMs = parseUtcTimestampMs(joined.expires_at);
-        if (!Number.isNaN(expiresMs) && expiresMs <= Date.now()) {
-          continue;
-        }
+      if (
+        !isDocActive(
+          {
+            is_superseded: doc_is_superseded,
+            issued_at: joined.issued_at,
+            expires_at: joined.expires_at,
+            source_system: joined.source_system,
+            bulletin_type: joined.bulletin_type,
+          },
+          Boolean(options.include_expired),
+          nowMs
+        )
+      ) {
+        continue;
       }
-      if (Number(doc_is_superseded) !== 0) continue;
       results.push(joined);
     }
     return results;
@@ -959,9 +1138,12 @@ export class DisasterStore {
   snapshotActiveAlerts(
     sourceSystem: string,
     bulletinType: string | string[],
-    scopeKeys?: string[] | null
+    scopeKeys?: string[] | null,
+    asOfMs = Date.now()
   ): Map<string, ActiveAlertSnapshotEntry> {
-    const activeDocs = this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
+    const activeDocs = this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys).filter(
+      (doc) => isDocActive(doc, false, asOfMs)
+    );
     if (!activeDocs.length) {
       return new Map();
     }

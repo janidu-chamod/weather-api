@@ -26,13 +26,24 @@ const LEGACY_TAMIL_KNOWN = new Set([
   "rld;",
 ]);
 
+function isEnglishSemicolonList(token: string): boolean {
+  const parts = token.split(";");
+  if (parts.length < 2) return false;
+  return parts.every((raw, idx) => {
+    const cleaned = idx === parts.length - 1 ? raw.replace(/[.,:)]+$/, "") : raw;
+    if (cleaned.length < 3) return false;
+    if (!/^(?:[A-Z][a-z-]+|[a-z-]+|[A-Z]{2,})$/.test(cleaned)) return false;
+    return /[aeiouy]/i.test(cleaned);
+  });
+}
+
 export function isLegacyTamilNoiseToken(token: string): boolean {
   const trimmed = token.trim();
   if (!trimmed) return false;
   if (/^https?:\/\//i.test(trimmed) || trimmed.includes("@")) return false;
   // ASCII legacy Tamil (Bamini/TSCII) characteristically embeds ';' inside letters,
   // starts with `,` / `` ` `` / `$` before letters, or mixes internal uppercase consonants.
-  if (/[a-zA-Z];[a-zA-Z]/.test(trimmed)) return true;
+  if (/[a-zA-Z];[a-zA-Z]/.test(trimmed) && !isEnglishSemicolonList(trimmed)) return true;
   if (/^[`$][a-zA-Z]{2,}/.test(trimmed)) return true;
   if (/^,[a-z]{2,}/.test(trimmed)) return true;
   if (/^[a-z]{1,4}[A-Z][a-zA-Z;,.']*;$/.test(trimmed)) return true;
@@ -447,7 +458,7 @@ export function extractNbroColumnsFromRuns(runs: TextRun[]): string | null {
 }
 
 export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<string> {
-  const data = pdfBytes instanceof Uint8Array ? new Uint8Array(pdfBytes) : new Uint8Array(pdfBytes);
+  const data = new Uint8Array(pdfBytes);
   const loadingTask = getDocument({
     data,
     verbosity: 0,
@@ -455,8 +466,9 @@ export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<str
     disableFontFace: true,
   });
 
-  const doc = await loadingTask.promise;
+  let doc: Awaited<typeof loadingTask.promise> | null = null;
   try {
+    doc = await loadingTask.promise;
     const pages: string[] = [];
     let nbroContext: NbroContinuationContext | null = null;
 
@@ -495,6 +507,9 @@ export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<str
     }
     return pages.join("\n--- PAGE BREAK ---\n").trim();
   } finally {
-    await doc.cleanup();
+    if (doc) {
+      await doc.cleanup();
+    }
+    await loadingTask.destroy();
   }
 }

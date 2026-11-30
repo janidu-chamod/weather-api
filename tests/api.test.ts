@@ -94,7 +94,7 @@ function buildTestStore(): DisasterStore {
         bulletin_type: "landslide_ew",
         source_url: "https://www.dmc.gov.lk/sample.pdf",
         content_hash: "abc123",
-        issued_at: "2026-11-28 10:00:00",
+        issued_at: new Date(Date.now() - 2 * 3600_000).toISOString().replace("T", " ").slice(0, 19),
         expires_at: null,
         is_superseded: 0,
         headline_summary: "Test bulletin",
@@ -218,7 +218,10 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
     assert.equal(capResp.status, 200);
     assert.match(capResp.headers.get("content-type") || "", /application\/xml/);
     const capText = await capResp.text();
-    assert.match(capText, /<feed xmlns="urn:oasis:names:tc:emergency:cap:1\.2">/);
+    assert.match(capText, /<alert xmlns="urn:oasis:names:tc:emergency:cap:1\.2">/);
+    assert.match(capText, /<status>Draft<\/status>/);
+    assert.match(capText, /<note>Unofficial automated extraction/);
+    assert.equal(capText.includes("dmc.lk.local"), false);
     assert.match(capText, /lk-alert-1/);
 
     // Protected ingest route checks
@@ -965,9 +968,12 @@ test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shorel
   const base = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. CAP XML formats ISO-8601 timestamps and avoids "(null)"
+    // 1. CAP 1.2 XML uses <alert> root, ISO-8601 timestamps, unofficial Draft status, and avoids "(null)"
     const capXml = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
-    assert.match(capXml, /<sent>2026-11-30T07:00:00Z<\/sent>/);
+    assert.match(capXml, /<alert xmlns="urn:oasis:names:tc:emergency:cap:1\.2">/);
+    assert.match(capXml, /<status>Draft<\/status>/);
+    assert.equal(capXml.includes("dmc.lk.local"), false);
+    assert.match(capXml, /<effective>2026-11-30T07:00:00Z<\/effective>/);
     assert.match(capXml, /<expires>2026-12-02T07:00:00Z<\/expires>/);
     assert.match(capXml, /<headline>Kelani Ganga: Flood<\/headline>/);
     assert.equal(capXml.includes("(null)"), false);
@@ -1107,6 +1113,318 @@ test("shared pollLock coordinates external scheduler with /v1/ingest/poll and se
     else process.env.INGEST_API_TOKEN = prevToken;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     store2.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("API enforces no-store on /health, hides unverified alerts by default, returns ISO-8601 UTC timestamps, enforces null-expiry TTL, and prunes old rows", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-hardening-"));
+  const db1 = path.join(tmpDir, "db1.sqlite");
+  const db2 = path.join(tmpDir, "db2.sqlite");
+  const seedPath = path.join(tmpDir, "seed.json");
+
+  const recentIsoSql = (hoursAgo: number) =>
+    new Date(Date.now() - hoursAgo * 3600_000).toISOString().replace("T", " ").slice(0, 19);
+
+  const store = new DisasterStore(
+    {
+      places: [
+        {
+          p_code: "LK1",
+          admin_level: "province",
+          name_en: "Western",
+          normalized_name: "western",
+          province_pcode: "LK1",
+          province_name: "Western",
+          district_pcode: null,
+          district_name: null,
+          min_lon: 79.7,
+          min_lat: 6.7,
+          max_lon: 80.2,
+          max_lat: 7.2,
+          geometry: makePolygon(79.7, 6.7, 80.2, 7.2),
+        },
+        {
+          p_code: "LK11",
+          admin_level: "district",
+          name_en: "Colombo",
+          normalized_name: "colombo",
+          province_pcode: "LK1",
+          province_name: "Western",
+          district_pcode: "LK11",
+          district_name: "Colombo",
+          min_lon: 79.8,
+          min_lat: 6.8,
+          max_lon: 80.1,
+          max_lat: 7.05,
+          geometry: makePolygon(79.8, 6.8, 80.1, 7.05),
+        },
+        {
+          p_code: "LK1127",
+          admin_level: "ds_division",
+          name_en: "Thimbirigasyaya",
+          normalized_name: "thimbirigasyaya",
+          province_pcode: "LK1",
+          province_name: "Western",
+          district_pcode: "LK11",
+          district_name: "Colombo",
+          min_lon: 79.8,
+          min_lat: 6.9,
+          max_lon: 79.9,
+          max_lat: 7.0,
+          geometry: makePolygon(79.8, 6.9, 79.9, 7.0),
+        },
+      ],
+      documents: [
+        {
+          id: 1,
+          source_system: "nbro_landslide",
+          bulletin_type: "landslide_ew",
+          source_url: "https://www.dmc.gov.lk/active.pdf",
+          content_hash: "active-doc",
+          issued_at: recentIsoSql(2),
+          expires_at: null,
+          is_superseded: 0,
+          headline_summary: "Active bulletin",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+        {
+          id: 2,
+          source_system: "dmc_sitrep",
+          bulletin_type: "sitrep",
+          source_url: "https://www.dmc.gov.lk/stale-null-expiry.pdf",
+          content_hash: "stale-null",
+          issued_at: recentIsoSql(60), // >48h ago with null expires_at -> must be treated as expired
+          expires_at: null,
+          is_superseded: 0,
+          headline_summary: "Legacy stale sitrep",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+        {
+          id: 3,
+          source_system: "irrigation_hydrology",
+          bulletin_type: "water_level",
+          source_url: "https://www.dmc.gov.lk/stale-hydrology.pdf",
+          content_hash: "stale-hydro",
+          issued_at: recentIsoSql(14), // >12h hydrology TTL -> expired
+          expires_at: null,
+          is_superseded: 0,
+          headline_summary: "Old hydrology report",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+        {
+          id: 4,
+          source_system: "dmc_sitrep",
+          bulletin_type: "sitrep",
+          source_url: "https://www.dmc.gov.lk/ancient-superseded.pdf",
+          content_hash: "ancient-sup",
+          issued_at: "2025-01-01 00:00:00",
+          expires_at: "2025-01-03 00:00:00",
+          is_superseded: 1,
+          headline_summary: "Ancient superseded",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+      ],
+      alerts: [
+        {
+          id: 1,
+          document_id: 1,
+          source_system: "nbro_landslide",
+          admin_level: "ds_division",
+          province_pcode: "LK1",
+          province_name: "Western",
+          district_pcode: "LK11",
+          district_name: "Colombo",
+          ds_pcode: "LK1127",
+          ds_name: "Thimbirigasyaya",
+          hazard: "landslide",
+          severity: "high",
+          native_level: "Level 3 (Red)",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Verified warning",
+          source_snippet: "Thimbirigasyaya | Level 3 (Red)",
+          verification_status: "verified",
+        },
+        {
+          id: 2,
+          document_id: 1,
+          source_system: "nbro_landslide",
+          admin_level: "district",
+          province_pcode: "LK1",
+          province_name: "Western",
+          district_pcode: "LK11",
+          district_name: "Colombo",
+          ds_pcode: null,
+          ds_name: null,
+          hazard: "landslide",
+          severity: "high",
+          native_level: "Level 3 (Red)",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Unverified hallucinated alert",
+          source_snippet: "Bad snippet",
+          verification_status: "unverified_snippet",
+        },
+        {
+          id: 3,
+          document_id: 2,
+          source_system: "dmc_sitrep",
+          admin_level: "district",
+          province_pcode: "LK1",
+          province_name: "Western",
+          district_pcode: "LK11",
+          district_name: "Colombo",
+          ds_pcode: null,
+          ds_name: null,
+          hazard: "flood",
+          severity: "high",
+          native_level: "Flood",
+          affected_families: 50,
+          affected_persons: null,
+          deaths: 1,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Expired null-expiry sitrep alert",
+          source_snippet: "Colombo 50 1",
+          verification_status: "verified",
+        },
+      ],
+      audit_rejected: [],
+      system_status: [
+        {
+          source_system: "nbro_landslide",
+          last_checked_at: "2026-11-30 10:00:00",
+          last_success_at: "2026-11-30 09:00:00",
+          status: "live",
+          last_error: null,
+        },
+      ],
+      alert_events: [
+        {
+          id: 1,
+          document_id: 1,
+          source_system: "nbro_landslide",
+          bulletin_type: "landslide_ew",
+          event_type: "new",
+          admin_level: "ds_division",
+          p_code: "LK1127",
+          place_name: "Thimbirigasyaya",
+          hazard: "landslide",
+          previous_severity: null,
+          new_severity: "high",
+          created_at: recentIsoSql(1),
+        },
+        {
+          id: 2,
+          document_id: 1,
+          source_system: "dmc_sitrep",
+          bulletin_type: "sitrep",
+          event_type: "cleared",
+          admin_level: "district",
+          p_code: "LK11",
+          place_name: "Colombo",
+          hazard: "flood",
+          previous_severity: "high",
+          new_severity: null,
+          created_at: "2025-01-01 00:00:00",
+        },
+      ],
+    },
+    db1
+  );
+
+  store.recordFailedUrl("https://www.dmc.gov.lk/bad.pdf", "Parse error");
+
+  try {
+    await withServer(store, async (base) => {
+      // 1. /health must NOT be CDN-cached
+      const healthResp = await fetch(`${base}/health`);
+      assert.equal(healthResp.headers.get("cache-control"), "no-store");
+      const healthBody = await healthResp.json();
+      assert.equal(healthBody.active_alerts, 1);
+
+      // 2. Unverified alerts are hidden by default across endpoints and surfaced with include_unverified=true
+      const defaultAlerts = await fetch(`${base}/v1/alerts`).then((r) => r.json());
+      assert.equal(defaultAlerts.alert_count, 1);
+      assert.equal(defaultAlerts.alerts[0].verification_status, "verified");
+      assert.match(defaultAlerts.alerts[0].issued_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+
+      const withUnverified = await fetch(`${base}/v1/alerts?include_unverified=true`).then((r) => r.json());
+      assert.equal(withUnverified.alert_count, 2);
+
+      const pointDefault = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.85`).then((r) => r.json());
+      assert.equal(pointDefault.alert_count, 1);
+      const pointAll = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.85&include_unverified=true`).then((r) =>
+        r.json()
+      );
+      assert.equal(pointAll.alert_count, 2);
+
+      const capDefault = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+      assert.ok(capDefault.includes("lk-alert-1"));
+      assert.equal(capDefault.includes("lk-alert-2"), false);
+
+      // 3. ISO-8601 UTC timestamps on /v1/summary, /v1/status, /v1/events, and legacy null-expiry docs filtered out
+      const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
+      assert.equal(summary.active_documents.length, 1);
+      assert.equal(summary.active_documents[0].id, 1);
+      assert.match(summary.active_documents[0].issued_at, /Z$/);
+
+      const status = await fetch(`${base}/v1/status`).then((r) => r.json());
+      assert.equal(status.active_documents.length, 1);
+      assert.match(status.active_documents[0].issued_at, /Z$/);
+      assert.match(status.meta.sources.nbro_landslide.last_checked_at, /Z$/);
+
+      const events = await fetch(`${base}/v1/events`).then((r) => r.json());
+      assert.match(events.events[0].created_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    });
+
+    // 4. Retention pruning deletes ancient superseded doc + ancient event while keeping active doc
+    const pruned = store.pruneOldData(30);
+    assert.equal(pruned.documentsDeleted, 1);
+    assert.equal(pruned.eventsDeleted, 1);
+    assert.ok(store.getDocumentById(1));
+    assert.equal(store.getDocumentById(4), undefined);
+
+    // 5. failed_urls round-trips through seed export and cold-start import
+    store.exportSeedFile(seedPath);
+    store.close();
+    const store2 = DisasterStore.fromFile(db2, seedPath);
+    assert.equal(store2.failedUrls.length, 1);
+    assert.equal(store2.failedUrls[0].url, "https://www.dmc.gov.lk/bad.pdf");
+    assert.equal(store2.isUrlInBackoff("https://www.dmc.gov.lk/bad.pdf"), true);
+    store2.close();
+  } finally {
+    try {
+      store.close();
+    } catch {
+      // already closed
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

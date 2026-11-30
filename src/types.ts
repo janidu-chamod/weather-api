@@ -207,6 +207,13 @@ export interface SeenUrlRecord {
   document_id: number;
 }
 
+export interface FailedUrlRecord {
+  url: string;
+  attempts: number;
+  last_error: string | null;
+  next_retry_at: string;
+}
+
 export interface SeedDataset {
   places: PlaceRecord[];
   documents: DocumentRecord[];
@@ -215,6 +222,7 @@ export interface SeedDataset {
   system_status: SystemStatusRecord[];
   alert_events: AlertEventRecord[];
   seen_urls?: SeenUrlRecord[];
+  failed_urls?: FailedUrlRecord[];
 }
 
 export interface JoinedAlert extends AlertRecord {

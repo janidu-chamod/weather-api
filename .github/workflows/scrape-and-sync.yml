@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - name: Run DMC scraper and export snapshot
         env:
           LLM_PROVIDER: ${{ secrets.LLM_PROVIDER || vars.LLM_PROVIDER || 'auto' }}
@@ -37,5 +37,10 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add data/disaster-data.json
             git commit -m "Update disaster-data.json bulletins"
-            git push
+            for attempt in 1 2 3; do
+              git pull --rebase --autostash origin main && git push && exit 0
+              echo "Push attempt ${attempt} failed; retrying..."
+              sleep 3
+            done
+            exit 1
           fi

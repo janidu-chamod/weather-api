@@ -24,8 +24,12 @@ async function runLoop(store: DisasterStore, intervalMinutes = 20): Promise<void
   console.info(`[scraper] Starting gentle DMC poller (interval: ${intervalMinutes} min)...`);
   while (true) {
     const startedAt = Date.now();
+    const retentionDays = Number(process.env.DATA_RETENTION_DAYS) || 30;
     try {
       const results = await pollOnce(store, { cacheDir: CACHE_DIR });
+      await store.withWriteLock(() => {
+        store.pruneOldData(retentionDays);
+      });
       console.info("[scraper] Poll complete:", JSON.stringify(results));
     } catch (err) {
       console.error("[scraper] Unexpected scheduler error:", err);
@@ -80,9 +84,19 @@ async function main() {
       return;
     }
 
-    const prevDocs = store.documents.length;
-    const prevAlerts = store.alerts.length;
+    const retentionDays = Number(process.env.DATA_RETENTION_DAYS) || 30;
+    const prevDocs = store.getDocumentCount();
+    const prevAlerts = store.getAlertCount();
     const prevSeen = store.seenUrls.length;
+    const failedFingerprint = () =>
+      JSON.stringify(
+        store.failedUrls.map((f) => ({
+          url: f.url,
+          attempts: f.attempts,
+          next_retry_at: f.next_retry_at,
+        }))
+      );
+    const prevFailed = failedFingerprint();
     const statusFingerprint = () =>
       JSON.stringify(
         store.systemStatus
@@ -95,14 +109,19 @@ async function main() {
       );
     const prevStatus = statusFingerprint();
     const results = await pollOnce(store, { cacheDir: CACHE_DIR });
+    const pruned = await store.withWriteLock(() => store.pruneOldData(retentionDays));
     if (args.has("--export-seed")) {
       const hasDataChanges =
         args.has("--force-export") ||
         !fs.existsSync(LEGACY_SEED_FILE) ||
         results.some((r) => r.ingested > 0) ||
-        store.documents.length !== prevDocs ||
-        store.alerts.length !== prevAlerts ||
+        pruned.documentsDeleted > 0 ||
+        pruned.eventsDeleted > 0 ||
+        pruned.failedUrlsDeleted > 0 ||
+        store.getDocumentCount() !== prevDocs ||
+        store.getAlertCount() !== prevAlerts ||
         store.seenUrls.length !== prevSeen ||
+        failedFingerprint() !== prevFailed ||
         statusFingerprint() !== prevStatus;
       if (hasDataChanges) {
         store.exportSeedFile(LEGACY_SEED_FILE);

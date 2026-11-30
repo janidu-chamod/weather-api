@@ -17,7 +17,7 @@ import {
   resolvePlacesByName,
 } from "./places.js";
 import { pollOnce } from "./scraper.js";
-import { DisasterStore, isDocActive } from "./store.js";
+import { DisasterStore, toIsoUtc } from "./store.js";
 import { IngestReportRequestSchema, type Lang, type PlaceRecord } from "./types.js";
 
 const LEVEL_RANK: Record<string, number> = {
@@ -199,11 +199,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       if (req.method === "OPTIONS") {
         return res.sendStatus(204);
       }
-      if (
+      if (req.method === "GET" && req.path === "/health") {
+        res.setHeader("Cache-Control", "no-store");
+      } else if (
         req.method === "GET" &&
-        (req.path === "/health" ||
-          req.path === "/openapi.json" ||
-          req.path.startsWith("/v1/"))
+        (req.path === "/openapi.json" || req.path.startsWith("/v1/"))
       ) {
         res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=60");
       }
@@ -245,6 +245,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       in: "query",
       schema: { type: "boolean", default: false },
       description: "Include alerts from expired bulletins.",
+    };
+    const includeUnverifiedParam = {
+      name: "include_unverified",
+      in: "query",
+      schema: { type: "boolean", default: false },
+      description: "Include alerts whose source snippet could not be strictly verified against the PDF.",
     };
     const hazardEnum = [
       "flood",
@@ -426,6 +432,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 schema: { type: "string", enum: ["verified", "unverified_snippet"] },
               },
               includeExpiredParam,
+              includeUnverifiedParam,
               includeGeoParam,
               langParam,
             ],
@@ -438,7 +445,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "List all active high-severity warnings",
-            parameters: [includeGeoParam, langParam],
+            parameters: [includeGeoParam, includeUnverifiedParam, langParam],
             responses: {
               "200": { description: "Active high-severity alerts" },
             },
@@ -463,6 +470,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 schema: { type: "number", minimum: 70.0, maximum: 92.0, example: 79.8612 },
                 description: "Longitude inside Sri Lanka land and maritime region (70.0–92.0).",
               },
+              includeUnverifiedParam,
               langParam,
             ],
             responses: {
@@ -485,6 +493,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description:
                   "District, DS Division, River Basin, or Marine Zone name/stretch (supports fuzzy matching and aliases).",
               },
+              includeUnverifiedParam,
               langParam,
             ],
             responses: {
@@ -506,6 +515,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 schema: { type: "string", minLength: 2, example: "Western" },
               },
               includeGeoParam,
+              includeUnverifiedParam,
               langParam,
             ],
             responses: {
@@ -526,6 +536,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               { name: "bulletin_type", in: "query", schema: { type: "string" } },
               { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               includeExpiredParam,
+              includeUnverifiedParam,
               langParam,
             ],
             responses: {
@@ -536,13 +547,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         "/v1/alerts/cap": {
           get: {
             tags: ["Alerts"],
-            summary: "OASIS CAP 1.2 XML feed of active alerts",
+            summary: "Unofficial OASIS CAP 1.2 XML alert document of active alerts",
             parameters: [
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
+              includeUnverifiedParam,
             ],
             responses: {
               "200": {
-                description: "OASIS CAP 1.2 XML feed",
+                description: "OASIS CAP 1.2 XML <alert> document",
                 content: { "application/xml": { schema: { type: "string" } } },
               },
             },
@@ -691,7 +703,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const activeAlerts = store.queryFilteredAlerts({ include_expired: false }).length;
     res.json({
       status: "ok",
-      alerts: store.alerts.length,
+      alerts: store.getAlertCount(),
       active_alerts: activeAlerts,
       audit_rejected: store.getActiveAuditRejected(false).length,
     });
@@ -701,6 +713,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const lat = Number(req.query.lat);
     const lon = Number(req.query.lon);
     const lang = parseLang(req.query.lang);
+    const includeUnverified = parseBool(req.query.include_unverified);
 
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       return res
@@ -819,7 +832,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       );
       const matchedBasinPcodes = new Set(matchedBasins.map((b) => b.p_code));
 
-      const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+      const activeAlerts = store.queryFilteredAlerts({
+        include_expired: false,
+        include_unverified: includeUnverified,
+      });
       const matchedRows = activeAlerts.filter(
         (a) =>
           a.ds_pcode === matchedDs!.p_code ||
@@ -856,7 +872,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     const primaryMarine = matchedMarine[0];
     const matchedMarinePcodes = new Set(matchedMarine.map((m) => m.p_code));
-    const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+    const activeAlerts = store.queryFilteredAlerts({
+      include_expired: false,
+      include_unverified: includeUnverified,
+    });
     const matchedRows = activeAlerts.filter(
       (a) =>
         (a.admin_level === "marine_zone" && matchedMarinePcodes.has(a.ds_pcode || "")) ||
@@ -892,6 +911,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/v1/alerts/place", (req: Request, res: Response) => {
     const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
     const lang = parseLang(req.query.lang);
+    const includeUnverified = parseBool(req.query.include_unverified);
     if (name.length < 2) {
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
     }
@@ -908,7 +928,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       });
     }
 
-    const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+    const activeAlerts = store.queryFilteredAlerts({
+      include_expired: false,
+      include_unverified: includeUnverified,
+    });
     const seenIds = new Set<number>();
     const matchedRows = [];
 
@@ -977,8 +1000,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
   app.get("/v1/alerts/all", (req: Request, res: Response) => {
     const includeGeo = parseBool(req.query.include_geo);
+    const includeUnverified = parseBool(req.query.include_unverified);
     const lang = parseLang(req.query.lang);
-    const rows = store.queryFilteredAlerts({ severity: "high", include_expired: false });
+    const rows = store.queryFilteredAlerts({
+      severity: "high",
+      include_expired: false,
+      include_unverified: includeUnverified,
+    });
     const alerts = store.formatAlerts(rows, includeGeo, lang);
     res.json({
       query: { type: "all", severity_filter: "high" },
@@ -991,6 +1019,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/v1/alerts/province", (req: Request, res: Response) => {
     const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
     const includeGeo = parseBool(req.query.include_geo);
+    const includeUnverified = parseBool(req.query.include_unverified);
     const lang = parseLang(req.query.lang);
     if (name.length < 2) {
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
@@ -1007,7 +1036,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         overlappingBasinPcodes.add(basin.p_code);
       }
     }
-    const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+    const activeAlerts = store.queryFilteredAlerts({
+      include_expired: false,
+      include_unverified: includeUnverified,
+    });
     const rows = activeAlerts.filter(
       (a) =>
         a.province_pcode === province.p_code ||
@@ -1045,6 +1077,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         ? req.query.admin_level
         : undefined;
     const includeExpired = parseBool(req.query.include_expired);
+    const includeUnverified = parseBool(req.query.include_unverified);
     const lang = parseLang(req.query.lang);
 
     const rows = store.queryFilteredAlerts({
@@ -1054,6 +1087,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       bulletin_type: bulletinType,
       admin_level: adminLevel,
       include_expired: includeExpired,
+      include_unverified: includeUnverified,
     });
 
     const alerts = store.formatAlerts(rows, true, lang);
@@ -1080,20 +1114,29 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/v1/alerts/cap", (req: Request, res: Response) => {
     const severity =
       typeof req.query.severity === "string" && req.query.severity ? req.query.severity : undefined;
-    const rows = store.queryFilteredAlerts({ severity, include_expired: false });
+    const includeUnverified = parseBool(req.query.include_unverified);
+    const rows = store.queryFilteredAlerts({
+      severity,
+      include_expired: false,
+      include_unverified: includeUnverified,
+    });
     const alerts = store.formatAlerts(rows, false, "en");
     const sent = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
     const ns = "urn:oasis:names:tc:emergency:cap:1.2";
+    const capSender = (process.env.CAP_SENDER || "unofficial@weather-api.local").trim();
 
-    const alertBlocks = alerts
+    const infoBlocks = alerts
       .map((item) => {
         const category = item.source_system === "meteo_advisory" ? "Met" : "Geo";
         const urgency = item.severity === "high" ? "Immediate" : "Expected";
         const sev = item.severity === "high" ? "Severe" : "Moderate";
         const certainty = item.source_system === "dmc_sitrep" ? "Observed" : "Likely";
+        const effectiveIso = toCapIsoTimestamp(item.issued_at);
+        const effectiveTag = effectiveIso ? `<effective>${xmlEscape(effectiveIso)}</effective>` : "";
         const expiresTag = item.expires_at
           ? `<expires>${xmlEscape(toCapIsoTimestamp(item.expires_at))}</expires>`
           : "";
+        const webTag = item.source_url ? `<web>${xmlEscape(item.source_url)}</web>` : "";
         const areaDesc = [
           item.river_basin || item.marine_zone || item.ds_division,
           item.district,
@@ -1104,37 +1147,49 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         const headline = item.native_level
           ? `${item.place}: ${item.hazard_label} (${item.native_level})`
           : `${item.place}: ${item.hazard_label}`;
-        return `<alert xmlns="${ns}">
-        <identifier>lk-alert-${xmlEscape(item.id)}</identifier>
-        <sender>${xmlEscape(item.source_system)}</sender>
-        <sent>${xmlEscape(toCapIsoTimestamp(item.issued_at))}</sent>
-        <status>Actual</status>
-        <msgType>Alert</msgType>
-        <scope>Public</scope>
-        <info>
-          <category>${category}</category>
-          <event>${xmlEscape(item.hazard_label)}</event>
-          <urgency>${urgency}</urgency>
-          <severity>${sev}</severity>
-          <certainty>${certainty}</certainty>
-          ${expiresTag}
-          <headline>${xmlEscape(headline)}</headline>
-          <description>${xmlEscape(item.reason)}</description>
-          <area><areaDesc>${xmlEscape(areaDesc)}</areaDesc></area>
-        </info>
-      </alert>`;
+        return `
+  <info>
+    <language>en</language>
+    <category>${category}</category>
+    <event>${xmlEscape(item.hazard_label)}</event>
+    <urgency>${urgency}</urgency>
+    <severity>${sev}</severity>
+    <certainty>${certainty}</certainty>
+    ${effectiveTag}
+    ${expiresTag}
+    <senderName>${xmlEscape(`Unofficial Weather API (extracted from ${item.source_system})`)}</senderName>
+    <headline>${xmlEscape(headline)}</headline>
+    <description>${xmlEscape(item.reason)}</description>
+    ${webTag}
+    <parameter>
+      <valueName>alert_id</valueName>
+      <value>lk-alert-${xmlEscape(item.id)}</value>
+    </parameter>
+    <parameter>
+      <valueName>source_system</valueName>
+      <value>${xmlEscape(item.source_system)}</value>
+    </parameter>
+    <parameter>
+      <valueName>unofficial_extraction</valueName>
+      <value>true</value>
+    </parameter>
+    <area>
+      <areaDesc>${xmlEscape(areaDesc)}</areaDesc>
+    </area>
+  </info>`;
       })
       .join("");
 
     const xml = `<?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="${ns}">
-  <identifier>lk-dmc-weather-api</identifier>
-  <sender>weather-api@dmc.lk.local</sender>
+<alert xmlns="${ns}">
+  <identifier>lk-weather-api-${sent.replace(/[:]/g, "")}</identifier>
+  <sender>${xmlEscape(capSender)}</sender>
   <sent>${sent}</sent>
-  <status>Actual</status>
+  <status>Draft</status>
   <msgType>Alert</msgType>
-  ${alertBlocks}
-</feed>`;
+  <scope>Public</scope>
+  <note>Unofficial automated extraction from public Sri Lanka DMC, NBRO, Department of Meteorology, and Irrigation Department bulletins. Not an official government alert feed.</note>${infoBlocks}
+</alert>`;
 
     res.type("application/xml").send(xml);
   });
@@ -1160,6 +1215,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         ? req.query.verification_status
         : undefined;
     const includeExpired = parseBool(req.query.include_expired);
+    const includeUnverified = parseBool(req.query.include_unverified);
     const includeGeo = parseBool(req.query.include_geo);
     const lang = parseLang(req.query.lang);
 
@@ -1171,6 +1227,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       admin_level: adminLevel,
       verification_status: verificationStatus,
       include_expired: includeExpired,
+      include_unverified: includeUnverified,
     });
 
     const alerts = store.formatAlerts(rows, includeGeo, lang);
@@ -1184,6 +1241,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         admin_level: adminLevel ?? null,
         verification_status: verificationStatus ?? null,
         include_expired: includeExpired,
+        include_unverified: includeUnverified,
       },
       alert_count: alerts.length,
       alerts,
@@ -1191,21 +1249,22 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     });
   });
 
-  app.get("/v1/summary", (_req: Request, res: Response) => {
-    const activeDocs = store.documents
-      .filter((d) => isDocActive(d, false))
-      .sort((a, b) => b.issued_at.localeCompare(a.issued_at))
-      .map((d) => ({
-        id: d.id,
-        source_system: d.source_system,
-        bulletin_type: d.bulletin_type,
-        issued_at: d.issued_at,
-        expires_at: d.expires_at,
-        headline_summary: d.headline_summary,
-        source_url: d.source_url,
-      }));
+  app.get("/v1/summary", (req: Request, res: Response) => {
+    const includeUnverified = parseBool(req.query.include_unverified);
+    const activeDocs = store.getActiveDocuments(false).map((d) => ({
+      id: d.id,
+      source_system: d.source_system,
+      bulletin_type: d.bulletin_type,
+      issued_at: toIsoUtc(d.issued_at) ?? d.issued_at,
+      expires_at: toIsoUtc(d.expires_at),
+      headline_summary: d.headline_summary,
+      source_url: d.source_url,
+    }));
 
-    const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+    const activeAlerts = store.queryFilteredAlerts({
+      include_expired: false,
+      include_unverified: includeUnverified,
+    });
 
     const totals = {
       affected_families: 0,
@@ -1403,30 +1462,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/v1/status", (_req: Request, res: Response) => {
-    const nowMs = Date.now();
-    const activeDocs = store.documents
-      .filter((d) => {
-        if (!isDocActive(d, false)) return false;
-        if (d.bulletin_type === "river_flood_withdrawal" && !d.expires_at) {
-          const issuedMs = Date.parse(
-            d.issued_at.replace(" ", "T") + (d.issued_at.endsWith("Z") ? "" : "Z")
-          );
-          if (Number.isFinite(issuedMs) && nowMs - issuedMs > 48 * 3600_000) {
-            return false;
-          }
-        }
-        return true;
-      })
-      .sort((a, b) => b.issued_at.localeCompare(a.issued_at))
-      .map((d) => ({
-        id: d.id,
-        source_system: d.source_system,
-        bulletin_type: d.bulletin_type,
-        source_url: d.source_url,
-        issued_at: d.issued_at,
-        expires_at: d.expires_at,
-        headline_summary: d.headline_summary,
-      }));
+    const activeDocs = store.getActiveDocuments(false).map((d) => ({
+      id: d.id,
+      source_system: d.source_system,
+      bulletin_type: d.bulletin_type,
+      source_url: d.source_url,
+      issued_at: toIsoUtc(d.issued_at) ?? d.issued_at,
+      expires_at: toIsoUtc(d.expires_at),
+      headline_summary: d.headline_summary,
+    }));
 
     const activeRejected = store.getActiveAuditRejected(false);
     const rejectedRecent = activeRejected.slice(0, 20).map((r) => ({
@@ -1452,7 +1496,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       },
       active_documents: activeDocs,
       audit_rejected_count: activeRejected.length,
-      audit_rejected_total: store.auditRejected.length,
+      audit_rejected_total: store.getAuditRejectedCount(),
       audit_rejected_recent: rejectedRecent,
     });
   });
@@ -1460,7 +1504,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/v1/events", (req: Request, res: Response) => {
     const limitRaw = Number(req.query.limit ?? 50);
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
-    const events = [...store.alertEvents].sort((a, b) => b.id - a.id).slice(0, limit);
+    const events = store.getRecentAlertEvents(limit).map((e) => ({
+      ...e,
+      created_at: toIsoUtc(e.created_at) ?? e.created_at,
+    }));
     res.json({ event_count: events.length, events });
   });
 

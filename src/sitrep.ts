@@ -18,6 +18,7 @@ export interface SitrepDistrictMetrics {
   safe_families: number;
   safe_persons: number;
   districtTotalLine: string;
+  blockLines: string[];
 }
 
 const SITREP_IGNORED_WORDS = new Set([
@@ -188,6 +189,7 @@ export function extractSitrepDistrictTotals(
             safe_families: nums[10],
             safe_persons: nums[11],
             districtTotalLine,
+            blockLines: [...blockLines],
           });
         }
       }
@@ -207,6 +209,60 @@ export interface ReconcilableStagedAlert {
   verificationStatus: "verified" | "unverified_snippet";
 }
 
+function inferSitrepHazardFromBlock(
+  blockLines: string[],
+  rawText: string
+): { hazard: ExtractedAlertItem["hazard"]; nativeLevel: string; reason: string } {
+  const blockText = blockLines.join(" ");
+  const lower = blockText.toLowerCase();
+  const dsMatch = blockText.match(/\b(\d+\s+DS\s+Divisions?)\b/i);
+  const dsLabel = dsMatch ? dsMatch[1] : null;
+
+  let hazard: ExtractedAlertItem["hazard"] = "general_disaster";
+  let hazardDesc = "disaster";
+  if (/\bdrought\b/i.test(lower) || (/\bdrought\s+situation\s+report\b/i.test(rawText) && !/\bflood|wind|landslide|rain\b/i.test(lower))) {
+    hazard = "general_disaster";
+    hazardDesc = "Drought";
+  } else if (/\bfloods?\b|\binundat/i.test(lower)) {
+    hazard = "flood";
+    hazardDesc = "Flood";
+  } else if (/\blandslides?\b|\bcutting\s+failure\b|\brock\s*fall\b|\bslope\b/i.test(lower)) {
+    hazard = "landslide";
+    hazardDesc = "Landslide / Cutting Failure";
+  } else if (/\blightning\b|\bthunder/i.test(lower)) {
+    hazard = "lightning";
+    hazardDesc = "Lightning";
+  } else if (/\b(?:high|strong)\s+winds?\b|\bwind\b|\btree\s+fallen\b/i.test(lower)) {
+    hazard = "strong_wind";
+    hazardDesc = "High Wind";
+  } else if (/\bheavy\s+rains?\b|\brainfall\b|\brain\b/i.test(lower)) {
+    hazard = "heavy_rain";
+    hazardDesc = "Heavy Rain";
+  }
+
+  return {
+    hazard,
+    nativeLevel: dsLabel ? `${hazardDesc} (${dsLabel})` : hazardDesc,
+    reason: dsLabel
+      ? `${hazardDesc} impacts reported across ${dsLabel} in DMC Situation Report.`
+      : `${hazardDesc} impacts reported in DMC Situation Report.`,
+  };
+}
+
+export function computeSitrepSeverity(metrics: {
+  deaths?: number | null;
+  missing?: number | null;
+  houses_fully_damaged?: number | null;
+  safety_centers?: number | null;
+}): "high" | "low" {
+  return (metrics.deaths ?? 0) > 0 ||
+    (metrics.missing ?? 0) > 0 ||
+    (metrics.houses_fully_damaged ?? 0) > 0 ||
+    (metrics.safety_centers ?? 0) > 0
+    ? "high"
+    : "low";
+}
+
 export function reconcileSitrepAlerts(
   stagedAlerts: ReconcilableStagedAlert[],
   rawText: string,
@@ -214,6 +270,13 @@ export function reconcileSitrepAlerts(
 ): number {
   const districtTotals = extractSitrepDistrictTotals(rawText, places);
   if (!districtTotals.size) return 0;
+
+  const districtPlaceByPcode = new Map<string, PlaceRecord>();
+  for (const p of places) {
+    if (p.admin_level === "district") {
+      districtPlaceByPcode.set(p.p_code, p);
+    }
+  }
 
   const byDistrict = new Map<string, ReconcilableStagedAlert[]>();
   for (const entry of stagedAlerts) {
@@ -225,18 +288,45 @@ export function reconcileSitrepAlerts(
 
   let reconciledCount = 0;
   for (const [districtPcode, metrics] of districtTotals.entries()) {
+    const deterministicSeverity = computeSitrepSeverity(metrics);
     const entries = byDistrict.get(districtPcode);
-    if (!entries || entries.length === 0) continue;
+    if (!entries || entries.length === 0) {
+      // Deterministically create a district alert from the District Total table even if the LLM omitted it
+      const place = districtPlaceByPcode.get(districtPcode);
+      if (!place) continue;
+      const inferred = inferSitrepHazardFromBlock(metrics.blockLines, rawText);
+      stagedAlerts.push({
+        place,
+        verificationStatus: "verified",
+        item: {
+          location_name: place.name_en,
+          parent_district: null,
+          admin_level: "district",
+          hazard: inferred.hazard,
+          severity: deterministicSeverity,
+          native_level: inferred.nativeLevel,
+          reason: inferred.reason,
+          source_snippet: metrics.districtTotalLine,
+          affected_families: metrics.affected_families,
+          affected_persons: metrics.affected_persons,
+          deaths: metrics.deaths,
+          injured: metrics.injured,
+          missing: metrics.missing,
+          houses_fully_damaged: metrics.houses_fully_damaged,
+          houses_partially_damaged: metrics.houses_partially_damaged,
+          safety_centers: metrics.safety_centers,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      });
+      reconciledCount += 1;
+      continue;
+    }
 
     const target = entries[0];
-    const shouldUpgradeHigh =
-      metrics.deaths > 0 ||
-      metrics.missing > 0 ||
-      metrics.houses_fully_damaged > 0 ||
-      metrics.safety_centers > 0;
     target.item = {
       ...target.item,
-      severity: shouldUpgradeHigh ? "high" : target.item.severity,
+      severity: deterministicSeverity,
       affected_families: metrics.affected_families,
       affected_persons: metrics.affected_persons,
       deaths: metrics.deaths,
@@ -245,15 +335,15 @@ export function reconcileSitrepAlerts(
       houses_fully_damaged: metrics.houses_fully_damaged,
       houses_partially_damaged: metrics.houses_partially_damaged,
       safety_centers: metrics.safety_centers,
+      source_snippet: metrics.districtTotalLine,
     };
-    if (target.verificationStatus !== "verified") {
-      target.item.source_snippet = metrics.districtTotalLine;
-      target.verificationStatus = "verified";
-    }
+    target.verificationStatus = "verified";
+
     // Avoid double-counting district totals if an LLM split one district across multiple hazard rows
     for (let i = 1; i < entries.length; i++) {
       entries[i].item = {
         ...entries[i].item,
+        severity: deterministicSeverity,
         affected_families: null,
         affected_persons: null,
         deaths: null,

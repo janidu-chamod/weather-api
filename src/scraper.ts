@@ -85,13 +85,19 @@ export function shortError(err: unknown): string {
   return raw.slice(0, 300);
 }
 
-function isGlobalQuotaOrKeyError(reason: string): boolean {
-  const lower = reason.toLowerCase();
+export function isGlobalQuotaOrKeyError(reason: unknown): boolean {
+  const lower = (reason instanceof Error ? reason.message : String(reason ?? "")).toLowerCase();
   return (
     lower.includes("free-models-per-day") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("insufficient_quota") ||
+    lower.includes("quota exceeded") ||
+    lower.includes("exceeded your current quota") ||
     lower.includes("no llm api key configured") ||
     lower.includes("api_key_invalid") ||
-    lower.includes("permission_denied")
+    lower.includes("api key not valid") ||
+    lower.includes("permission_denied") ||
+    /\bhttp\s+(?:401|402|403)\b/.test(lower)
   );
 }
 
@@ -550,19 +556,19 @@ export async function pollOnce(
         continue;
       }
 
-      let unseen = items.filter((item) => !store.hasDocumentUrl(item.url));
+      let unseen = items.filter(
+        (item) => !store.hasDocumentUrl(item.url) && !store.isUrlInBackoff(item.url)
+      );
       if (
         unseen.length > 0 &&
         (sourceSystem === "irrigation_hydrology" ||
           sourceSystem === "meteo_tsunami" ||
           sourceSystem === "irrigation_flood")
       ) {
-        const existingDocs = store.documents.filter((d) => d.source_system === sourceSystem);
-        if (existingDocs.length > 0) {
-          const latestIssuedMs = Math.max(
-            ...existingDocs
-              .map((d) => Date.parse(d.issued_at.replace(" ", "T") + (d.issued_at.endsWith("Z") ? "" : "Z")))
-              .filter(Number.isFinite)
+        const latestIssued = store.getLatestIssuedAtBySource(sourceSystem);
+        if (latestIssued) {
+          const latestIssuedMs = Date.parse(
+            latestIssued.replace(" ", "T") + (latestIssued.endsWith("Z") ? "" : "Z")
           );
           if (Number.isFinite(latestIssuedMs)) {
             unseen = unseen.filter((item) => {
@@ -605,6 +611,9 @@ export async function pollOnce(
             bulletinType,
             cacheDir: options.cacheDir,
           });
+          await store.withWriteLock(() => {
+            store.clearFailedUrl(item.url);
+          });
           report.results.push(result);
           if (result.status === "ingested") {
             report.ingested += 1;
@@ -619,6 +628,9 @@ export async function pollOnce(
             globalAbortReason = lastReason;
             break;
           }
+          await store.withWriteLock(() => {
+            store.recordFailedUrl(item.url, lastReason!);
+          });
         }
       }
 

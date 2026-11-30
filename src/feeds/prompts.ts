@@ -28,6 +28,12 @@ Global rules:
 - Only fill headline_summary_si / headline_summary_ta when clean Unicode Sinhala / Tamil text is present in the document; otherwise null.
 `.trim();
 
+export const DEFAULT_SYSTEM_INSTRUCTION = `
+You are a disaster data normalizer for Sri Lanka (DMC, NBRO, Dept of Meteorology, Irrigation Department).
+Extract structured warnings and affected locations from the provided PDF text and [STRUCTURED TABLES] blocks.
+${COMMON_OUTPUT_RULES}
+`.trim();
+
 const PROMPT_BY_PROFILE: Record<FeedProfileId, string> = {
   dmc_sitrep: `
 You are a disaster data normalizer for Sri Lanka DMC Situation Reports (dmc_sitrep).
@@ -237,7 +243,6 @@ function prepareSitrepText(rawText: string): string {
   const pages = rawText.split(/\n?--- PAGE BREAK ---\n?/);
   const cleanedPages = pages
     .map((p) => stripTablesBlock(p))
-    .map((p) => p.replace(/^(?:Administrative purview|Affected|Houses|Other Damages|Safe Location).*$/gim, (m) => m))
     .filter(Boolean);
   return cleanedPages.join("\n--- PAGE BREAK ---\n").trim();
 }
@@ -294,9 +299,11 @@ export function preparePromptText(
 
   if (profile === "meteo_general_forecast") {
     prepared = prepareMeteoPages(rawText, true);
+    const warningLineRe =
+      /\b(?:heavy|strong|warning|advisory|thunder|lightning|rough|flood|landslide|cyclone|depression|squall|gusty)\b|\b(?:75|100|150)\s*mm\b|\b\d{2,3}\s*kmph\b/i;
     prepared = prepared
       .split("\n")
-      .filter((line) => !/\bMainly fair\b/i.test(line))
+      .filter((line) => !(/\bMainly fair\b/i.test(line) && !warningLineRe.test(line)))
       .join("\n");
   } else if (profile === "meteo_warning" || profile === "meteo_marine") {
     prepared = prepareMeteoPages(rawText, false);

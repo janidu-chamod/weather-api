@@ -311,46 +311,6 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     }
     if (thresholds.length < 3) continue;
 
-    const directLeft = cells.slice(0, unitIdx);
-    let resolved = directLeft.length > 0 ? resolveStationFromCells(directLeft) : null;
-    let snippetCells = cells;
-
-    if (!resolved) {
-      const prevTokens = lineIdx > 0 ? getHydrologyNeighborTokens(lines[lineIdx - 1]) : [];
-      const nextTokens = lineIdx + 1 < lines.length ? getHydrologyNeighborTokens(lines[lineIdx + 1]) : [];
-      const neighborTokens = [...prevTokens, ...nextTokens];
-      if (neighborTokens.length > 0) {
-        resolved =
-          resolveStationFromCells([...prevTokens, ...directLeft, ...nextTokens]) ||
-          resolveStationFromCells([...directLeft, neighborTokens.join(" ")]);
-        if (resolved) {
-          snippetCells = [...prevTokens, ...cells, ...nextTokens];
-        }
-      }
-    }
-
-    let riverFallback: { basinName: string; stationLabel: string } | null = null;
-    if (!resolved) {
-      riverFallback = resolveRiverBasinFromCells(directLeft);
-      if (!riverFallback) {
-        const prevTokens = lineIdx > 0 ? getHydrologyNeighborTokens(lines[lineIdx - 1]) : [];
-        const nextTokens = lineIdx + 1 < lines.length ? getHydrologyNeighborTokens(lines[lineIdx + 1]) : [];
-        const neighborTokens = [...prevTokens, ...nextTokens];
-        if (neighborTokens.length > 0) {
-          riverFallback = resolveRiverBasinFromCells([...prevTokens, ...directLeft, ...nextTokens]);
-          if (riverFallback) {
-            snippetCells = [...prevTokens, ...cells, ...nextTokens];
-          }
-        }
-      }
-    }
-
-    if (!resolved && !riverFallback) {
-      console.warn(`[waterlevel] Unmatched gauging station row: ${rawLine.trim()}`);
-      continue;
-    }
-
-    parsedStations += 1;
     const [alertLvl, minorLvl, majorLvl] = thresholds;
 
     // Next up to 2 column slots: level at T-1 and current level (each can be numeric, blank, "-", or "NR"/"N/A")
@@ -369,7 +329,6 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     }
 
     const currentLevel = readings[1] ?? readings[0] ?? null;
-    if (currentLevel === null) continue;
 
     const remaining = rawRight.slice(cursor).filter((c) => c !== "");
     let rainfallMm: number | null = null;
@@ -383,6 +342,108 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
 
     const remarksAndTrend = remaining.join(" ").trim();
     const status = classifyStatus(remarksAndTrend, currentLevel, alertLvl, minorLvl, majorLvl);
+
+    const directLeft = cells.slice(0, unitIdx);
+    let resolved = directLeft.length > 0 ? resolveStationFromCells(directLeft) : null;
+    let snippetCells = cells;
+    let cachedNeighbors: { prev: string[]; next: string[] } | null = null;
+    const getNeighbors = () => {
+      if (!cachedNeighbors) {
+        cachedNeighbors = {
+          prev: lineIdx > 0 ? getHydrologyNeighborTokens(lines[lineIdx - 1]) : [],
+          next: lineIdx + 1 < lines.length ? getHydrologyNeighborTokens(lines[lineIdx + 1]) : [],
+        };
+      }
+      return cachedNeighbors;
+    };
+
+    if (!resolved) {
+      const { prev: prevTokens, next: nextTokens } = getNeighbors();
+      const neighborTokens = [...prevTokens, ...nextTokens];
+      if (neighborTokens.length > 0) {
+        resolved =
+          resolveStationFromCells([...prevTokens, ...directLeft, ...nextTokens]) ||
+          resolveStationFromCells([...directLeft, neighborTokens.join(" ")]);
+        if (resolved) {
+          snippetCells = [...prevTokens, ...cells, ...nextTokens];
+        }
+      }
+    }
+
+    let riverFallback: { basinName: string; stationLabel: string } | null = null;
+    if (!resolved) {
+      riverFallback = resolveRiverBasinFromCells(directLeft);
+      if (!riverFallback) {
+        const { prev: prevTokens, next: nextTokens } = getNeighbors();
+        const neighborTokens = [...prevTokens, ...nextTokens];
+        if (neighborTokens.length > 0) {
+          riverFallback = resolveRiverBasinFromCells([...prevTokens, ...directLeft, ...nextTokens]);
+          if (riverFallback) {
+            snippetCells = [...prevTokens, ...cells, ...nextTokens];
+          }
+        }
+      }
+    }
+
+    if (!resolved && !riverFallback) {
+      if (status === "Normal") {
+        console.warn(`[waterlevel] Unmatched Normal gauging station row: ${rawLine.trim()}`);
+        continue;
+      }
+      // Never silently drop an unmatched station that is at Alert / Minor Flood / Major Flood:
+      // emit it with its raw label so ingestReport records it in audit_rejected (and triggers
+      // the quality guard if no matched alerts exist) instead of falsely reporting all stations normal.
+      const { prev: prevTokens, next: nextTokens } = getNeighbors();
+      const candidateLabels = [...prevTokens, ...directLeft, ...nextTokens]
+        .map((c) => c.trim())
+        .filter((c) => c && !/^\(RB\s*\d+\)$/i.test(c) && !/^-?\d+(?:\.\d+)?$/.test(c));
+      const rawStationLabel = candidateLabels[candidateLabels.length - 1] || "Unknown Gauging Station";
+      const unmatchedSnippetCells =
+        directLeft.some((c) => c.trim()) ? cells : [...prevTokens, ...cells, ...nextTokens];
+      const waterLevelMeters =
+        currentLevel === null
+          ? null
+          : unit === "ft"
+            ? Math.round(currentLevel * 0.3048 * 100) / 100
+            : Math.round(currentLevel * 100) / 100;
+      const relevantThreshold =
+        status === "Major Flood" ? majorLvl : status === "Minor Flood" ? minorLvl : alertLvl;
+      const readingText =
+        currentLevel === null
+          ? "level unavailable"
+          : unit === "ft"
+            ? `${currentLevel.toFixed(2)} ft (${waterLevelMeters!.toFixed(2)} m)`
+            : `${waterLevelMeters!.toFixed(2)} m`;
+      const trendMatch = remarksAndTrend.match(/\b(Rising|Falling|Steady)\b/i);
+      const trendSuffix = trendMatch ? `, ${trendMatch[1]}` : "";
+      console.warn(`[waterlevel] Unmatched non-Normal (${status}) gauging station row: ${rawLine.trim()}`);
+      parsedStations += 1;
+      alerts.push({
+        location_name: rawStationLabel,
+        parent_district: null,
+        admin_level: "ds_division",
+        hazard: "flood",
+        severity: status === "Alert" ? "low" : "high",
+        native_level: status,
+        reason: `Unmapped gauging station '${rawStationLabel}' reached ${status} level at ${readingText}${trendSuffix} (threshold ${relevantThreshold.toFixed(2)} ${unit}).`,
+        source_snippet: formatSnippet(unmatchedSnippetCells),
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+        rainfall_mm: rainfallMm,
+        water_level_m: waterLevelMeters,
+      });
+      highlights.push(`${rawStationLabel} (unmapped: ${status}, ${readingText})`);
+      continue;
+    }
+
+    parsedStations += 1;
+    if (currentLevel === null) continue;
     if (status === "Normal") continue;
 
     const trendMatch = remarksAndTrend.match(/\b(Rising|Falling|Steady)\b/i);

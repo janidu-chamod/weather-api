@@ -7,11 +7,13 @@ import { ThinkingLevel } from "@google/genai";
 import {
   PlaceResolver,
   buildFeedPromptConfig,
+  enforceFeedSeverity,
   getGeminiApiKey,
   getGeminiModel,
   getThinkingConfigForModel,
   ingestReport,
   isGeminiModelUnavailableError,
+  isRetryableLlmError,
   preparePromptText,
   pruneCache,
   stripJsonFences,
@@ -36,7 +38,7 @@ import {
   validityPeriodFromText,
 } from "../src/places.js";
 import { extractSitrepDistrictTotals, reconcileSitrepAlerts } from "../src/sitrep.js";
-import { DisasterStore } from "../src/store.js";
+import { DisasterStore, isDocActive } from "../src/store.js";
 import {
   ExtractedReportSchema,
   type ExtractedAlertItem,
@@ -926,7 +928,8 @@ test("river flood withdrawal supersedes active warning and no-tsunami bulletin i
   const warnRes = await ingestReport(store, {
     sourceSystem: "irrigation_flood",
     sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Flood_Warning_Kuda_Ganga.pdf",
-    rawText: "Date 2026/09/21 Time :- 1.00 PM Flood Warning Message Colour – Amber Kuda Ganga Sub Basin of Kalu River",
+    rawText:
+      "Date 2026/09/21 Time :- 1.00 PM Flood Warning Message Colour – Amber Kuda Ganga Sub Basin of Kalu River affecting Palindanuwara DS Division in Kalutara District",
     report: {
       issued_at: "2026-09-21 13:00",
       expires_at: "2026-09-22 13:00",
@@ -943,7 +946,7 @@ test("river flood withdrawal supersedes active warning and no-tsunami bulletin i
           severity: "low",
           native_level: "Colour – Amber",
           reason: "Flood Warning extended for Kuda Ganga sub-basin.",
-          source_snippet: "Kuda Ganga Sub Basin of Kalu River",
+          source_snippet: "Kuda Ganga Sub Basin of Kalu River affecting Palindanuwara DS Division in Kalutara District",
           affected_families: null,
           affected_persons: null,
           deaths: null,
@@ -964,9 +967,9 @@ test("river flood withdrawal supersedes active warning and no-tsunami bulletin i
   const withdrawRes = await ingestReport(store, {
     sourceSystem: "irrigation_flood",
     sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Withdrawal_of_Flood_warning.pdf",
-    rawText: "Date 2026.09.23 Withdrawal of Flood warning",
+    rawText: "Date 2026.09.22 Time :- 10.00 AM Withdrawal of Flood warning",
     report: {
-      issued_at: "2026-09-23 14:00",
+      issued_at: "2026-09-22 10:00",
       expires_at: null,
       bulletin_type: "river_flood_withdrawal",
       headline_summary: "Flood warning withdrawn as river levels returned to normal.",
@@ -2570,6 +2573,360 @@ test("aliases, parentDistrict alias scoping, non-double-counting expansion, nati
   reconcileSitrepAlerts(stagedSitrep, sitrepText, extraPlaces);
   assert.equal(stagedSitrep[0].item.deaths, 2);
   assert.equal(stagedSitrep[0].item.severity, "high");
+});
+
+test("unknown non-Normal hydrology station is emitted for audit rejection and never reported as all normal", async () => {
+  const hydroText = [
+    "Gauging Station Water Alert Level Minor Flood Level Major Flood Level",
+    "[STRUCTURED TABLES]",
+    "DATE : 30-Nov-2026 | TIME : 09:30 AM",
+    "Kelani Ganga | Nagalagam Street | ft | 4.00 | 5.00 | 7.00 | 2.00 | 2.00 | Normal | 0.0",
+    "Kelani Ganga | Hanwella | m | 7.00 | 8.00 | 10.00 | 2.00 | 2.00 | Normal | 0.0",
+    "Kalu Ganga | Putupaula | m | 3.00 | 4.00 | 5.00 | 1.50 | 1.50 | Normal | 0.0",
+    "Nilwala Ganga | Panadugama | m | 5.00 | 6.00 | 7.50 | 2.00 | 2.00 | Normal | 0.0",
+    "Attanagalu Oya | Dunamale | m | 3.30 | 4.40 | 5.50 | 2.00 | 2.00 | Normal | 0.0",
+    "Mystery Basin | MysteryStation | m | 3.00 | 5.00 | 7.00 | 8.20 | 8.50 | Major Flood | Rising | 120.0",
+  ].join("\n");
+
+  const parsed = parseWaterLevelReport(hydroText);
+  assert.ok(parsed);
+  assert.equal(parsed.alerts.length, 1);
+  assert.equal(parsed.alerts[0].location_name, "MysteryStation");
+  assert.equal(parsed.alerts[0].native_level, "Major Flood");
+  assert.equal(parsed.alerts[0].severity, "high");
+  assert.equal(parsed.headline_summary.includes("within normal levels"), false);
+  assert.match(parsed.headline_summary, /MysteryStation/);
+
+  const store = new DisasterStore(
+    {
+      places: makeSeedPlaces(),
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+  // Quality guard rejects ingesting a 0-valid-alert document when every extracted alert failed place resolution
+  await assert.rejects(
+    () =>
+      ingestReport(store, {
+        sourceSystem: "irrigation_hydrology",
+        sourceUrl: "https://www.dmc.gov.lk/hydro_unknown_major.pdf",
+        rawText: hydroText,
+      }),
+    /0 valid alerts/i
+  );
+});
+
+test("deterministic severity mapping, strict verifySnippet, re-issued alerts after expiry, and 12h hydrology TTL", async () => {
+  const baseAlert: ExtractedAlertItem = {
+    location_name: "Colombo",
+    parent_district: null,
+    admin_level: "district",
+    hazard: "lightning",
+    severity: "high",
+    native_level: "Amber",
+    reason: "Severe lightning",
+    source_snippet: "Colombo Amber",
+    affected_families: null,
+    affected_persons: null,
+    deaths: null,
+    injured: null,
+    missing: null,
+    houses_fully_damaged: null,
+    houses_partially_damaged: null,
+    safety_centers: null,
+    rainfall_mm: null,
+    water_level_m: null,
+  };
+
+  // Meteo Amber -> low; Red -> high
+  assert.equal(enforceFeedSeverity("meteo_advisory", "thunderstorm_advisory", { ...baseAlert, native_level: "Amber" }), "low");
+  assert.equal(enforceFeedSeverity("meteo_advisory", "thunderstorm_advisory", { ...baseAlert, native_level: "Red" }), "high");
+  // NBRO Amber/Level 2 -> high; Level 1 -> low
+  assert.equal(enforceFeedSeverity("nbro_landslide", "landslide_ew", { ...baseAlert, native_level: "Level 2 (Amber)" }), "high");
+  assert.equal(enforceFeedSeverity("nbro_landslide", "landslide_ew", { ...baseAlert, native_level: "Level 1 (Yellow)" }), "low");
+  // SitRep with deaths/missing/destroyed houses/safety centers -> high; minor low-impact -> low
+  assert.equal(enforceFeedSeverity("dmc_sitrep", "sitrep", { ...baseAlert, severity: "low", deaths: 1 }), "high");
+  assert.equal(enforceFeedSeverity("dmc_sitrep", "sitrep", { ...baseAlert, severity: "low", safety_centers: 2 }), "high");
+  assert.equal(enforceFeedSeverity("dmc_sitrep", "sitrep", { ...baseAlert, severity: "low", houses_fully_damaged: 1 }), "high");
+  assert.equal(
+    enforceFeedSeverity("dmc_sitrep", "sitrep", { ...baseAlert, severity: "high", affected_families: 12 }),
+    "low"
+  );
+  // Irrigation flood Amber -> low; Red -> high
+  assert.equal(enforceFeedSeverity("irrigation_flood", "river_flood_warning", { ...baseAlert, native_level: "Colour – Amber" }), "low");
+  assert.equal(enforceFeedSeverity("irrigation_flood", "river_flood_warning", { ...baseAlert, native_level: "Colour – Red" }), "high");
+
+  // Strict verifySnippet checks
+  const galleNeluwa: PlaceRecord = {
+    p_code: "LK3101",
+    admin_level: "ds_division",
+    name_en: "Neluwa",
+    normalized_name: "neluwa",
+    province_pcode: "LK3",
+    province_name: "Southern",
+    district_pcode: "LK31",
+    district_name: "Galle",
+    min_lon: 80.3,
+    min_lat: 6.3,
+    max_lon: 80.5,
+    max_lat: 6.5,
+    geometry: makePolygon(80.3, 6.3, 80.5, 6.5),
+  };
+  const nbroPdf = `Kalutara District: Agalawatta, Palindanuwara. ${"x ".repeat(260)} Galle District: Neluwa, Nagoda.`;
+  // Cross-page / contradictory district snippet must fail
+  assert.equal(
+    verifySnippet("Kalutara | Neluwa", nbroPdf, {
+      item: { ...baseAlert, location_name: "Neluwa", admin_level: "ds_division", native_level: "Level 2 (Amber)" },
+      place: galleNeluwa,
+    }),
+    "unverified_snippet"
+  );
+  // Contradictory native level (PDF says Normal while claim says Major Flood) must fail
+  assert.equal(
+    verifySnippet("Colombo 2.10 m Normal", "Station Colombo 2.10 m Normal", {
+      item: { ...baseAlert, native_level: "Major Flood", water_level_m: 2.1 },
+    }),
+    "unverified_snippet"
+  );
+  // Missing numeric metric in snippet must fail
+  assert.equal(
+    verifySnippet("Colombo Flood 120 480", "Colombo Flood 120 480", {
+      item: { ...baseAlert, affected_families: 120, deaths: 5 },
+    }),
+    "unverified_snippet"
+  );
+  // Valid location + metrics passes
+  assert.equal(
+    verifySnippet("Colombo Flood 120 480 5", "Colombo Flood 120 480 5", {
+      item: { ...baseAlert, affected_families: 120, deaths: 5 },
+    }),
+    "verified"
+  );
+
+  // Re-issued alert after previous bulletin expired MUST emit a "new" event
+  const store = new DisasterStore(
+    {
+      places: makeSeedPlaces(),
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  await ingestReport(store, {
+    sourceSystem: "nbro_landslide",
+    sourceUrl: "https://www.dmc.gov.lk/nbro_day1.pdf",
+    rawText: "Thimbirigasyaya | Level 3 (Red) | 2026-11-25 10:00",
+    report: {
+      issued_at: "2026-11-25 10:00",
+      expires_at: "2026-11-26 10:00",
+      bulletin_type: "landslide_ew",
+      headline_summary: "Day 1 warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          ...baseAlert,
+          location_name: "Thimbirigasyaya",
+          parent_district: "Colombo",
+          admin_level: "ds_division",
+          hazard: "landslide",
+          native_level: "Level 3 (Red)",
+          source_snippet: "Thimbirigasyaya | Level 3 (Red)",
+        },
+      ],
+    },
+  });
+  assert.equal(store.alertEvents.length, 1);
+  assert.equal(store.alertEvents[0].event_type, "new");
+
+  // Day 3 (after Day 1 expired at 2026-11-26 10:00) re-issues identical alert -> MUST emit "new" again
+  await ingestReport(store, {
+    sourceSystem: "nbro_landslide",
+    sourceUrl: "https://www.dmc.gov.lk/nbro_day3.pdf",
+    rawText: "Thimbirigasyaya | Level 3 (Red) | 2026-11-28 10:00",
+    report: {
+      issued_at: "2026-11-28 10:00",
+      expires_at: "2026-11-29 10:00",
+      bulletin_type: "landslide_ew",
+      headline_summary: "Day 3 warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          ...baseAlert,
+          location_name: "Thimbirigasyaya",
+          parent_district: "Colombo",
+          admin_level: "ds_division",
+          hazard: "landslide",
+          native_level: "Level 3 (Red)",
+          source_snippet: "Thimbirigasyaya | Level 3 (Red)",
+        },
+      ],
+    },
+  });
+  assert.equal(store.alertEvents.length, 2);
+  assert.equal(store.alertEvents[1].event_type, "new");
+
+  // Hydrology default TTL is 12h (not 48h)
+  const hydroRes = await ingestReport(store, {
+    sourceSystem: "irrigation_hydrology",
+    sourceUrl: "https://www.dmc.gov.lk/hydro_ttl.pdf",
+    rawText: [
+      "Gauging Station Water Alert Level Minor Flood Level Major Flood Level",
+      "[STRUCTURED TABLES]",
+      "DATE : 30-Nov-2026 | TIME : 09:30 AM",
+      "Kelani Ganga | Nagalagam Street | ft | 4.00 | 5.00 | 7.00 | 2.00 | 2.00 | Normal | 0.0",
+      "Kelani Ganga | Hanwella | m | 7.00 | 8.00 | 10.00 | 2.00 | 2.00 | Normal | 0.0",
+      "Kalu Ganga | Putupaula | m | 3.00 | 4.00 | 5.00 | 1.50 | 1.50 | Normal | 0.0",
+      "Nilwala Ganga | Panadugama | m | 5.00 | 6.00 | 7.50 | 2.00 | 2.00 | Normal | 0.0",
+      "Attanagalu Oya | Dunamale | m | 3.30 | 4.40 | 5.50 | 2.00 | 2.00 | Normal | 0.0",
+    ].join("\n"),
+  });
+  assert.equal(hydroRes.status, "ingested");
+  const hydroDoc = store.getDocumentById(hydroRes.document_id)!;
+  assert.equal(hydroDoc.issued_at, "2026-11-30 04:00:00");
+  assert.equal(hydroDoc.expires_at, "2026-11-30 16:00:00"); // +12h
+
+  // isDocActive enforces fallback TTL when expires_at is null
+  assert.equal(
+    isDocActive(
+      {
+        source_system: "dmc_sitrep",
+        bulletin_type: "sitrep",
+        issued_at: "2026-11-28 00:00:00",
+        expires_at: null,
+        is_superseded: 0,
+      },
+      false,
+      Date.parse("2026-11-30T01:00:00Z")
+    ),
+    false
+  );
+  assert.equal(
+    isDocActive(
+      {
+        source_system: "irrigation_hydrology",
+        bulletin_type: "water_level",
+        issued_at: "2026-11-30 00:00:00",
+        expires_at: null,
+        is_superseded: 0,
+      },
+      false,
+      Date.parse("2026-11-30T13:00:00Z")
+    ),
+    false
+  );
+});
+
+test("semicolon lists survive noise filter, SitRep builds missing districts deterministically, cache is read before LLM, Mainly fair keeps warning lines, and quota errors are not retried", async () => {
+  // 1. Semicolon-separated English district lists survive stripLegacyFontNoise while Bamini Tamil noise is removed
+  const cleaned = stripLegacyFontNoise("Districts: Galle;Matara;Hambantota\n;kpo; ehl;L gjpt[");
+  assert.match(cleaned, /Districts: Galle;Matara;Hambantota/);
+  assert.equal(cleaned.includes(";kpo;"), false);
+
+  // 2. SitRep builds deterministic verified district alerts even if LLM returns alerts: []
+  const places = makeSeedPlaces();
+  const sitrepText = [
+    "Western Colombo Flood 2026.11.30 250 980",
+    "/District Total 250 980 2 1 - 4 12 - - 2 45 180",
+  ].join("\n");
+  const staged: Array<{ place: PlaceRecord; item: ExtractedAlertItem; verificationStatus: "verified" | "unverified_snippet" }> = [];
+  reconcileSitrepAlerts(staged, sitrepText, places);
+  assert.equal(staged.length, 1);
+  assert.equal(staged[0].place.p_code, "LK11");
+  assert.equal(staged[0].verificationStatus, "verified");
+  assert.equal(staged[0].item.affected_families, 250);
+  assert.equal(staged[0].item.deaths, 2);
+  assert.equal(staged[0].item.severity, "high");
+
+  // 3. Cache is read before calling LLM when cacheDir already has <contentHash>.json
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-cache-read-"));
+  try {
+    const rawText = "Colombo | Level 3 (Red) | 2026-11-30 10:00";
+    const { createHash } = await import("node:crypto");
+    const hash = createHash("sha256").update(rawText, "utf-8").digest("hex");
+    fs.writeFileSync(
+      path.join(tmpDir, `${hash}.json`),
+      JSON.stringify({
+        issued_at: "2026-11-30 10:00",
+        expires_at: "2026-12-01 10:00",
+        bulletin_type: "landslide_ew",
+        headline_summary: "Cached NBRO warning",
+        headline_summary_si: null,
+        headline_summary_ta: null,
+        alerts: [
+          {
+            location_name: "Colombo",
+            parent_district: null,
+            admin_level: "district",
+            hazard: "landslide",
+            severity: "high",
+            native_level: "Level 3 (Red)",
+            reason: "Loaded from cache without LLM.",
+            source_snippet: "Colombo | Level 3 (Red)",
+            affected_families: null,
+            affected_persons: null,
+            deaths: null,
+            injured: null,
+            missing: null,
+            houses_fully_damaged: null,
+            houses_partially_damaged: null,
+            safety_centers: null,
+            rainfall_mm: null,
+            water_level_m: null,
+          },
+        ],
+      }),
+      "utf-8"
+    );
+
+    const store = new DisasterStore(
+      {
+        places,
+        documents: [],
+        alerts: [],
+        audit_rejected: [],
+        system_status: [],
+        alert_events: [],
+      },
+      null
+    );
+    const res = await ingestReport(store, {
+      sourceSystem: "nbro_landslide",
+      sourceUrl: "https://www.dmc.gov.lk/cached.pdf",
+      rawText,
+      cacheDir: tmpDir,
+    });
+    assert.equal(res.status, "ingested");
+    assert.equal(res.alerts_inserted, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 4. "Mainly fair" filter drops pure benign lines but preserves lines that also contain warnings
+  const meteoPrompt = preparePromptText(
+    "GENERAL WEATHER FORECAST\n" +
+      "Mainly fair weather will prevail over Northern province.\n" +
+      "Mainly fair in the north; heavy falls above 100 mm expected in Sabaragamuwa.",
+    "meteo_advisory",
+    "general_forecast"
+  );
+  assert.equal(meteoPrompt.includes("Northern province"), false);
+  assert.match(meteoPrompt, /heavy falls above 100 mm/);
+
+  // 5. Non-retryable quota/auth errors are not retried by callWithRetry
+  assert.equal(isRetryableLlmError(new Error("429 RESOURCE_EXHAUSTED: quota exceeded")), false);
+  assert.equal(isRetryableLlmError(new Error("API_KEY_INVALID")), false);
+  assert.equal(isRetryableLlmError(new Error("OpenRouter HTTP 401 unauthorized")), false);
+  assert.equal(isRetryableLlmError(new Error("HTTP 503 Service Unavailable")), true);
 });
 
 

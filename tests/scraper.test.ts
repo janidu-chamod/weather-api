@@ -5,6 +5,7 @@ import {
   checkFeeds,
   extractPdfLinks,
   fetchDmcUrl,
+  isGlobalQuotaOrKeyError,
   pollOnce,
   resolveBulletinType,
   selectUnseenBatch,
@@ -250,5 +251,81 @@ test("scraper handles multi-anchor rows, single-digit AM/PM times, non-marine sp
   }));
   const batch = selectUnseenBatch("irrigation_flood", floodItems, 4);
   assert.equal(batch.length, 4);
+});
+
+test("failed_urls backoff skips repeatedly failing PDFs and isGlobalQuotaOrKeyError catches Gemini RESOURCE_EXHAUSTED", async () => {
+  assert.equal(isGlobalQuotaOrKeyError(new Error("429 RESOURCE_EXHAUSTED: quota limit reached")), true);
+  assert.equal(isGlobalQuotaOrKeyError(new Error("API key not valid. Please pass a valid API key.")), true);
+  assert.equal(isGlobalQuotaOrKeyError(new Error("OpenRouter HTTP 402 Payment Required")), true);
+  assert.equal(isGlobalQuotaOrKeyError(new Error("Malformed PDF stream")), false);
+
+  const store = makeEmptyStore();
+  let ingestCalls = 0;
+
+  // Poll 1: PDF fails with a non-quota parse error -> recorded in failed_urls
+  await pollOnce(store, {
+    delayMs: 0,
+    maxNewPerFeed: 1,
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=1")) {
+        return { status: 200, text: SAMPLE_HTML, buffer: Buffer.from(SAMPLE_HTML) };
+      }
+      if (url.includes("report_type_id=")) {
+        return { status: 200, text: "<html><body></body></html>", buffer: Buffer.from("") };
+      }
+      return { status: 200, text: "", buffer: Buffer.from("%PDF-1.4 mock") };
+    },
+    ingester: async () => {
+      ingestCalls += 1;
+      throw new Error("Corrupted PDF table");
+    },
+  });
+  assert.equal(ingestCalls, 1);
+  assert.equal(store.failedUrls.length, 1);
+  const failedUrl = store.failedUrls[0].url;
+  assert.equal(store.isUrlInBackoff(failedUrl), true);
+
+  // Poll 2 immediately after: failing URL is in backoff, so only the other unseen PDF is tried
+  const secondAttemptUrls: string[] = [];
+  await pollOnce(store, {
+    delayMs: 0,
+    maxNewPerFeed: 2,
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=1")) {
+        return { status: 200, text: SAMPLE_HTML, buffer: Buffer.from(SAMPLE_HTML) };
+      }
+      if (url.includes("report_type_id=")) {
+        return { status: 200, text: "<html><body></body></html>", buffer: Buffer.from("") };
+      }
+      return { status: 200, text: "", buffer: Buffer.from("%PDF-1.4 mock") };
+    },
+    ingester: async (_s, opts) => {
+      secondAttemptUrls.push(opts.sourceUrl || "");
+      return { status: "ingested", document_id: 1, alerts_inserted: 0 };
+    },
+  });
+  assert.equal(secondAttemptUrls.includes(failedUrl), false);
+  assert.equal(secondAttemptUrls.length, 1);
+
+  // Global Gemini RESOURCE_EXHAUSTED error aborts remaining feeds and does NOT put the URL into failed_urls backoff
+  const store2 = makeEmptyStore();
+  let callsOnStore2 = 0;
+  const results = await pollOnce(store2, {
+    delayMs: 0,
+    maxNewPerFeed: 1,
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=")) {
+        return { status: 200, text: SAMPLE_HTML, buffer: Buffer.from(SAMPLE_HTML) };
+      }
+      return { status: 200, text: "", buffer: Buffer.from("%PDF-1.4 mock") };
+    },
+    ingester: async () => {
+      callsOnStore2 += 1;
+      throw new Error("GoogleGenAIError: 429 RESOURCE_EXHAUSTED");
+    },
+  });
+  assert.equal(callsOnStore2, 1);
+  assert.equal(results.length, 6);
+  assert.equal(store2.failedUrls.length, 0);
 });
 

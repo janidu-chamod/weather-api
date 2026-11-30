@@ -9,6 +9,14 @@ import { DisasterStore } from "./src/store.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+if (fs.existsSync(".env") && typeof process.loadEnvFile === "function") {
+  try {
+    process.loadEnvFile(".env");
+  } catch {
+    // Ignore optional .env parse failures
+  }
+}
+
 function resolveProjectRoot(): string {
   const candidates = [
     __dirname,
@@ -49,7 +57,7 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`Sri Lanka Disaster & Weather Alerts API listening on http://${HOST}:${PORT}`);
   console.log(
     `Loaded ${store.allPlaces.length} places (${store.dsDivisions.length} DS divisions), ` +
-      `${store.documents.length} documents, ${store.alerts.length} alerts.`
+      `${store.getDocumentCount()} documents, ${store.getAlertCount()} alerts.`
   );
 });
 
@@ -69,11 +77,15 @@ if (hasLlmKey && Number.isFinite(scrapeIntervalMin) && scrapeIntervalMin > 0) {
   console.info(
     `[scheduler] LLM key detected; running initial DMC poll and scheduling every ${scrapeIntervalMin} min.`
   );
+  const retentionDays = Number(process.env.DATA_RETENTION_DAYS) || 30;
   const runPoll = () => {
     if (pollLock.inFlight) return;
     pollLock.inFlight = true;
     pollOnce(store, { cacheDir: CACHE_DIR, maxNewPerFeed: 3 })
-      .then((results) => {
+      .then(async (results) => {
+        await store.withWriteLock(() => {
+          store.pruneOldData(retentionDays);
+        });
         console.info(
           "[scheduler] DMC poll finished:",
           JSON.stringify(
