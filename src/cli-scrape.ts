@@ -40,35 +40,69 @@ async function runLoop(store: DisasterStore, intervalMinutes = 20): Promise<void
 async function main() {
   const args = new Set(process.argv.slice(2));
   const store = DisasterStore.fromFile(DB_FILE, LEGACY_SEED_FILE);
+  const cleanup = () => {
+    try {
+      store.persistAtomic();
+      store.close();
+    } catch {
+      // Ignore already-closed errors
+    }
+  };
+  process.once("SIGTERM", () => {
+    cleanup();
+    process.exit(0);
+  });
+  process.once("SIGINT", () => {
+    cleanup();
+    process.exit(0);
+  });
 
-  if (args.has("--check")) {
-    const summary = await checkFeeds(store);
-    for (const [source, info] of Object.entries(summary)) {
-      if (info.error) {
-        console.log(`[${source}] ERROR ${info.error}`);
-      } else {
-        console.log(`[${source}] ${info.found} PDF(s) found, ${info.new.length} new`);
-        for (const entry of info.new) {
-          console.log(
-            `  NEW ${entry.published_at} ${entry.title} (${entry.bulletin_type || "auto"}) ${entry.url}`
-          );
+  try {
+    if (args.has("--check")) {
+      const summary = await checkFeeds(store);
+      for (const [source, info] of Object.entries(summary)) {
+        if (info.error) {
+          console.log(`[${source}] ERROR ${info.error}`);
+        } else {
+          console.log(`[${source}] ${info.found} PDF(s) found, ${info.new.length} new`);
+          for (const entry of info.new) {
+            console.log(
+              `  NEW ${entry.published_at} ${entry.title} (${entry.bulletin_type || "auto"}) ${entry.url}`
+            );
+          }
         }
       }
+      return;
     }
-    return;
-  }
 
-  if (args.has("--loop")) {
-    await runLoop(store, 20);
-    return;
-  }
+    if (args.has("--loop")) {
+      await runLoop(store, 20);
+      return;
+    }
 
-  const results = await pollOnce(store, { cacheDir: CACHE_DIR });
-  if (args.has("--export-seed")) {
-    store.exportSeedFile(LEGACY_SEED_FILE);
-    console.info(`[scraper] Exported updated snapshot to ${LEGACY_SEED_FILE}`);
+    const prevDocs = store.documents.length;
+    const prevAlerts = store.alerts.length;
+    const prevSeen = store.seenUrls.length;
+    const results = await pollOnce(store, { cacheDir: CACHE_DIR });
+    if (args.has("--export-seed")) {
+      const hasDataChanges =
+        args.has("--force-export") ||
+        !fs.existsSync(LEGACY_SEED_FILE) ||
+        results.some((r) => r.ingested > 0) ||
+        store.documents.length !== prevDocs ||
+        store.alerts.length !== prevAlerts ||
+        store.seenUrls.length !== prevSeen;
+      if (hasDataChanges) {
+        store.exportSeedFile(LEGACY_SEED_FILE);
+        console.info(`[scraper] Exported updated snapshot to ${LEGACY_SEED_FILE}`);
+      } else {
+        console.info("[scraper] No new bulletins or seen URLs; skipped seed export.");
+      }
+    }
+    console.log(JSON.stringify(results, null, 2));
+  } finally {
+    cleanup();
   }
-  console.log(JSON.stringify(results, null, 2));
 }
 
 main().catch((err) => {

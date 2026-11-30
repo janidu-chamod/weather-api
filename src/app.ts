@@ -20,7 +20,13 @@ import { pollOnce } from "./scraper.js";
 import { DisasterStore, isDocActive } from "./store.js";
 import { IngestReportRequestSchema, type Lang, type PlaceRecord } from "./types.js";
 
-const LEVEL_RANK: Record<string, number> = { ds_division: 0, district: 1, province: 2 };
+const LEVEL_RANK: Record<string, number> = {
+  ds_division: 0,
+  river_basin: 1,
+  marine_zone: 2,
+  district: 3,
+  province: 4,
+};
 
 function parseLang(raw: unknown): Lang {
   if (raw === "si" || raw === "ta") return raw;
@@ -40,6 +46,108 @@ function xmlEscape(val: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
+}
+
+function toCapIsoTimestamp(ts: unknown): string {
+  const raw = String(ts ?? "").trim();
+  if (!raw) return "";
+  const normalized = raw.includes("T") ? raw : raw.replace(" ", "T");
+  return /[Z+-]\d{2}:?\d{2}$|Z$/i.test(normalized) ? normalized : `${normalized}Z`;
+}
+
+function getExteriorRings(place: PlaceRecord): number[][][] {
+  if (place.geometry.type === "Polygon") {
+    const coords = place.geometry.coordinates as number[][][];
+    return coords.length ? [coords[0]] : [];
+  }
+  return (place.geometry.coordinates as number[][][][])
+    .map((poly) => poly[0])
+    .filter((ring): ring is number[][] => Boolean(ring && ring.length > 0));
+}
+
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  const ccw = (p1x: number, p1y: number, p2x: number, p2y: number, p3x: number, p3y: number) =>
+    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+  return (
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+  );
+}
+
+function placesOverlap(a: PlaceRecord, b: PlaceRecord): boolean {
+  if (
+    a.max_lon < b.min_lon ||
+    b.max_lon < a.min_lon ||
+    a.max_lat < b.min_lat ||
+    b.max_lat < a.min_lat
+  ) {
+    return false;
+  }
+
+  const aRings = getExteriorRings(a);
+  const bRings = getExteriorRings(b);
+
+  for (const ring of aRings) {
+    for (let i = 0; i < ring.length; i++) {
+      const [lon, lat] = ring[i];
+      if (
+        lon >= b.min_lon &&
+        lon <= b.max_lon &&
+        lat >= b.min_lat &&
+        lat <= b.max_lat &&
+        pointInGeometry(lon, lat, b.geometry)
+      ) {
+        return true;
+      }
+    }
+  }
+  for (const ring of bRings) {
+    for (let i = 0; i < ring.length; i++) {
+      const [lon, lat] = ring[i];
+      if (
+        lon >= a.min_lon &&
+        lon <= a.max_lon &&
+        lat >= a.min_lat &&
+        lat <= a.max_lat &&
+        pointInGeometry(lon, lat, a.geometry)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  for (const rA of aRings) {
+    for (let i = 0; i < rA.length - 1; i++) {
+      const [ax, ay] = rA[i];
+      const [bx, by] = rA[i + 1];
+      const segMinX = Math.min(ax, bx);
+      const segMaxX = Math.max(ax, bx);
+      const segMinY = Math.min(ay, by);
+      const segMaxY = Math.max(ay, by);
+      if (segMaxX < b.min_lon || segMinX > b.max_lon || segMaxY < b.min_lat || segMinY > b.max_lat) {
+        continue;
+      }
+      for (const rB of bRings) {
+        for (let j = 0; j < rB.length - 1; j++) {
+          const [cx, cy] = rB[j];
+          const [dx, dy] = rB[j + 1];
+          if (segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function verifyIngestAuth(req: Request, res: Response, next: NextFunction) {
@@ -64,14 +172,22 @@ function verifyIngestAuth(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+export interface PollLock {
+  inFlight: boolean;
+}
+
 export interface CreateAppOptions {
   frontendDir?: string;
   cacheDir?: string | null;
+  pollRunner?: typeof pollOnce;
+  pollLock?: PollLock;
 }
 
 export function createApp(store: DisasterStore, options: CreateAppOptions = {}) {
   const frontendDir = options.frontendDir ?? path.resolve(process.cwd(), "frontend");
   const cacheDir = options.cacheDir ?? null;
+  const runPoll = options.pollRunner ?? pollOnce;
+  const pollLock: PollLock = options.pollLock ?? { inFlight: false };
   const app = express();
 
   // Wildcard CORS for public read-only endpoints; restricted on protected ingestion routes
@@ -138,7 +254,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "irrigation_flood",
       "meteo_tsunami",
     ];
-    const adminLevelEnum = ["province", "district", "ds_division"];
+    const adminLevelEnum = ["province", "district", "ds_division", "marine_zone", "river_basin"];
 
     res.json({
       openapi: "3.0.3",
@@ -152,7 +268,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         { name: "Health", description: "Liveness and dataset summary" },
         { name: "Alerts", description: "Spatial, filtered, GeoJSON, and CAP 1.2 alert feeds" },
         { name: "Summary & Events", description: "National impact KPIs and alert state transitions" },
-        { name: "Places", description: "Sri Lanka Province, District, and DS Division lookup & geometries" },
+        { name: "Places", description: "Sri Lanka Province, District, DS Division, River Basin, and Marine Zone lookup & geometries" },
         { name: "Diagnostics", description: "Scraper health and audit rejection logs" },
         { name: "Ingestion", description: "Protected feed polling and report ingestion endpoints" },
       ],
@@ -187,6 +303,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               id: { type: "integer" },
               place: { type: "string" },
               admin_level: { type: "string", enum: adminLevelEnum },
+              marine_zone: { type: "string", nullable: true },
+              river_basin: { type: "string", nullable: true },
               ds_division: { type: "string", nullable: true },
               district: { type: "string", nullable: true },
               province: { type: "string" },
@@ -325,43 +443,44 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "lat",
                 in: "query",
                 required: true,
-                schema: { type: "number", minimum: 5.8, maximum: 9.9, example: 6.9271 },
-                description: "Latitude inside Sri Lanka (5.8–9.9).",
+                schema: { type: "number", minimum: 2.0, maximum: 16.0, example: 6.9271 },
+                description: "Latitude inside Sri Lanka land and maritime region (2.0–16.0).",
               },
               {
                 name: "lon",
                 in: "query",
                 required: true,
-                schema: { type: "number", minimum: 79.5, maximum: 82.0, example: 79.8612 },
-                description: "Longitude inside Sri Lanka (79.5–82.0).",
+                schema: { type: "number", minimum: 70.0, maximum: 92.0, example: 79.8612 },
+                description: "Longitude inside Sri Lanka land and maritime region (70.0–92.0).",
               },
               langParam,
             ],
             responses: {
-              "200": { description: "Resolved location and matching active alerts" },
+              "200": { description: "Resolved land DS division or marine zone and matching active alerts" },
               "400": { description: "Missing or out-of-bounds coordinates" },
-              "404": { description: "Point outside land boundaries" },
+              "404": { description: "Point outside land and marine zone boundaries" },
             },
           },
         },
         "/v1/alerts/place": {
           get: {
             tags: ["Alerts"],
-            summary: "Query active alerts by District or DS Division name",
+            summary: "Query active alerts by District, DS Division, River Basin, or Marine Zone name",
             parameters: [
               {
                 name: "name",
                 in: "query",
                 required: true,
                 schema: { type: "string", minLength: 2, example: "Badulla" },
-                description: "District or DS Division name (supports fuzzy matching and aliases).",
+                description:
+                  "District, DS Division, River Basin, or Marine Zone name/stretch (supports fuzzy matching and aliases).",
               },
               langParam,
             ],
             responses: {
               "200": { description: "Matched place(s) and active alerts" },
               "400": { description: "Name query too short" },
-              "404": { description: "No matching District or DS Division" },
+              "404": { description: "No matching place found" },
             },
           },
         },
@@ -394,6 +513,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
               { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
+              { name: "bulletin_type", in: "query", schema: { type: "string" } },
+              { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               includeExpiredParam,
               langParam,
             ],
@@ -429,7 +550,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         "/v1/places/search": {
           get: {
             tags: ["Places"],
-            summary: "Fuzzy search Sri Lankan Provinces, Districts, and DS Divisions",
+            summary: "Fuzzy search Sri Lankan Provinces, Districts, DS Divisions, River Basins, and Marine Zones",
             parameters: [
               {
                 name: "q",
@@ -557,9 +678,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/health", (_req: Request, res: Response) => {
-    const activeAlerts = store.alerts.filter((a) =>
-      isDocActive(store.getDocumentById(a.document_id), false)
-    ).length;
+    const activeAlerts = store.queryFilteredAlerts({ include_expired: false }).length;
     res.json({
       status: "ok",
       alerts: store.alerts.length,
@@ -578,31 +697,74 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         .status(400)
         .json({ detail: "Both 'lat' and 'lon' numeric query parameters are required." });
     }
-    if (!(lat >= 5.8 && lat <= 9.9 && lon >= 79.5 && lon <= 82.0)) {
+    if (!(lat >= 2.0 && lat <= 16.0 && lon >= 70.0 && lon <= 92.0)) {
       return res.status(400).json({
-        detail: "Coordinates fall outside Sri Lanka's bounding box (lat 5.8–9.9, lon 79.5–82.0).",
+        detail:
+          "Coordinates fall outside the Sri Lanka land and maritime bounding box (lat 2.0–16.0, lon 70.0–92.0).",
       });
     }
     const dsPlaces = store.dsDivisions;
-    if (!dsPlaces.length) {
+    const marinePlaces = store.marineZones;
+    if (!dsPlaces.length && !marinePlaces.length) {
       return res.status(503).json({ detail: "Spatial index not initialized." });
     }
 
     let matchedDs: PlaceRecord | null = null;
-    for (const place of dsPlaces) {
-      if (
-        lon >= place.min_lon &&
-        lon <= place.max_lon &&
-        lat >= place.min_lat &&
-        lat <= place.max_lat &&
-        pointInGeometry(lon, lat, place.geometry)
-      ) {
-        matchedDs = place;
-        break;
+    if (lat >= 5.7 && lat <= 10.0 && lon >= 79.4 && lon <= 82.1) {
+      for (const place of dsPlaces) {
+        if (
+          lon >= place.min_lon &&
+          lon <= place.max_lon &&
+          lat >= place.min_lat &&
+          lat <= place.max_lat &&
+          pointInGeometry(lon, lat, place.geometry)
+        ) {
+          matchedDs = place;
+          break;
+        }
+      }
+      // Snap ultra-tight shoreline/lagoon GPS jitter (~220m) to land before falling back to marine zones
+      if (!matchedDs) {
+        const shorelinePad = 0.002;
+        let bestDist = Infinity;
+        for (const place of dsPlaces) {
+          if (
+            lon >= place.min_lon - shorelinePad &&
+            lon <= place.max_lon + shorelinePad &&
+            lat >= place.min_lat - shorelinePad &&
+            lat <= place.max_lat + shorelinePad
+          ) {
+            const d = distanceToGeometry(lon, lat, place.geometry);
+            if (d <= shorelinePad && d < bestDist) {
+              bestDist = d;
+              matchedDs = place;
+            }
+          }
+        }
       }
     }
 
-    if (!matchedDs) {
+    const matchedMarine: PlaceRecord[] = [];
+    if (!matchedDs && marinePlaces.length > 0) {
+      for (const zone of marinePlaces) {
+        if (
+          lon >= zone.min_lon &&
+          lon <= zone.max_lon &&
+          lat >= zone.min_lat &&
+          lat <= zone.max_lat &&
+          pointInGeometry(lon, lat, zone.geometry)
+        ) {
+          matchedMarine.push(zone);
+        }
+      }
+      matchedMarine.sort(
+        (a, b) =>
+          (a.max_lon - a.min_lon) * (a.max_lat - a.min_lat) -
+          (b.max_lon - b.min_lon) * (b.max_lat - b.min_lat)
+      );
+    }
+
+    if (!matchedDs && matchedMarine.length === 0) {
       const pad = 0.02;
       let bestDist = Infinity;
       for (const place of dsPlaces) {
@@ -621,33 +783,94 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       }
     }
 
-    if (!matchedDs) {
-      return res.status(404).json({ detail: "Point is in open water outside Sri Lanka land boundaries." });
+    if (!matchedDs && matchedMarine.length === 0) {
+      return res
+        .status(404)
+        .json({ detail: "Point is outside Sri Lanka land and marine zone boundaries." });
     }
 
-    const matchedRows = [];
-    for (const a of store.alerts) {
-      if (!isDocActive(store.getDocumentById(a.document_id), false)) continue;
-      const matches =
-        a.ds_pcode === matchedDs.p_code ||
-        (a.admin_level === "district" && a.district_pcode === matchedDs.district_pcode) ||
-        (a.admin_level === "province" && a.province_pcode === matchedDs.province_pcode);
-      if (matches) {
-        const joined = store.joinAlert(a);
-        if (joined) matchedRows.push(joined);
+    if (matchedDs) {
+      const matchedBasins: PlaceRecord[] = [];
+      for (const basin of store.riverBasins) {
+        if (
+          lon >= basin.min_lon &&
+          lon <= basin.max_lon &&
+          lat >= basin.min_lat &&
+          lat <= basin.max_lat &&
+          pointInGeometry(lon, lat, basin.geometry)
+        ) {
+          matchedBasins.push(basin);
+        }
       }
-    }
+      matchedBasins.sort(
+        (a, b) =>
+          (a.max_lon - a.min_lon) * (a.max_lat - a.min_lat) -
+          (b.max_lon - b.min_lon) * (b.max_lat - b.min_lat)
+      );
+      const matchedBasinPcodes = new Set(matchedBasins.map((b) => b.p_code));
 
-    const alerts = store.formatAlerts(matchedRows, false, lang);
-    return res.json({
-      query: { type: "point", lat, lon },
-      resolved_location: {
+      const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+      const matchedRows = activeAlerts.filter(
+        (a) =>
+          a.ds_pcode === matchedDs!.p_code ||
+          (a.admin_level === "river_basin" && matchedBasinPcodes.has(a.ds_pcode || "")) ||
+          (a.admin_level === "district" && a.district_pcode === matchedDs!.district_pcode) ||
+          (a.admin_level === "province" && a.province_pcode === matchedDs!.province_pcode)
+      );
+
+      const alerts = store.formatAlerts(matchedRows, false, lang);
+      const resolvedLocation: Record<string, unknown> = {
         ds_division: matchedDs.name_en,
         ds_pcode: matchedDs.p_code,
         district: matchedDs.district_name,
         district_pcode: matchedDs.district_pcode,
         province: matchedDs.province_name,
         province_pcode: matchedDs.province_pcode,
+      };
+      if (matchedBasins.length > 0) {
+        resolvedLocation.river_basins = matchedBasins.map((b) => ({
+          p_code: b.p_code,
+          name: b.name_en,
+        }));
+      }
+
+      return res.json({
+        query: { type: "point", lat, lon },
+        resolved_location: resolvedLocation,
+        has_active_warning: alerts.length > 0,
+        alert_count: alerts.length,
+        alerts,
+        meta: store.getMeta(),
+      });
+    }
+
+    const primaryMarine = matchedMarine[0];
+    const matchedMarinePcodes = new Set(matchedMarine.map((m) => m.p_code));
+    const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+    const matchedRows = activeAlerts.filter(
+      (a) =>
+        (a.admin_level === "marine_zone" && matchedMarinePcodes.has(a.ds_pcode || "")) ||
+        (a.admin_level === "province" && a.province_pcode === primaryMarine.province_pcode)
+    );
+
+    const alerts = store.formatAlerts(matchedRows, false, lang);
+    return res.json({
+      query: { type: "point", lat, lon },
+      resolved_location: {
+        admin_level: "marine_zone",
+        marine_zone: primaryMarine.name_en,
+        marine_pcode: primaryMarine.p_code,
+        p_code: primaryMarine.p_code,
+        ds_division: null,
+        ds_pcode: null,
+        district: null,
+        district_pcode: null,
+        province: primaryMarine.province_name,
+        province_pcode: primaryMarine.province_pcode,
+        covering_zones: matchedMarine.map((m) => ({
+          p_code: m.p_code,
+          name: m.name_en,
+        })),
       },
       has_active_warning: alerts.length > 0,
       alert_count: alerts.length,
@@ -663,31 +886,51 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
     }
 
-    const places = resolvePlacesByName(store.allPlaces, name, ["district", "ds_division"]);
+    const places = resolvePlacesByName(store.allPlaces, name, [
+      "district",
+      "ds_division",
+      "river_basin",
+      "marine_zone",
+    ]);
     if (!places.length) {
       return res.status(404).json({
-        detail: `Could not match '${name}' to a Sri Lankan District or DS Division.`,
+        detail: `Could not match '${name}' to a Sri Lankan District, DS Division, River Basin, or Marine Zone.`,
       });
     }
 
+    const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
     const seenIds = new Set<number>();
     const matchedRows = [];
 
     for (const place of places) {
-      for (const a of store.alerts) {
-        if (!isDocActive(store.getDocumentById(a.document_id), false)) continue;
+      const overlappingBasinPcodes = new Set<string>();
+      if (place.admin_level === "district" || place.admin_level === "ds_division") {
+        for (const basin of store.riverBasins) {
+          if (placesOverlap(place, basin)) {
+            overlappingBasinPcodes.add(basin.p_code);
+          }
+        }
+      }
+
+      for (const a of activeAlerts) {
         const matches =
-          place.admin_level === "district"
-            ? a.district_pcode === place.p_code ||
+          place.admin_level === "marine_zone"
+            ? (a.admin_level === "marine_zone" && a.ds_pcode === place.p_code) ||
               (a.admin_level === "province" && a.province_pcode === place.province_pcode)
-            : a.ds_pcode === place.p_code ||
-              (a.admin_level === "district" && a.district_pcode === place.district_pcode) ||
-              (a.admin_level === "province" && a.province_pcode === place.province_pcode);
+            : place.admin_level === "river_basin"
+              ? a.admin_level === "river_basin" && a.ds_pcode === place.p_code
+              : place.admin_level === "district"
+                ? a.district_pcode === place.p_code ||
+                  (a.admin_level === "river_basin" && overlappingBasinPcodes.has(a.ds_pcode || "")) ||
+                  (a.admin_level === "province" && a.province_pcode === place.province_pcode)
+                : a.ds_pcode === place.p_code ||
+                  (a.admin_level === "river_basin" && overlappingBasinPcodes.has(a.ds_pcode || "")) ||
+                  (a.admin_level === "district" && a.district_pcode === place.district_pcode) ||
+                  (a.admin_level === "province" && a.province_pcode === place.province_pcode);
 
         if (matches && !seenIds.has(a.id)) {
           seenIds.add(a.id);
-          const joined = store.joinAlert(a);
-          if (joined) matchedRows.push(joined);
+          matchedRows.push(a);
         }
       }
     }
@@ -748,14 +991,18 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       return res.status(404).json({ detail: `Could not match '${name}' to a Sri Lankan Province.` });
     }
 
-    const rows = [];
-    for (const a of store.alerts) {
-      if (!isDocActive(store.getDocumentById(a.document_id), false)) continue;
-      if (a.province_pcode === province.p_code) {
-        const joined = store.joinAlert(a);
-        if (joined) rows.push(joined);
+    const overlappingBasinPcodes = new Set<string>();
+    for (const basin of store.riverBasins) {
+      if (placesOverlap(province, basin)) {
+        overlappingBasinPcodes.add(basin.p_code);
       }
     }
+    const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+    const rows = activeAlerts.filter(
+      (a) =>
+        a.province_pcode === province.p_code ||
+        (a.admin_level === "river_basin" && overlappingBasinPcodes.has(a.ds_pcode || ""))
+    );
 
     const alerts = store.formatAlerts(rows, includeGeo, lang);
     return res.json({
@@ -779,6 +1026,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       typeof req.query.source_system === "string" && req.query.source_system
         ? req.query.source_system
         : undefined;
+    const bulletinType =
+      typeof req.query.bulletin_type === "string" && req.query.bulletin_type
+        ? req.query.bulletin_type
+        : undefined;
+    const adminLevel =
+      typeof req.query.admin_level === "string" && req.query.admin_level
+        ? req.query.admin_level
+        : undefined;
     const includeExpired = parseBool(req.query.include_expired);
     const lang = parseLang(req.query.lang);
 
@@ -786,6 +1041,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       hazard,
       severity,
       source_system: sourceSystem,
+      bulletin_type: bulletinType,
+      admin_level: adminLevel,
       include_expired: includeExpired,
     });
 
@@ -824,13 +1081,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         const urgency = item.severity === "high" ? "Immediate" : "Expected";
         const sev = item.severity === "high" ? "Severe" : "Moderate";
         const certainty = item.source_system === "dmc_sitrep" ? "Observed" : "Likely";
-        const expiresTag = item.expires_at ? `<expires>${xmlEscape(item.expires_at)}</expires>` : "";
-        const areaDesc = [item.ds_division, item.district, item.province].filter(Boolean).join(", ");
-        const headline = `${item.place}: ${item.hazard_label} (${item.native_level})`;
+        const expiresTag = item.expires_at
+          ? `<expires>${xmlEscape(toCapIsoTimestamp(item.expires_at))}</expires>`
+          : "";
+        const areaDesc = [
+          item.river_basin || item.marine_zone || item.ds_division,
+          item.district,
+          item.province,
+        ]
+          .filter(Boolean)
+          .join(", ");
+        const headline = item.native_level
+          ? `${item.place}: ${item.hazard_label} (${item.native_level})`
+          : `${item.place}: ${item.hazard_label}`;
         return `<alert xmlns="${ns}">
         <identifier>lk-alert-${xmlEscape(item.id)}</identifier>
         <sender>${xmlEscape(item.source_system)}</sender>
-        <sent>${xmlEscape(item.issued_at)}</sent>
+        <sent>${xmlEscape(toCapIsoTimestamp(item.issued_at))}</sent>
         <status>Actual</status>
         <msgType>Alert</msgType>
         <scope>Public</scope>
@@ -1068,7 +1335,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       const matchedExtra = resolvePlacesByName(
         candidates.filter((p) => !seen.has(p.p_code)),
         q,
-        level ? [level as PlaceRecord["admin_level"]] : ["ds_division", "district", "province"],
+        level
+          ? [level as PlaceRecord["admin_level"]]
+          : ["ds_division", "river_basin", "marine_zone", "district", "province"],
         null,
         70
       );
@@ -1175,11 +1444,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
   // Protected ingestion mutation routes
   app.post("/v1/ingest/poll", verifyIngestAuth, async (_req: Request, res: Response) => {
+    if (pollLock.inFlight) {
+      return res.status(409).json({ detail: "A feed poll is already in progress." });
+    }
+    pollLock.inFlight = true;
     try {
-      const results = await pollOnce(store, { cacheDir });
+      const results = await runPoll(store, { cacheDir });
       res.json({ status: "ok", feeds: results });
     } catch (err) {
       res.status(500).json({ detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      pollLock.inFlight = false;
     }
   });
 

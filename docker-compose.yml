@@ -1,6 +1,7 @@
 services:
   api:
     build: .
+    restart: unless-stopped
     ports:
       - "3000:3000"
     volumes:
@@ -14,13 +15,19 @@ services:
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GOOGLE_AI_API_KEY=${GOOGLE_AI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       - INGEST_API_TOKEN=${INGEST_API_TOKEN:-}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+      - DMC_INSECURE_TLS=${DMC_INSECURE_TLS:-}
 
   scraper:
     build: .
-    command: ["npx", "tsx", "src/cli-scrape.ts", "--loop"]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["node", "dist/src/cli-scrape.js", "--loop"]
     volumes:
       - ./data:/app/data
     environment:
@@ -30,5 +37,7 @@ services:
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GOOGLE_AI_API_KEY=${GOOGLE_AI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+      - DMC_INSECURE_TLS=${DMC_INSECURE_TLS:-}

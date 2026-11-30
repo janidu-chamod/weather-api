@@ -1,5 +1,81 @@
-import { extractIssuedFromText, normalizeName, validityPeriodFromText } from "./places.js";
+import {
+  expandRiverBasinTargets,
+  extractIssuedFromText,
+  normalizeName,
+  validityPeriodFromText,
+} from "./places.js";
 import type { ExtractedAlertItem, ExtractedReport } from "./types.js";
+
+const RIVER_BASIN_CANONICAL_NAMES: Record<string, string> = {
+  kelaniganga: "Kelani Ganga",
+  kudaganga: "Kuda Ganga",
+  kaluganga: "Kalu Ganga",
+  ginganga: "Gin Ganga",
+  nilwalaganga: "Nilwala Ganga",
+  walaweganga: "Walawe Ganga",
+  mahaweliganga: "Mahaweli Ganga",
+  attanagaluoya: "Attanagalu Oya",
+  mahaoya: "Maha Oya",
+  deduruoya: "Deduru Oya",
+  kalaoya: "Kala Oya",
+  malwathuoya: "Malwathu Oya",
+  yanoya: "Yan Oya",
+  maoya: "Ma Oya",
+  mioya: "Mi Oya",
+  maduruoya: "Maduru Oya",
+  galoya: "Gal Oya",
+  mundeniaru: "Mundeni Aru",
+  kirindioya: "Kirindi Oya",
+  menikganga: "Menik Ganga",
+  kumbukkanoya: "Kumbukkan Oya",
+  hedaoya: "Heda Oya",
+  bentharaganga: "Benthara Ganga",
+  modaragamaru: "Modaragam Aru",
+  kanagarayanaru: "Kanagarayan Aru",
+  thiruppumoddaiaru: "Thiruppu Moddai Aru",
+  navakiriaru: "Navakiri Aru",
+  urubokuoya: "Uruboku Oya",
+  bolgoda: "Bolgoda",
+};
+
+function resolveRiverBasinFromCells(
+  leftCells: string[]
+): { basinName: string; stationLabel: string } | null {
+  const cleaned = leftCells
+    .map((c) => c.trim())
+    .filter((c) => c && !/^\(RB\s*\d+\)$/i.test(c) && !/^-?\d+(?:\.\d+)?$/.test(c));
+  if (!cleaned.length) return null;
+
+  let matchedNorm: string | null = null;
+  let basinCellIdx = -1;
+  const joinedTargets = expandRiverBasinTargets(cleaned.join(" "));
+  if (joinedTargets?.length && RIVER_BASIN_CANONICAL_NAMES[joinedTargets[0]]) {
+    matchedNorm = joinedTargets[0];
+    basinCellIdx = cleaned.findIndex((c) => expandRiverBasinTargets(c)?.includes(matchedNorm!));
+  }
+  if (!matchedNorm) {
+    for (let i = 0; i < cleaned.length; i++) {
+      const targets = expandRiverBasinTargets(cleaned[i]);
+      if (targets?.length && RIVER_BASIN_CANONICAL_NAMES[targets[0]]) {
+        matchedNorm = targets[0];
+        basinCellIdx = i;
+        break;
+      }
+    }
+  }
+  if (!matchedNorm) return null;
+
+  const nonBasinCells = cleaned
+    .filter((_, idx) => idx !== basinCellIdx)
+    .filter((c) => !/^(?:river basin|tributory\/river)$/i.test(c) && !/^\([^)]*\)$/.test(c));
+  const stationLabel = dedupeRiverLabel(
+    nonBasinCells[nonBasinCells.length - 1] || RIVER_BASIN_CANONICAL_NAMES[matchedNorm]
+  );
+  return {
+    basinName: RIVER_BASIN_CANONICAL_NAMES[matchedNorm],
+    stationLabel,
+  };
+}
 
 export interface RiverStationPlace {
   stationName: string;
@@ -76,6 +152,17 @@ function parseFloatToken(cell: string): number | null {
   if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
   const val = Number(cleaned);
   return Number.isFinite(val) ? val : null;
+}
+
+function parseUnitToken(cell: string): "m" | "ft" | null {
+  const cleaned = cell.trim().toLowerCase();
+  if (cleaned === "m" || cleaned === "m." || cleaned === "m msl") return "m";
+  if (cleaned === "ft" || cleaned === "ft." || cleaned === "ft msl") return "ft";
+  return null;
+}
+
+function isMissingReadingToken(tok: string): boolean {
+  return /^(?:-|–|—|--|nr|n\/a|na)$/i.test(tok.trim());
 }
 
 function dedupeRiverLabel(label: string): string {
@@ -155,7 +242,7 @@ function formatSnippet(cells: string[]): string {
 }
 
 function isStationDataRow(cells: string[]): boolean {
-  const uIdx = cells.findIndex((c) => c === "m" || c === "ft");
+  const uIdx = cells.findIndex((c) => parseUnitToken(c) !== null);
   if (uIdx < 0) return false;
   const right = cells.slice(uIdx + 1).filter((c) => c !== "");
   let numCount = 0;
@@ -201,16 +288,23 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     const rawLine = lines[lineIdx];
     if (!rawLine.includes("|")) continue;
     const cells = rawLine.split("|").map((c) => c.trim());
-    const unitIdx = cells.findIndex((c) => c === "m" || c === "ft");
+    const unitIdx = cells.findIndex((c) => parseUnitToken(c) !== null);
     if (unitIdx < 0) continue;
+    const unit = parseUnitToken(cells[unitIdx])!;
 
-    const rightCells = cells.slice(unitIdx + 1).filter((c) => c !== "");
+    // Keep empty column slots after unitIdx so a blank T-1 cell never shifts rainfall into currentLevel
+    const rawRight = cells.slice(unitIdx + 1);
 
-    // First 3 cells after unit are Alert, Minor Flood, Major Flood levels
+    // First 3 numeric cells after unit are Alert, Minor Flood, Major Flood levels
     const thresholds: number[] = [];
     let cursor = 0;
-    while (cursor < rightCells.length && thresholds.length < 3) {
-      const val = parseFloatToken(rightCells[cursor]);
+    while (cursor < rawRight.length && thresholds.length < 3) {
+      const tok = rawRight[cursor];
+      if (tok === "") {
+        cursor += 1;
+        continue;
+      }
+      const val = parseFloatToken(tok);
       if (val === null) break;
       thresholds.push(val);
       cursor += 1;
@@ -235,20 +329,35 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
       }
     }
 
+    let riverFallback: { basinName: string; stationLabel: string } | null = null;
     if (!resolved) {
+      riverFallback = resolveRiverBasinFromCells(directLeft);
+      if (!riverFallback) {
+        const prevTokens = lineIdx > 0 ? getHydrologyNeighborTokens(lines[lineIdx - 1]) : [];
+        const nextTokens = lineIdx + 1 < lines.length ? getHydrologyNeighborTokens(lines[lineIdx + 1]) : [];
+        const neighborTokens = [...prevTokens, ...nextTokens];
+        if (neighborTokens.length > 0) {
+          riverFallback = resolveRiverBasinFromCells([...prevTokens, ...directLeft, ...nextTokens]);
+          if (riverFallback) {
+            snippetCells = [...prevTokens, ...cells, ...nextTokens];
+          }
+        }
+      }
+    }
+
+    if (!resolved && !riverFallback) {
       console.warn(`[waterlevel] Unmatched gauging station row: ${rawLine.trim()}`);
       continue;
     }
 
     parsedStations += 1;
     const [alertLvl, minorLvl, majorLvl] = thresholds;
-    const unit = cells[unitIdx];
 
-    // Next up to 2 readings: level at T-1 and current level (each can be numeric or "-")
+    // Next up to 2 column slots: level at T-1 and current level (each can be numeric, blank, "-", or "NR"/"N/A")
     const readings: Array<number | null> = [];
-    while (cursor < rightCells.length && readings.length < 2) {
-      const tok = rightCells[cursor];
-      if (tok === "-") {
+    while (cursor < rawRight.length && readings.length < 2) {
+      const tok = rawRight[cursor];
+      if (tok === "" || isMissingReadingToken(tok)) {
         readings.push(null);
         cursor += 1;
       } else {
@@ -262,7 +371,7 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     const currentLevel = readings[1] ?? readings[0] ?? null;
     if (currentLevel === null) continue;
 
-    const remaining = rightCells.slice(cursor);
+    const remaining = rawRight.slice(cursor).filter((c) => c !== "");
     let rainfallMm: number | null = null;
     if (remaining.length > 0) {
       const maybeRf = parseFloatToken(remaining[remaining.length - 1]);
@@ -284,43 +393,77 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     const relevantThreshold =
       status === "Major Flood" ? majorLvl : status === "Minor Flood" ? minorLvl : alertLvl;
 
-    const dedupeKey = `${resolved.station.dsDivision}::${resolved.station.stationName}`;
+    const dedupeKey = resolved
+      ? `${resolved.station.dsDivision}::${resolved.station.stationName}`
+      : `basin::${riverFallback!.basinName}::${riverFallback!.stationLabel}`;
     if (seenStationDs.has(dedupeKey)) continue;
     seenStationDs.add(dedupeKey);
 
     const readingText =
       unit === "ft" ? `${currentLevel.toFixed(2)} ft (${waterLevelMeters.toFixed(2)} m)` : `${waterLevelMeters.toFixed(2)} m`;
     const trendSuffix = trend ? `, ${trend}` : "";
-    const reason = `${resolved.station.stationName} gauging station (${resolved.riverName}) reached ${status} level at ${readingText}${trendSuffix} (threshold ${relevantThreshold.toFixed(2)} ${unit}).`;
 
-    alerts.push({
-      location_name: resolved.station.dsDivision,
-      parent_district: resolved.station.district,
-      admin_level: "ds_division",
-      hazard: "flood",
-      severity: status === "Alert" ? "low" : "high",
-      native_level: status,
-      reason,
-      source_snippet: formatSnippet(snippetCells),
-      affected_families: null,
-      affected_persons: null,
-      deaths: null,
-      injured: null,
-      missing: null,
-      houses_fully_damaged: null,
-      houses_partially_damaged: null,
-      safety_centers: null,
-      rainfall_mm: rainfallMm,
-      water_level_m: waterLevelMeters,
-    });
-    highlights.push(`${resolved.station.stationName} (${resolved.riverName}: ${status}, ${readingText})`);
+    if (resolved) {
+      const reason = `${resolved.station.stationName} gauging station (${resolved.riverName}) reached ${status} level at ${readingText}${trendSuffix} (threshold ${relevantThreshold.toFixed(2)} ${unit}).`;
+      alerts.push({
+        location_name: resolved.station.dsDivision,
+        parent_district: resolved.station.district,
+        admin_level: "ds_division",
+        hazard: "flood",
+        severity: status === "Alert" ? "low" : "high",
+        native_level: status,
+        reason,
+        source_snippet: formatSnippet(snippetCells),
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+        rainfall_mm: rainfallMm,
+        water_level_m: waterLevelMeters,
+      });
+      highlights.push(`${resolved.station.stationName} (${resolved.riverName}: ${status}, ${readingText})`);
+    } else if (riverFallback) {
+      const stationDisplay =
+        riverFallback.stationLabel !== riverFallback.basinName
+          ? `${riverFallback.stationLabel} gauging station (${riverFallback.basinName})`
+          : `${riverFallback.basinName} gauging station`;
+      const reason = `${stationDisplay} reached ${status} level at ${readingText}${trendSuffix} (threshold ${relevantThreshold.toFixed(2)} ${unit}).`;
+      alerts.push({
+        location_name: riverFallback.basinName,
+        parent_district: null,
+        admin_level: "river_basin",
+        hazard: "flood",
+        severity: status === "Alert" ? "low" : "high",
+        native_level: status,
+        reason,
+        source_snippet: formatSnippet(snippetCells),
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+        rainfall_mm: rainfallMm,
+        water_level_m: waterLevelMeters,
+      });
+      highlights.push(`${riverFallback.stationLabel} (${riverFallback.basinName}: ${status}, ${readingText})`);
+    }
   }
 
   if (parsedStations < 5) {
     return null;
   }
 
-  const issuedAt = extractIssuedFromText(rawText) || new Date().toISOString().slice(0, 19).replace("T", " ");
+  const issuedAt = extractIssuedFromText(rawText);
+  if (!issuedAt) {
+    return null;
+  }
   const normalCount = Math.max(0, parsedStations - alerts.length);
   const headline_summary =
     alerts.length > 0
@@ -342,12 +485,19 @@ export function parseNoTsunamiBulletin(rawText: string): ExtractedReport | null 
   const lower = rawText.toLowerCase();
   const hasNoThreat =
     lower.includes("no tsunami threat") ||
-    (lower.includes("color : white") && lower.includes("declared safe"));
-  if (!hasNoThreat || /\btsunami\s+warning\b/i.test(rawText)) {
+    (/colou?r\s*[:–—\-]+\s*white/i.test(rawText) && lower.includes("declared safe"));
+  if (
+    !hasNoThreat ||
+    /\btsunami\s+(?:warning|watch)\b/i.test(rawText) ||
+    /colou?r\s*[:–—\-]+\s*(?:red|amber)/i.test(rawText)
+  ) {
     return null;
   }
 
-  const issuedAt = extractIssuedFromText(rawText) || new Date().toISOString().slice(0, 19).replace("T", " ");
+  const issuedAt = extractIssuedFromText(rawText);
+  if (!issuedAt) {
+    return null;
+  }
   const magMatch = rawText.match(/Magnitude\s*\|\s*(?:\|\s*)*([0-9]+(?:\.[0-9]+)?)/i) ||
     rawText.match(/Magnitude\s*[:-]?\s*([0-9]+(?:\.[0-9]+)?)/i);
   const magSuffix = magMatch ? ` (Magnitude ${magMatch[1]} earthquake)` : "";
@@ -366,12 +516,19 @@ export function parseNoTsunamiBulletin(rawText: string): ExtractedReport | null 
 export function parseFloodWithdrawalBulletin(rawText: string, sourceUrl = ""): ExtractedReport | null {
   const haystack = `${sourceUrl} ${rawText}`.toLowerCase();
   const hasWithdrawPhrase =
-    haystack.includes("withdraw") || rawText.includes("ගංවතුර අනතුරු ඇඟවීම් ඉවත් කිරීම");
-  const isActiveColorWarning = /colour\s*[–\-:]+\s*(?:red|amber)/i.test(rawText);
+    /\b(?:withdrawal\s+of\s+(?:the\s+)?flood|flood\s+warning\s+(?:message\s+)?(?:is\s+)?(?:hereby\s+)?withdrawn|cancel(?:lation|led)\s+of\s+flood|flood\s+warning\s+cancel(?:led|lation)|withdrawing\s+(?:the\s+)?flood\s+warning)\b/i.test(
+      haystack
+    ) ||
+    /withdraw/i.test(sourceUrl) ||
+    rawText.includes("ගංවතුර අනතුරු ඇඟවීම් ඉවත් කිරීම");
+  const isActiveColorWarning = /colou?r\s*[–—\-:]+\s*(?:red|amber)/i.test(rawText);
   if (!hasWithdrawPhrase || isActiveColorWarning) {
     return null;
   }
-  const issuedAt = extractIssuedFromText(rawText) || new Date().toISOString().slice(0, 19).replace("T", " ");
+  const issuedAt = extractIssuedFromText(rawText);
+  if (!issuedAt) {
+    return null;
+  }
   return {
     issued_at: issuedAt,
     expires_at: null,
@@ -386,16 +543,177 @@ export function parseFloodWithdrawalBulletin(rawText: string, sourceUrl = ""): E
 const SUBBASIN_PLACES: Array<{
   pattern: RegExp;
   location_name: string;
-  parent_district: string;
-  admin_level: "district" | "ds_division";
+  parent_district: string | null;
+  admin_level: "district" | "ds_division" | "river_basin";
   label: string;
 }> = [
   {
     pattern: /\bkuda\s*ganga\b/i,
-    location_name: "Palindanuwara",
-    parent_district: "Kalutara",
-    admin_level: "ds_division",
+    location_name: "Kuda Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
     label: "Kuda Ganga Sub Basin of Kalu River",
+  },
+  {
+    pattern: /\bkelani\s*(?:ganga|river)\b|\bgurugoda\s*oya\b|\bseethawaka\s*ganga\b/i,
+    location_name: "Kelani Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Kelani Ganga Basin",
+  },
+  {
+    pattern: /\bkalu\s*(?:ganga|river)\b/i,
+    location_name: "Kalu Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Kalu Ganga Basin",
+  },
+  {
+    pattern: /\bgin\s*(?:ganga|river)\b/i,
+    location_name: "Gin Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Gin Ganga Basin",
+  },
+  {
+    pattern: /\bnilwala\s*(?:ganga|river)\b/i,
+    location_name: "Nilwala Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Nilwala Ganga Basin",
+  },
+  {
+    pattern: /\bwalawe\s*(?:ganga|river)\b/i,
+    location_name: "Walawe Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Walawe Ganga Basin",
+  },
+  {
+    pattern: /\bmahaweli\s*(?:ganga|river)\b/i,
+    location_name: "Mahaweli Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Mahaweli Ganga Basin",
+  },
+  {
+    pattern: /\battanagall?u\s*oya\b/i,
+    location_name: "Attanagalu Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Attanagalu Oya Basin",
+  },
+  {
+    pattern: /\bmaha\s*oya\b/i,
+    location_name: "Maha Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Maha Oya Basin",
+  },
+  {
+    pattern: /\bdeduru\s*oya\b/i,
+    location_name: "Deduru Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Deduru Oya Basin",
+  },
+  {
+    pattern: /\bmalwathu\s*oya\b|\baruvi\s*aru\b/i,
+    location_name: "Malwathu Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Malwathu Oya Basin",
+  },
+  {
+    pattern: /\bkala\s*oya\b/i,
+    location_name: "Kala Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Kala Oya Basin",
+  },
+  {
+    pattern: /\byan\s*oya\b/i,
+    location_name: "Yan Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Yan Oya Basin",
+  },
+  {
+    pattern: /\bma\s*oya\b/i,
+    location_name: "Ma Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Ma Oya Basin",
+  },
+  {
+    pattern: /\bmee?\s*oya\b/i,
+    location_name: "Mi Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Mi Oya Basin",
+  },
+  {
+    pattern: /\bmaduru\s*oya\b/i,
+    location_name: "Maduru Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Maduru Oya Basin",
+  },
+  {
+    pattern: /\bgal\s*oya\b/i,
+    location_name: "Gal Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Gal Oya Basin",
+  },
+  {
+    pattern: /\bmundeni\s*aru\b/i,
+    location_name: "Mundeni Aru",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Mundeni Aru Basin",
+  },
+  {
+    pattern: /\bkirindi\s*oya\b/i,
+    location_name: "Kirindi Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Kirindi Oya Basin",
+  },
+  {
+    pattern: /\bmenik\s*(?:ganga|river)\b/i,
+    location_name: "Menik Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Menik Ganga Basin",
+  },
+  {
+    pattern: /\bkumbukkan\s*oya\b/i,
+    location_name: "Kumbukkan Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Kumbukkan Oya Basin",
+  },
+  {
+    pattern: /\bheda\s*oya\b/i,
+    location_name: "Heda Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Heda Oya Basin",
+  },
+  {
+    pattern: /\bbenth?ara\s*ganga\b|\bbentota\s*(?:ganga|river)\b/i,
+    location_name: "Benthara Ganga",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Benthara Ganga Basin",
+  },
+  {
+    pattern: /\burubokk?[au]\s*(?:oya|ganga)\b/i,
+    location_name: "Uruboku Oya",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Uruboku Oya Basin",
   },
 ];
 
@@ -406,33 +724,60 @@ export function parseSubBasinFloodNotice(rawText: string): ExtractedReport | nul
   if (/(?:Divisional|District)\s+Secretariat\s+Divisions?/i.test(rawText)) {
     return null;
   }
-  const colourMatch = rawText.match(/Colour\s*[–\-:]+\s*(Red|Amber|Minor|Major)/i);
-  const severity = colourMatch && /red|major/i.test(colourMatch[1]) ? "high" : "low";
-  const nativeLevel = colourMatch ? `Colour – ${colourMatch[1]}` : "Flood Warning";
+  const colourMatch = rawText.match(/colou?r\s*[–—\-:]+\s*(red|amber|minor|major)/i);
+  const levelMatch = rawText.match(/\b(major|minor)\s+flood\b/i);
+  const severity =
+    (colourMatch && /red|major/i.test(colourMatch[1])) ||
+    (!colourMatch && levelMatch && /major/i.test(levelMatch[1]))
+      ? "high"
+      : "low";
+  const nativeLevel = colourMatch
+    ? `Colour – ${colourMatch[1]}`
+    : levelMatch
+      ? `${levelMatch[1].charAt(0).toUpperCase()}${levelMatch[1].slice(1).toLowerCase()} Flood`
+      : "Flood Warning";
 
-  const matchedBasin = SUBBASIN_PLACES.find((b) => b.pattern.test(rawText));
-  if (!matchedBasin) return null;
+  const matchedBasins = SUBBASIN_PLACES.filter((b) => b.pattern.test(rawText));
+  const hasKuda = matchedBasins.some((b) => b.location_name === "Kuda Ganga");
+  const filteredBasins = hasKuda
+    ? matchedBasins.filter(
+        (b) =>
+          b.location_name !== "Kalu Ganga" ||
+          /\bkalu\s*(?:ganga|river)\b/i.test(
+            rawText.replace(/kuda\s*ganga\s+sub[\s-]*basin\s+of\s+kalu\s*(?:river|ganga)/gi, "")
+          )
+      )
+    : matchedBasins;
+  if (!filteredBasins.length) return null;
 
-  const issuedAt = extractIssuedFromText(rawText) || new Date().toISOString().slice(0, 19).replace("T", " ");
+  const issuedAt = extractIssuedFromText(rawText);
+  if (!issuedAt) return null;
   const [, expiresAt] = validityPeriodFromText(rawText);
-  const snippet = rawText.includes(matchedBasin.label) ? matchedBasin.label : "Flood Warning Message";
+  const lines = rawText.split("\n");
+  const labels = filteredBasins.map((b) => b.label).join(", ");
 
   return {
     issued_at: issuedAt,
     expires_at: expiresAt,
     bulletin_type: "river_flood_warning",
-    headline_summary: `Irrigation Department ${nativeLevel} flood warning for ${matchedBasin.label}.`,
+    headline_summary: `Irrigation Department ${nativeLevel} flood warning for ${labels}.`,
     headline_summary_si: null,
     headline_summary_ta: null,
-    alerts: [
-      {
-        location_name: matchedBasin.location_name,
-        parent_district: matchedBasin.parent_district,
-        admin_level: matchedBasin.admin_level,
+    alerts: filteredBasins.map((basin) => {
+      const matchedLine = lines.find((line) => basin.pattern.test(line))?.trim();
+      const snippet = rawText.includes(basin.label)
+        ? basin.label
+        : matchedLine && matchedLine.length >= 6
+          ? matchedLine
+          : "Flood Warning Message";
+      return {
+        location_name: basin.location_name,
+        parent_district: basin.parent_district,
+        admin_level: basin.admin_level,
         hazard: "flood",
         severity,
         native_level: nativeLevel,
-        reason: `Flood warning issued/extended for ${matchedBasin.label}. Residents and motorists advised to exercise caution.`,
+        reason: `Flood warning issued/extended for ${basin.label}. Residents and motorists advised to exercise caution.`,
         source_snippet: snippet,
         affected_families: null,
         affected_persons: null,
@@ -444,7 +789,7 @@ export function parseSubBasinFloodNotice(rawText: string): ExtractedReport | nul
         safety_centers: null,
         rainfall_mm: null,
         water_level_m: null,
-      },
-    ],
+      };
+    }),
   };
 }

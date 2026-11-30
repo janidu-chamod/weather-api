@@ -71,12 +71,13 @@ function extractDistrictCandidates(blockLines: string[]): string[] {
     candidates.push(cleaned);
   };
 
-  for (const line of [...blockLines].reverse()) {
-    // Strip DS division phrases and dates before tokenizing English words
+  for (const line of blockLines) {
+    // Strip DS division phrases, landmark/road remarks, and dates before tokenizing English words
     const asciiOnly = line
       .replace(/[^\x20-\x7E]+/g, " ")
       .replace(/\b\d{4}[./-]\d{1,2}[./-]\d{1,2}(?:-\d{1,2})?\b/g, " ")
       .replace(/\b\d+\s+DS\s+Divisions?\b/gi, " ")
+      .replace(/\b[A-Za-z]+\s+(?:Road|Rd\.?|Street|Bridge|Border|Town|Hospital|Camp|School|Junction)\b/gi, " ")
       .replace(/\b(?:North\s+Western|North\s+Central)\b/gi, " ");
 
     const rawTokens = asciiOnly
@@ -115,9 +116,9 @@ function parseTrailingIntegers(line: string, markerRegex: RegExp): number[] {
   const match = markerRegex.exec(line);
   if (!match) return [];
   const tail = line.slice(match.index + match[0].length);
-  const tokens = tail.match(/\b\d[\d,]*\b/g) || [];
+  const tokens = tail.match(/(?:\b\d[\d,]*\b|(?<!\S)[-–—](?!\S))/g) || [];
   return tokens
-    .map((tok) => Number.parseInt(tok.replace(/,/g, ""), 10))
+    .map((tok) => (/^[-–—]$/.test(tok) ? 0 : Number.parseInt(tok.replace(/,/g, ""), 10)))
     .filter((n) => Number.isFinite(n) && n >= 0);
 }
 
@@ -228,8 +229,14 @@ export function reconcileSitrepAlerts(
     if (!entries || entries.length === 0) continue;
 
     const target = entries[0];
+    const shouldUpgradeHigh =
+      metrics.deaths > 0 ||
+      metrics.missing > 0 ||
+      metrics.houses_fully_damaged > 0 ||
+      metrics.safety_centers > 0;
     target.item = {
       ...target.item,
+      severity: shouldUpgradeHigh ? "high" : target.item.severity,
       affected_families: metrics.affected_families,
       affected_persons: metrics.affected_persons,
       deaths: metrics.deaths,

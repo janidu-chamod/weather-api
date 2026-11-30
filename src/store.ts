@@ -11,11 +11,18 @@ import type {
   Lang,
   PlaceRecord,
   SeedDataset,
+  SeenUrlRecord,
   SystemStatusRecord,
 } from "./types.js";
 
 const SEVERITY_RANK: Record<string, number> = { high: 0, low: 1 };
-const LEVEL_RANK: Record<string, number> = { ds_division: 0, district: 1, province: 2 };
+const LEVEL_RANK: Record<string, number> = {
+  ds_division: 0,
+  river_basin: 1,
+  marine_zone: 2,
+  district: 3,
+  province: 4,
+};
 
 export const METRIC_FIELDS = [
   "affected_families",
@@ -75,6 +82,7 @@ CREATE TABLE IF NOT EXISTS documents (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   source_system TEXT NOT NULL,
   bulletin_type TEXT NOT NULL,
+  scope_key TEXT,
   source_url TEXT,
   content_hash TEXT NOT NULL UNIQUE,
   issued_at TEXT NOT NULL,
@@ -86,6 +94,12 @@ CREATE TABLE IF NOT EXISTS documents (
 );
 CREATE INDEX IF NOT EXISTS idx_docs_active ON documents(source_system, bulletin_type, is_superseded, issued_at);
 CREATE INDEX IF NOT EXISTS idx_docs_url ON documents(source_url);
+
+CREATE TABLE IF NOT EXISTS seen_urls (
+  url TEXT PRIMARY KEY,
+  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_seen_urls_doc ON seen_urls(document_id);
 
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,6 +178,8 @@ export class DisasterStore {
   private placesCache: PlaceRecord[] = [];
   private placesByPcode = new Map<string, PlaceRecord>();
   private dsPlaces: PlaceRecord[] = [];
+  private marinePlaces: PlaceRecord[] = [];
+  private riverBasinPlaces: PlaceRecord[] = [];
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(dataset: SeedDataset | null, dbFilePath: string | null = null) {
@@ -171,12 +187,15 @@ export class DisasterStore {
       const resolved = path.resolve(dbFilePath);
       this.dataFilePath = resolved;
       this.dataDir = path.dirname(resolved);
-      if (!resolved.startsWith(this.dataDir + path.sep)) {
+      const dirPrefix = this.dataDir.endsWith(path.sep) ? this.dataDir : this.dataDir + path.sep;
+      if (!resolved.startsWith(dirPrefix)) {
         throw new Error("Database path escapes configured data directory.");
       }
       fs.mkdirSync(this.dataDir, { recursive: true });
       this.db = new DatabaseSync(resolved);
-      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
+      this.db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"
+      );
     } else {
       this.dataFilePath = null;
       this.dataDir = null;
@@ -185,6 +204,10 @@ export class DisasterStore {
     }
 
     this.db.exec(SCHEMA_SQL);
+    const docCols = this.db.prepare("PRAGMA table_info(documents)").all() as Array<{ name: string }>;
+    if (!docCols.some((c) => c.name === "scope_key")) {
+      this.db.exec("ALTER TABLE documents ADD COLUMN scope_key TEXT");
+    }
 
     if (dataset) {
       this.importSeedDataset(dataset);
@@ -203,15 +226,27 @@ export class DisasterStore {
           "SELECT (SELECT COUNT(*) FROM places) AS p_cnt, (SELECT COUNT(*) FROM documents) AS d_cnt"
         )
         .get() as { p_cnt: number; d_cnt: number };
-      if (counts.p_cnt > 0 || counts.d_cnt > 0 || !legacyJsonSeedPath) {
-        return store;
-      }
-      const resolvedSeed = path.resolve(legacyJsonSeedPath);
-      if (fs.existsSync(resolvedSeed)) {
-        console.info(`[store] Importing legacy JSON seed ${resolvedSeed} into SQLite ${resolvedDb}...`);
-        const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
-        store.importSeedDataset(parsed);
-        store.loadPlacesCache();
+      if (legacyJsonSeedPath) {
+        const resolvedSeed = path.resolve(legacyJsonSeedPath);
+        if (fs.existsSync(resolvedSeed)) {
+          if (counts.p_cnt === 0 && counts.d_cnt === 0) {
+            console.info(`[store] Importing legacy JSON seed ${resolvedSeed} into SQLite ${resolvedDb}...`);
+            const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
+            store.importSeedDataset(parsed);
+            store.loadPlacesCache();
+          } else {
+            const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
+            const missingPlaces = (parsed.places || []).filter(
+              (p) => !store.placesByPcode.has(p.p_code)
+            );
+            if (missingPlaces.length > 0) {
+              console.info(
+                `[store] Syncing ${missingPlaces.length} new place(s) from ${resolvedSeed} into SQLite ${resolvedDb}...`
+              );
+              store.upsertPlaces(missingPlaces);
+            }
+          }
+        }
       }
       return store;
     }
@@ -272,15 +307,16 @@ export class DisasterStore {
 
       const insertDoc = this.db.prepare(`
         INSERT OR IGNORE INTO documents (
-          id, source_system, bulletin_type, source_url, content_hash, issued_at, expires_at,
+          id, source_system, bulletin_type, scope_key, source_url, content_hash, issued_at, expires_at,
           is_superseded, headline_summary, headline_summary_si, headline_summary_ta
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const d of dataset.documents || []) {
         insertDoc.run(
           d.id,
           d.source_system,
           d.bulletin_type,
+          d.scope_key ?? null,
           d.source_url ?? null,
           d.content_hash,
           d.issued_at,
@@ -386,6 +422,17 @@ export class DisasterStore {
         );
       }
 
+      if (dataset.seen_urls?.length) {
+        const insertSeen = this.db.prepare(
+          "INSERT OR IGNORE INTO seen_urls (url, document_id) VALUES (?, ?)"
+        );
+        for (const entry of dataset.seen_urls) {
+          if (entry && typeof entry.url === "string" && entry.url.trim() && Number.isInteger(entry.document_id)) {
+            insertSeen.run(entry.url.trim(), entry.document_id);
+          }
+        }
+      }
+
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -427,6 +474,43 @@ export class DisasterStore {
     }));
     this.placesByPcode = new Map(this.placesCache.map((p) => [p.p_code, p]));
     this.dsPlaces = this.placesCache.filter((p) => p.admin_level === "ds_division");
+    this.marinePlaces = this.placesCache.filter((p) => p.admin_level === "marine_zone");
+    this.riverBasinPlaces = this.placesCache.filter((p) => p.admin_level === "river_basin");
+  }
+
+  upsertPlaces(places: PlaceRecord[]): void {
+    if (!places.length) return;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const insertPlace = this.db.prepare(`
+        INSERT OR REPLACE INTO places (
+          p_code, admin_level, name_en, normalized_name, province_pcode, province_name,
+          district_pcode, district_name, min_lon, min_lat, max_lon, max_lat, geometry_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const p of places) {
+        insertPlace.run(
+          p.p_code,
+          p.admin_level,
+          p.name_en,
+          p.normalized_name,
+          p.province_pcode,
+          p.province_name,
+          p.district_pcode ?? null,
+          p.district_name ?? null,
+          p.min_lon,
+          p.min_lat,
+          p.max_lon,
+          p.max_lat,
+          JSON.stringify(p.geometry)
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    this.loadPlacesCache();
   }
 
   close(): void {
@@ -446,6 +530,8 @@ export class DisasterStore {
     try {
       const result = await fn();
       this.db.exec("COMMIT");
+      // Checkpoint WAL outside the committed transaction so readers/backups see durable writes
+      this.persistAtomic();
       return result;
     } catch (err) {
       try {
@@ -479,10 +565,18 @@ export class DisasterStore {
       audit_rejected: this.auditRejected,
       system_status: this.systemStatus,
       alert_events: this.alertEvents,
+      seen_urls: this.seenUrls,
     };
     const tmpPath = `${resolved}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(snapshot), "utf-8");
     fs.renameSync(tmpPath, resolved);
+  }
+
+  get seenUrls(): SeenUrlRecord[] {
+    return this.db
+      .prepare("SELECT url, document_id FROM seen_urls ORDER BY url ASC")
+      .all()
+      .map((r) => toPlainObject<SeenUrlRecord>(r));
   }
 
   get allPlaces(): PlaceRecord[] {
@@ -491,6 +585,14 @@ export class DisasterStore {
 
   get dsDivisions(): PlaceRecord[] {
     return this.dsPlaces;
+  }
+
+  get marineZones(): PlaceRecord[] {
+    return this.marinePlaces;
+  }
+
+  get riverBasins(): PlaceRecord[] {
+    return this.riverBasinPlaces;
   }
 
   get documents(): DocumentRecord[] {
@@ -595,10 +697,24 @@ export class DisasterStore {
     return row ? toPlainObject<DocumentRecord>(row) : undefined;
   }
 
+  recordSeenUrl(sourceUrl: string | null | undefined, documentId: number): void {
+    if (!sourceUrl) return;
+    this.db
+      .prepare("INSERT OR IGNORE INTO seen_urls (url, document_id) VALUES (?, ?)")
+      .run(sourceUrl, documentId);
+  }
+
   hasDocumentUrl(sourceUrl: string): boolean {
     const row = this.db
-      .prepare("SELECT 1 AS found FROM documents WHERE source_url = ? LIMIT 1")
-      .get(sourceUrl);
+      .prepare(
+        `
+        SELECT 1 AS found FROM documents WHERE source_url = ?
+        UNION ALL
+        SELECT 1 AS found FROM seen_urls WHERE url = ?
+        LIMIT 1
+      `
+      )
+      .get(sourceUrl, sourceUrl);
     return Boolean(row);
   }
 
@@ -658,12 +774,24 @@ export class DisasterStore {
     const severityMap = SEVERITY_LABELS[lang] || SEVERITY_LABELS.en;
 
     return sorted.map((r) => {
+      const isMarine = r.admin_level === "marine_zone";
+      const isRiverBasin = r.admin_level === "river_basin";
+      const marinePlaceName = isMarine
+        ? r.ds_name || this.placesByPcode.get(r.ds_pcode || "")?.name_en || r.province_name
+        : null;
+      const riverBasinPlaceName = isRiverBasin
+        ? r.ds_name || this.placesByPcode.get(r.ds_pcode || "")?.name_en || r.province_name
+        : null;
       const placeName =
         r.admin_level === "ds_division"
           ? r.ds_name
-          : r.admin_level === "district"
-            ? r.district_name
-            : r.province_name;
+          : isMarine
+            ? marinePlaceName
+            : isRiverBasin
+              ? riverBasinPlaceName
+              : r.admin_level === "district"
+                ? r.district_name
+                : r.province_name;
 
       const metrics: Record<string, number> = {};
       for (const field of METRIC_FIELDS) {
@@ -684,7 +812,9 @@ export class DisasterStore {
         id: r.id,
         place: placeName,
         admin_level: r.admin_level,
-        ds_division: r.ds_name,
+        marine_zone: marinePlaceName,
+        river_basin: riverBasinPlaceName,
+        ds_division: isMarine || isRiverBasin ? null : r.ds_name,
         district: r.district_name,
         province: r.province_name,
         hazard: r.hazard,
@@ -791,31 +921,71 @@ export class DisasterStore {
     return results;
   }
 
-  snapshotActiveAlerts(
+  private getActiveDocumentsInScope(
     sourceSystem: string,
-    bulletinType: string | string[]
-  ): Map<string, ActiveAlertSnapshotEntry> {
+    bulletinType: string | string[],
+    scopeKeys?: string[] | null
+  ): DocumentRecord[] {
     const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
     const placeholders = types.map(() => "?").join(", ");
-    const rows = this.db
+    const docs = this.db
       .prepare(
         `
-        SELECT a.*
-        FROM alerts a
-        INNER JOIN documents d ON d.id = a.document_id
-        WHERE d.source_system = ? AND d.bulletin_type IN (${placeholders}) AND d.is_superseded = 0
-        ORDER BY a.id ASC
+        SELECT * FROM documents
+        WHERE source_system = ? AND bulletin_type IN (${placeholders}) AND is_superseded = 0
+        ORDER BY issued_at DESC, id DESC
       `
       )
       .all(sourceSystem, ...types)
+      .map((r) => toPlainObject<DocumentRecord>(r));
+
+    if (!scopeKeys || scopeKeys.length === 0) {
+      return docs;
+    }
+    const targetSet = new Set(scopeKeys.map((k) => k.trim().toLowerCase()).filter(Boolean));
+    if (targetSet.size === 0) {
+      return docs;
+    }
+    return docs.filter((doc) => {
+      if (!doc.scope_key) return false;
+      const docScopes = doc.scope_key
+        .split(",")
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+      return docScopes.some((s) => targetSet.has(s));
+    });
+  }
+
+  snapshotActiveAlerts(
+    sourceSystem: string,
+    bulletinType: string | string[],
+    scopeKeys?: string[] | null
+  ): Map<string, ActiveAlertSnapshotEntry> {
+    const activeDocs = this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
+    if (!activeDocs.length) {
+      return new Map();
+    }
+    const docIds = activeDocs.map((d) => d.id);
+    const placeholders = docIds.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `
+        SELECT * FROM alerts
+        WHERE document_id IN (${placeholders})
+        ORDER BY id ASC
+      `
+      )
+      .all(...docIds)
       .map((r) => toPlainObject<AlertRecord>(r));
 
     const snapshot = new Map<string, ActiveAlertSnapshotEntry>();
     for (const a of rows) {
       const pCode = a.ds_pcode || a.district_pcode || a.province_pcode;
       const placeName =
-        (a.admin_level === "ds_division"
-          ? a.ds_name
+        (a.admin_level === "ds_division" ||
+        a.admin_level === "marine_zone" ||
+        a.admin_level === "river_basin"
+          ? a.ds_name || this.placesByPcode.get(pCode)?.name_en
           : a.admin_level === "district"
             ? a.district_name
             : a.province_name) || pCode;
@@ -836,53 +1006,50 @@ export class DisasterStore {
 
   getLatestActiveDocument(
     sourceSystem: string,
-    bulletinType: string | string[]
+    bulletinType: string | string[],
+    scopeKeys?: string[] | null
   ): DocumentRecord | undefined {
-    const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
-    const placeholders = types.map(() => "?").join(", ");
-    const row = this.db
-      .prepare(
-        `
-        SELECT * FROM documents
-        WHERE source_system = ? AND bulletin_type IN (${placeholders}) AND is_superseded = 0
-        ORDER BY issued_at DESC, id DESC
-        LIMIT 1
-      `
-      )
-      .get(sourceSystem, ...types);
-    return row ? toPlainObject<DocumentRecord>(row) : undefined;
+    return this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys)[0];
   }
 
-  supersedeDocuments(sourceSystem: string, bulletinType: string | string[]): void {
-    const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
-    const placeholders = types.map(() => "?").join(", ");
+  supersedeDocuments(
+    sourceSystem: string,
+    bulletinType: string | string[],
+    scopeKeys?: string[] | null
+  ): void {
+    const activeDocs = this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
+    if (!activeDocs.length) return;
+    const docIds = activeDocs.map((d) => d.id);
+    const placeholders = docIds.map(() => "?").join(", ");
     this.db
       .prepare(
         `
         UPDATE documents
         SET is_superseded = 1
-        WHERE source_system = ? AND bulletin_type IN (${placeholders}) AND is_superseded = 0
+        WHERE id IN (${placeholders})
       `
       )
-      .run(sourceSystem, ...types);
+      .run(...docIds);
   }
 
   insertDocument(
     docInput: Omit<DocumentRecord, "id" | "is_superseded"> & { is_superseded?: number }
   ): DocumentRecord {
     const isSuperseded = docInput.is_superseded ?? 0;
+    const scopeKey = docInput.scope_key ?? null;
     const res = this.db
       .prepare(
         `
         INSERT INTO documents (
-          source_system, bulletin_type, source_url, content_hash, issued_at, expires_at,
+          source_system, bulletin_type, scope_key, source_url, content_hash, issued_at, expires_at,
           is_superseded, headline_summary, headline_summary_si, headline_summary_ta
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `
       )
       .run(
         docInput.source_system,
         docInput.bulletin_type,
+        scopeKey,
         docInput.source_url ?? null,
         docInput.content_hash,
         docInput.issued_at,
@@ -895,6 +1062,7 @@ export class DisasterStore {
 
     return {
       ...docInput,
+      scope_key: scopeKey,
       id: Number(res.lastInsertRowid),
       is_superseded: isSuperseded,
     };

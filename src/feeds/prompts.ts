@@ -97,9 +97,15 @@ You are a disaster data normalizer for Sri Lanka Department of Meteorology Marin
 
 Rules:
 1. bulletin_type='marine_advisory'.
-2. For deep-sea / Bay of Bengal / Arabian Sea / multi-day boat bulletins ('LSA/...', 'Multi-day boats') that do NOT warn any Sri Lankan land province, district, or DS division, return alerts: [] with an accurate headline_summary.
-3. Only emit alerts (hazard='strong_wind' or 'heavy_rain' or 'flood', admin_level='district' or 'province') if specific Sri Lankan land districts or coastal provinces are explicitly placed under warning.
-4. Read 'Issued at' and 'Valid Until' for issued_at / expires_at.
+2. For routine normal/calm sea area forecasts that state no warning or normal 25-35 kmph winds without any rough-sea, heavy-rain, squall, low-pressure, depression, cyclone, or fisherman caution, return alerts: [] with an accurate headline_summary.
+3. When a marine bulletin warns naval or fishing communities, multi-day boats, or specific sea areas:
+   - Use admin_level='marine_zone' for warned sea stretches or deep-sea regions using canonical names:
+     Coastal stretches: 'Puttalam to Colombo', 'Colombo to Galle', 'Galle to Hambantota', 'Hambantota to Pottuvil', 'Pottuvil to Batticaloa', 'Batticaloa to Trincomalee', 'Trincomalee to Kankesanthurai', 'Kankesanthurai to Mannar', 'Mannar to Puttalam' (or exact phrasing from the PDF such as 'Puttalam to Hambantota via Colombo and Galle' / 'Pottuvil to Trincomalee via Batticaloa').
+     Offshore / Regional seas: 'Sri Lanka Deep Sea', 'Bay of Bengal', 'Arabian Sea', 'Gulf of Mannar', 'Palk Bay'.
+   - Also emit affected land districts (admin_level='district') ONLY if the bulletin explicitly places specific land districts under warning.
+   - Choose hazard='strong_wind' for wind/rough-sea/depression/cyclone/multi-day boat advisories, or 'heavy_rain' / 'tsunami' if that is the primary sea warning.
+   - Map severity='high' for Red / Rough to Very Rough seas / Deep Depression / Cyclone / Warning; severity='low' for Amber / Yellow / Advisory / Fairly Rough seas / Strong winds caution (50-60 kmph).
+4. Read 'Issued at' and 'Valid Until' (or 'Valid till') for issued_at / expires_at.
 ${COMMON_OUTPUT_RULES}
 `.trim(),
 
@@ -111,14 +117,15 @@ Rules:
 2. For active Flood Warning Messages, return bulletin_type='river_flood_warning', hazard='flood'.
 3. Map Colour / severity: 'Colour – Red' or 'Major Flood' -> severity='high'; 'Colour – Amber' or 'Minor Flood' -> severity='low'. Put the printed colour/level in native_level.
 4. Extract every named Divisional Secretariat Division (note: Irrigation PDFs sometimes misspell it as 'District Secretariat Divisions' or join words like 'KalutharaBulathsinhala' -> district 'Kalutara', DS division 'Bulathsinhala') with admin_level='ds_division' and parent_district=<District>.
-5. Read Date, Time, and 'Valid till ...' for issued_at / expires_at.
+5. If a river/sub-basin is warned WITHOUT listing specific DS divisions, emit admin_level='river_basin' with the canonical river name (e.g., 'Kelani Ganga', 'Kalu Ganga', 'Kuda Ganga', 'Gin Ganga', 'Nilwala Ganga', 'Mahaweli Ganga', 'Attanagalu Oya', 'Maha Oya', 'Deduru Oya').
+6. Read Date, Time, and 'Valid till ...' for issued_at / expires_at.
 ${COMMON_OUTPUT_RULES}
 `.trim(),
 
   irrigation_hydrology: `
 You are a disaster data normalizer for Sri Lanka Irrigation Department Water Level Reports (irrigation_hydrology).
 Extract alerts ONLY for gauging stations whose Remarks/status is Alert, Minor Flood, or Major Flood (skip Normal stations).
-bulletin_type='water_level_report', hazard='flood', severity='high' for Minor/Major Flood and 'low' for Alert.
+bulletin_type='water_level_report', hazard='flood', severity='high' for Minor/Major Flood and 'low' for Alert. Use admin_level='ds_division' when station maps to a DS division, or 'river_basin' with the river basin name if only the river basin is known.
 ${COMMON_OUTPUT_RULES}
 `.trim(),
 
@@ -128,7 +135,7 @@ You are a disaster data normalizer for Sri Lanka Department of Meteorology Tsuna
 Rules:
 1. bulletin_type='tsunami_advisory'.
 2. If the bulletin states 'NO TSUNAMI THREAT', 'COLOR : White', 'declared safe', or is an informational earthquake bulletin with no threat to Sri Lanka, return alerts: [] with a concise headline_summary mentioning earthquake magnitude/location if given.
-3. For active Tsunami Warning / Watch ('COLOR : Red' or 'Amber'), emit hazard='tsunami' alerts for warned coastal districts/provinces ('high' for Red, 'low' for Amber).
+3. For active Tsunami Warning / Watch ('COLOR : Red' or 'Amber'), emit hazard='tsunami' alerts for warned coastal districts/provinces and/or coastal marine_zones ('high' for Red, 'low' for Amber).
 ${COMMON_OUTPUT_RULES}
 `.trim(),
 };
@@ -200,7 +207,7 @@ function prepareMeteoPages(rawText: string, stripAllTables: boolean): string {
       /(?:Damage Expected|Recommended Actions|IMPACT MATRIX|Stop paddy and plantation work|Avoid open fields)/i.test(
         plain
       ) &&
-      !/(?:Areas likely affected|District\s+DS\s+Division|Probability of cyclogenesis|WEATHER FORECAST FOR)/i.test(
+      !/(?:Areas likely affected|District\s+DS\s+Division|Probability of cyclogenesis|WEATHER FORECAST FOR|sea\s+areas?|naval\s+and\s+fishing|multi-day\s+boats|heavy\s+falls|strong\s+(?:gusty\s+)?winds|warning\s+for\s+heavy\s+rain|\b(?:LSA|HRA|LLA)\/)/i.test(
         plain
       );
 

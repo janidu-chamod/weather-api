@@ -102,7 +102,7 @@ Interactive OpenAPI 3.0.3 documentation is available at **`/docs`** (and raw spe
 - `data/disaster-data.json` is tracked in git as the compact administrative boundary + seed snapshot (`places` polygons + initial records).
 - `data/disaster.sqlite` (`-wal`, `-shm`) and `data/cache/` are runtime artifacts ignored by `.gitignore` and auto-created from `data/disaster-data.json` on first run.
 - `.github/workflows/ci.yml` runs `npm install`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
-- `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts --export-seed` every 6 hours (using repository secrets `GOOGLE_AI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY`) and commits updates to `data/disaster-data.json`.
+- `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts --export-seed` every 30 minutes (using repository secrets `GOOGLE_AI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY`) and commits updates to `data/disaster-data.json` only when new bulletins or seen URLs are recorded.
 - `Dockerfile` and `docker-compose.yml` package the Node.js 22 API (`port 3000`) and `--loop` scraper with `./data` mounted to `/app/data`.
 
 ## Vercel Deployment

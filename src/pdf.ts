@@ -33,7 +33,8 @@ export function isLegacyTamilNoiseToken(token: string): boolean {
   // ASCII legacy Tamil (Bamini/TSCII) characteristically embeds ';' inside letters,
   // starts with `,` / `` ` `` / `$` before letters, or mixes internal uppercase consonants.
   if (/[a-zA-Z];[a-zA-Z]/.test(trimmed)) return true;
-  if (/^[`$,][a-zA-Z]{2,}/.test(trimmed)) return true;
+  if (/^[`$][a-zA-Z]{2,}/.test(trimmed)) return true;
+  if (/^,[a-z]{2,}/.test(trimmed)) return true;
   if (/^[a-z]{1,4}[A-Z][a-zA-Z;,.']*;$/.test(trimmed)) return true;
   if (/[a-z][A-Z]{1,3}[a-z].*;/.test(trimmed)) return true;
   if (LEGACY_TAMIL_KNOWN.has(trimmed.toLowerCase())) return true;
@@ -56,8 +57,11 @@ export function isLegacySinhalaNoiseToken(token: string): boolean {
   // FM-Abhaya / DL-Manel legacy Sinhala ASCII encoding embeds Latin-1 diacritics/symbols
   // (`ß`, `¾`, `ï`, `³`, `•`, `œ`), leading `*` / `;` / `³` / `^`, or punctuation inside words.
   if (/[ß¾ï³•œæø]/.test(trimmed)) return true;
+  // Preserve NBRO newly-added DS division markers such as "*Ratnapura", "*Ella,", "*Uda-Palatha"
+  if (/^[*][A-Z][a-zA-Z-]+[,;.]?$/.test(trimmed)) return false;
   if (/^[*³;^<][a-zA-Z0-9=.,;:'"&()-]+$/.test(trimmed)) return true;
-  if (/[a-zA-Z][!<^&][a-zA-Z0-9]/.test(trimmed)) return true;
+  if (/[a-zA-Z][!<^][a-zA-Z0-9]/.test(trimmed)) return true;
+  if (/[a-z]&[a-z0-9]/.test(trimmed)) return true;
   if (/^[a-z]{1,3}\.[a-z]{1,2}$/i.test(trimmed) && !/^(?:a\.m|p\.m|no\.|mr\.|ms\.|dr\.|rs\.|vs\.|st\.|e\.g|i\.e)$/i.test(trimmed)) {
     return true;
   }

@@ -117,7 +117,7 @@ export function resolveBulletinType(sourceSystem: SourceSystem, title: string, u
       return "thunderstorm_advisory";
     }
     if (
-      ["marine", "fishing", "sea area", "multi day boat", "deep sea", "bay of bengal", "special weather bulletin"].some((w) =>
+      ["marine", "fishing", "sea area", "multi day boat", "deep sea", "bay of bengal"].some((w) =>
         lower.includes(w)
       )
     ) {
@@ -138,9 +138,7 @@ export function selectUnseenBatch(
   const effectiveMax =
     sourceSystem === "irrigation_hydrology" || sourceSystem === "meteo_tsunami"
       ? Math.min(maxNew, 1)
-      : sourceSystem === "irrigation_flood"
-        ? Math.min(maxNew, 2)
-        : maxNew;
+      : maxNew;
 
   if (effectiveMax <= 0 || unseen.length <= effectiveMax) {
     return unseen;
@@ -319,13 +317,28 @@ function isValidDownloadLink(href: string, anchorText: string): boolean {
 
 function parsePublishedAt(dateText: string, timeText: string): string | null {
   const datePart = dateText.trim();
-  const timePart = (timeText || "00:00").trim();
-  const match = `${datePart} ${timePart}`.match(
-    /^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/
+  const dateMatch = datePart.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!dateMatch) return null;
+  const y = dateMatch[1];
+  const m = dateMatch[2].padStart(2, "0");
+  const d = dateMatch[3].padStart(2, "0");
+
+  const rawTime = (timeText || "").trim();
+  if (!rawTime) return `${y}-${m}-${d}T00:00:00`;
+
+  const cleaned = rawTime.replace(/\s*(?:hrs?|hours?)\.?$/i, "").trim();
+  const timeMatch = cleaned.match(
+    /^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*(a\.?m\.?|p\.?m\.?))?$/i
   );
-  if (!match) return null;
-  const [, y, m, d, hh = "00", mm = "00", ss = "00"] = match;
-  return `${y}-${m}-${d}T${hh}:${mm}:${ss}`;
+  if (!timeMatch) return null;
+  let hh = Number(timeMatch[1]);
+  const mm = Number(timeMatch[2]);
+  const ss = Number(timeMatch[3] || "0");
+  const mer = timeMatch[4]?.replace(/\./g, "").toLowerCase();
+  if (mer === "pm" && hh < 12) hh += 12;
+  if (mer === "am" && hh === 12) hh = 0;
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  return `${y}-${m}-${d}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
 }
 
 export function extractPdfLinks(html: string): FeedItem[] {
@@ -355,11 +368,18 @@ export function extractPdfLinks(html: string): FeedItem[] {
     const cols = $(row).children("td");
     if (cols.length < 3) return;
 
-    const link = $(row).find("a[href]").first();
-    if (!link.length) return;
-    const href = (link.attr("href") || "").trim();
-    const anchorText = link.text().replace(/\s+/g, " ").trim();
-    if (!href || !isValidDownloadLink(href, anchorText)) return;
+    let href = "";
+    $(row)
+      .find("a[href]")
+      .each((__, el) => {
+        if (href) return;
+        const candidateHref = ($(el).attr("href") || "").trim();
+        const anchorText = $(el).text().replace(/\s+/g, " ").trim();
+        if (candidateHref && isValidDownloadLink(candidateHref, anchorText)) {
+          href = candidateHref;
+        }
+      });
+    if (!href) return;
 
     const title = $(cols[0]).text().replace(/\s+/g, " ").trim();
     if (!title || isNonEnglish(title, href)) return;
@@ -489,7 +509,6 @@ export async function pollOnce(
     if (globalAbortReason) {
       await store.withWriteLock(() => {
         store.updateSystemStatus(sourceSystem, false, globalAbortReason);
-        store.persistAtomic();
       });
       reports.push({
         source_system: sourceSystem,
@@ -526,7 +545,6 @@ export async function pollOnce(
         report.error = reason;
         await store.withWriteLock(() => {
           store.updateSystemStatus(sourceSystem, false, reason);
-          store.persistAtomic();
         });
         reports.push(report);
         continue;
@@ -559,7 +577,6 @@ export async function pollOnce(
       if (!unseen.length) {
         await store.withWriteLock(() => {
           store.updateSystemStatus(sourceSystem, true);
-          store.persistAtomic();
         });
         reports.push(report);
         continue;
@@ -609,7 +626,6 @@ export async function pollOnce(
       report.error = lastReason;
       await store.withWriteLock(() => {
         store.updateSystemStatus(sourceSystem, ok, lastReason);
-        store.persistAtomic();
       });
     } catch (err) {
       const reason = shortError(err);
@@ -618,7 +634,6 @@ export async function pollOnce(
       console.warn(`[scraper] [${sourceSystem}] Poll degraded: ${reason}`);
       await store.withWriteLock(() => {
         store.updateSystemStatus(sourceSystem, false, reason);
-        store.persistAtomic();
       });
     }
 

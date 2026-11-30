@@ -353,3 +353,737 @@ test("Vercel serverless entrypoint api/index.ts serves dashboard, static assets,
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Marine zone spatial lookup, place search, GeoJSON, CAP XML, and summary isolation", async () => {
+  const seed: SeedDataset = {
+    places: [
+      {
+        p_code: "LK1",
+        admin_level: "province",
+        name_en: "Western",
+        normalized_name: "western",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 79.82,
+        min_lat: 6.85,
+        max_lon: 80.1,
+        max_lat: 7.05,
+        geometry: makePolygon(79.82, 6.85, 80.1, 7.05),
+      },
+      {
+        p_code: "LK11",
+        admin_level: "district",
+        name_en: "Colombo",
+        normalized_name: "colombo",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: "LK11",
+        district_name: "Colombo",
+        min_lon: 79.82,
+        min_lat: 6.85,
+        max_lon: 80.0,
+        max_lat: 7.0,
+        geometry: makePolygon(79.82, 6.85, 80.0, 7.0),
+      },
+      {
+        p_code: "LK1103",
+        admin_level: "ds_division",
+        name_en: "Colombo",
+        normalized_name: "colombo",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: "LK11",
+        district_name: "Colombo",
+        min_lon: 79.82,
+        min_lat: 6.91,
+        max_lon: 79.89,
+        max_lat: 6.98,
+        geometry: makePolygon(79.82, 6.91, 79.89, 6.98),
+      },
+      {
+        p_code: "LK-SEA-PUT-CMB",
+        admin_level: "marine_zone",
+        name_en: "Puttalam to Colombo",
+        normalized_name: "puttalamtocolombo",
+        province_pcode: "LK-SEA",
+        province_name: "Sri Lanka Marine",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 79.55,
+        min_lat: 6.94,
+        max_lon: 79.81,
+        max_lat: 8.20,
+        geometry: makePolygon(79.55, 6.94, 79.81, 8.20),
+      },
+      {
+        p_code: "LK-SEA-EEZ",
+        admin_level: "marine_zone",
+        name_en: "Sri Lanka Deep Sea",
+        normalized_name: "srilankadeepsea",
+        province_pcode: "LK-SEA",
+        province_name: "Sri Lanka Marine",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 77.0,
+        min_lat: 2.5,
+        max_lon: 85.2,
+        max_lat: 11.4,
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [77.0, 2.5],
+              [85.2, 2.5],
+              [85.2, 11.4],
+              [77.0, 11.4],
+              [77.0, 2.5],
+            ],
+            // Inner hole covering land DS box so land never resolves as EEZ
+            [
+              [79.81, 6.85],
+              [80.1, 6.85],
+              [80.1, 7.05],
+              [79.81, 7.05],
+              [79.81, 6.85],
+            ],
+          ],
+        },
+      },
+    ],
+    documents: [
+      {
+        id: 1,
+        source_system: "meteo_advisory",
+        bulletin_type: "marine_advisory",
+        source_url: "https://www.meteo.gov.lk/marine.pdf",
+        content_hash: "marine-hash-1",
+        issued_at: "2026-11-30 06:00:00",
+        expires_at: null,
+        is_superseded: 0,
+        headline_summary: "Strong winds warned for Puttalam to Colombo coastal sea area and deep sea.",
+        headline_summary_si: null,
+        headline_summary_ta: null,
+      },
+    ],
+    alerts: [
+      {
+        id: 1,
+        document_id: 1,
+        source_system: "meteo_advisory",
+        admin_level: "marine_zone",
+        province_pcode: "LK-SEA",
+        province_name: "Sri Lanka Marine",
+        district_pcode: null,
+        district_name: null,
+        ds_pcode: "LK-SEA-PUT-CMB",
+        ds_name: "Puttalam to Colombo",
+        hazard: "strong_wind",
+        severity: "high",
+        native_level: "Rough Seas / 60 kmph",
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+        rainfall_mm: null,
+        water_level_m: null,
+        reason: "Wind speed may increase up to 60 kmph off Puttalam to Colombo.",
+        source_snippet: "Puttalam to Colombo",
+        verification_status: "verified",
+      },
+      {
+        id: 2,
+        document_id: 1,
+        source_system: "meteo_advisory",
+        admin_level: "marine_zone",
+        province_pcode: "LK-SEA",
+        province_name: "Sri Lanka Marine",
+        district_pcode: null,
+        district_name: null,
+        ds_pcode: "LK-SEA-EEZ",
+        ds_name: "Sri Lanka Deep Sea",
+        hazard: "strong_wind",
+        severity: "low",
+        native_level: "Multi-day boats caution",
+        reason: "Deep-sea fishing vessels advised to be vigilant.",
+        source_snippet: "Sri Lanka Deep Sea",
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+        rainfall_mm: null,
+        water_level_m: null,
+        verification_status: "verified",
+      },
+    ],
+    audit_rejected: [],
+    system_status: [],
+    alert_events: [],
+  };
+
+  const store = new DisasterStore(seed, null);
+  await withServer(store, async (base) => {
+    // OpenAPI includes marine_zone and widened lat/lon bounds
+    const openApi = await fetch(`${base}/openapi.json`).then((r) => r.json());
+    const adminParam = openApi.paths["/v1/alerts"].get.parameters.find(
+      (p: { name: string }) => p.name === "admin_level"
+    );
+    assert.ok(adminParam.schema.enum.includes("marine_zone"));
+    const latParam = openApi.paths["/v1/alerts/point"].get.parameters.find(
+      (p: { name: string }) => p.name === "lat"
+    );
+    assert.equal(latParam.schema.minimum, 2.0);
+    assert.equal(latParam.schema.maximum, 16.0);
+
+    // Coastal offshore point (only 0.015 deg from Colombo DS!) resolves to marine_zone, not DS pad snap
+    const coastalRes = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.805`).then((r) => r.json());
+    assert.equal(coastalRes.resolved_location.admin_level, "marine_zone");
+    assert.equal(coastalRes.resolved_location.marine_pcode, "LK-SEA-PUT-CMB");
+    assert.equal(coastalRes.resolved_location.marine_zone, "Puttalam to Colombo");
+    // Inherits both overlapping coastal zone AND deep sea EEZ alerts
+    assert.equal(coastalRes.alert_count, 2);
+    assert.equal(coastalRes.resolved_location.covering_zones.length, 2);
+
+    // Deep-sea point outside 12nm sector resolves to EEZ
+    const deepRes = await fetch(`${base}/v1/alerts/point?lat=4.0&lon=78.0`).then((r) => r.json());
+    assert.equal(deepRes.resolved_location.marine_pcode, "LK-SEA-EEZ");
+    assert.equal(deepRes.alert_count, 1);
+    assert.equal(deepRes.alerts[0].place, "Sri Lanka Deep Sea");
+
+    // Land DS point still resolves to land DS division with zero marine leakage
+    const landRes = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.85`).then((r) => r.json());
+    assert.equal(landRes.resolved_location.ds_pcode, "LK1103");
+    assert.equal(landRes.alert_count, 0);
+
+    // Point lookup by place name works for marine_zone without colliding with Colombo District
+    const marinePlace = await fetch(`${base}/v1/alerts/place?name=Puttalam%20to%20Colombo`).then((r) =>
+      r.json()
+    );
+    assert.equal(marinePlace.resolved_location.admin_level, "marine_zone");
+    assert.equal(marinePlace.resolved_location.p_code, "LK-SEA-PUT-CMB");
+    assert.equal(marinePlace.alert_count, 1);
+
+    const landPlace = await fetch(`${base}/v1/alerts/place?name=Colombo`).then((r) => r.json());
+    assert.equal(landPlace.resolved_location.admin_level, "district");
+    assert.equal(landPlace.alert_count, 0);
+
+    // Search + geometry + GeoJSON + CAP + summary
+    const searchMarine = await fetch(`${base}/v1/places/search?q=deep&level=marine_zone`).then((r) =>
+      r.json()
+    );
+    assert.equal(searchMarine.results[0].p_code, "LK-SEA-EEZ");
+
+    const geojson = await fetch(`${base}/v1/alerts/geojson`).then((r) => r.json());
+    assert.equal(geojson.features.length, 2);
+    assert.equal(geojson.features[0].properties.admin_level, "marine_zone");
+
+    const capXml = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+    assert.match(capXml, /<areaDesc>Puttalam to Colombo, Sri Lanka Marine<\/areaDesc>/);
+
+    const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
+    assert.equal(summary.total_alerts, 2);
+    assert.deepEqual(summary.by_district, []);
+  });
+});
+
+test("API serves river_basin point intersection, place lookup, search, GeoJSON, CAP, and OpenAPI schema", async () => {
+  const seed: SeedDataset = {
+    places: [
+      {
+        p_code: "LK1",
+        admin_level: "province",
+        name_en: "Western",
+        normalized_name: "western",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 79.8,
+        min_lat: 6.7,
+        max_lon: 80.2,
+        max_lat: 7.2,
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [79.8, 6.7],
+              [80.2, 6.7],
+              [80.2, 7.2],
+              [79.8, 7.2],
+              [79.8, 6.7],
+            ],
+          ],
+        },
+      },
+      {
+        p_code: "LK11",
+        admin_level: "district",
+        name_en: "Colombo",
+        normalized_name: "colombo",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: "LK11",
+        district_name: "Colombo",
+        min_lon: 79.82,
+        min_lat: 6.8,
+        max_lon: 80.1,
+        max_lat: 7.05,
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [79.82, 6.8],
+              [80.1, 6.8],
+              [80.1, 7.05],
+              [79.82, 7.05],
+              [79.82, 6.8],
+            ],
+          ],
+        },
+      },
+      {
+        p_code: "LK1103",
+        admin_level: "ds_division",
+        name_en: "Colombo",
+        normalized_name: "colombo",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: "LK11",
+        district_name: "Colombo",
+        min_lon: 79.82,
+        min_lat: 6.9,
+        max_lon: 79.92,
+        max_lat: 7.0,
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [79.82, 6.9],
+              [79.92, 6.9],
+              [79.92, 7.0],
+              [79.82, 7.0],
+              [79.82, 6.9],
+            ],
+          ],
+        },
+      },
+      {
+        p_code: "LK-RIV-KELANI",
+        admin_level: "river_basin",
+        name_en: "Kelani Ganga",
+        normalized_name: "kelaniganga",
+        province_pcode: "LK-RIV",
+        province_name: "Sri Lanka River Basins",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 79.84,
+        min_lat: 6.92,
+        max_lon: 80.2,
+        max_lat: 7.02,
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [79.84, 6.92],
+              [80.2, 6.92],
+              [80.2, 7.02],
+              [79.84, 7.02],
+              [79.84, 6.92],
+            ],
+          ],
+        },
+      },
+    ],
+    documents: [
+      {
+        id: 1,
+        source_system: "irrigation_flood",
+        bulletin_type: "river_flood_warning",
+        source_url: "https://www.irrigation.gov.lk/kelani.pdf",
+        content_hash: "river-hash-1",
+        issued_at: "2026-11-30 07:00:00",
+        expires_at: null,
+        is_superseded: 0,
+        headline_summary: "Minor flood warning for Kelani Ganga basin.",
+        headline_summary_si: null,
+        headline_summary_ta: null,
+      },
+    ],
+    alerts: [
+      {
+        id: 1,
+        document_id: 1,
+        source_system: "irrigation_flood",
+        admin_level: "river_basin",
+        province_pcode: "LK-RIV",
+        province_name: "Sri Lanka River Basins",
+        district_pcode: null,
+        district_name: null,
+        ds_pcode: "LK-RIV-KELANI",
+        ds_name: "Kelani Ganga",
+        hazard: "flood",
+        severity: "high",
+        native_level: "Minor Flood",
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+        rainfall_mm: null,
+        water_level_m: 4.5,
+        reason: "Kelani Ganga river basin reached Minor Flood level.",
+        source_snippet: "Kelani Ganga",
+        verification_status: "verified",
+      },
+    ],
+    audit_rejected: [],
+    system_status: [],
+    alert_events: [],
+  };
+
+  const store = new DisasterStore(seed, null);
+  await withServer(store, async (base) => {
+    const openApi = await fetch(`${base}/openapi.json`).then((r) => r.json());
+    const adminParam = openApi.paths["/v1/alerts"].get.parameters.find(
+      (p: { name: string }) => p.name === "admin_level"
+    );
+    assert.ok(adminParam.schema.enum.includes("river_basin"));
+    assert.ok("river_basin" in openApi.components.schemas.AlertItem.properties);
+
+    // Point inside Colombo DS AND inside Kelani Ganga floodplain inherits river_basin flood alert
+    const floodPoint = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.88`).then((r) =>
+      r.json()
+    );
+    assert.equal(floodPoint.resolved_location.ds_pcode, "LK1103");
+    assert.equal(floodPoint.resolved_location.river_basins[0].p_code, "LK-RIV-KELANI");
+    assert.equal(floodPoint.alert_count, 1);
+    assert.equal(floodPoint.alerts[0].admin_level, "river_basin");
+    assert.equal(floodPoint.alerts[0].river_basin, "Kelani Ganga");
+
+    // Point inside Colombo DS but outside Kelani Ganga polygon does NOT trigger river_basin flood alert
+    const dryPoint = await fetch(`${base}/v1/alerts/point?lat=6.905&lon=79.83`).then((r) =>
+      r.json()
+    );
+    assert.equal(dryPoint.resolved_location.ds_pcode, "LK1103");
+    assert.equal(dryPoint.resolved_location.river_basins, undefined);
+    assert.equal(dryPoint.alert_count, 0);
+
+    // Place lookup by river alias works
+    const placeRes = await fetch(`${base}/v1/alerts/place?name=Kelani%20River`).then((r) =>
+      r.json()
+    );
+    assert.equal(placeRes.resolved_location.admin_level, "river_basin");
+    assert.equal(placeRes.resolved_location.p_code, "LK-RIV-KELANI");
+    assert.equal(placeRes.alert_count, 1);
+
+    // Places search filtered by level=river_basin
+    const searchRes = await fetch(`${base}/v1/places/search?q=kelani&level=river_basin`).then((r) =>
+      r.json()
+    );
+    assert.equal(searchRes.results.length, 1);
+    assert.equal(searchRes.results[0].p_code, "LK-RIV-KELANI");
+
+    // GeoJSON, CAP XML, and Summary
+    const geojson = await fetch(`${base}/v1/alerts/geojson`).then((r) => r.json());
+    assert.equal(geojson.features.length, 1);
+    assert.equal(geojson.features[0].properties.admin_level, "river_basin");
+
+    const capXml = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+    assert.match(capXml, /<areaDesc>Kelani Ganga, Sri Lanka River Basins<\/areaDesc>/);
+
+    const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
+    assert.equal(summary.total_alerts, 1);
+    assert.deepEqual(summary.by_district, []);
+  });
+});
+
+test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shoreline jitter, surfaces river basins on place/province, and locks concurrent poll", async () => {
+  const seed: SeedDataset = {
+    places: [
+      {
+        p_code: "LK1",
+        admin_level: "province",
+        name_en: "Western",
+        normalized_name: "western",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 79.82,
+        min_lat: 6.7,
+        max_lon: 80.2,
+        max_lat: 7.2,
+        geometry: makePolygon(79.82, 6.7, 80.2, 7.2),
+      },
+      {
+        p_code: "LK11",
+        admin_level: "district",
+        name_en: "Colombo",
+        normalized_name: "colombo",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: "LK11",
+        district_name: "Colombo",
+        min_lon: 79.82,
+        min_lat: 6.8,
+        max_lon: 80.1,
+        max_lat: 7.05,
+        geometry: makePolygon(79.82, 6.8, 80.1, 7.05),
+      },
+      {
+        p_code: "LK1103",
+        admin_level: "ds_division",
+        name_en: "Colombo",
+        normalized_name: "colombo",
+        province_pcode: "LK1",
+        province_name: "Western",
+        district_pcode: "LK11",
+        district_name: "Colombo",
+        min_lon: 79.82,
+        min_lat: 6.9,
+        max_lon: 79.92,
+        max_lat: 7.0,
+        geometry: makePolygon(79.82, 6.9, 79.92, 7.0),
+      },
+      {
+        p_code: "LK-SEA-PUT-CMB",
+        admin_level: "marine_zone",
+        name_en: "Puttalam to Colombo",
+        normalized_name: "puttalamtocolombo",
+        province_pcode: "LK-SEA",
+        province_name: "Sri Lanka Marine",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 79.55,
+        min_lat: 6.9,
+        max_lon: 79.82,
+        max_lat: 7.2,
+        geometry: makePolygon(79.55, 6.9, 79.82, 7.2),
+      },
+      {
+        p_code: "LK-RIV-KELANI",
+        admin_level: "river_basin",
+        name_en: "Kelani Ganga",
+        normalized_name: "kelaniganga",
+        province_pcode: "LK-RIV",
+        province_name: "Sri Lanka River Basins",
+        district_pcode: null,
+        district_name: null,
+        min_lon: 79.84,
+        min_lat: 6.92,
+        max_lon: 80.2,
+        max_lat: 7.02,
+        geometry: makePolygon(79.84, 6.92, 80.2, 7.02),
+      },
+    ],
+    documents: [
+      {
+        id: 1,
+        source_system: "irrigation_flood",
+        bulletin_type: "river_flood_warning",
+        scope_key: "kelaniganga",
+        source_url: "https://www.dmc.gov.lk/kelani.pdf",
+        content_hash: "cap-river-hash",
+        issued_at: "2026-11-30 07:00:00",
+        expires_at: "2026-12-02 07:00:00",
+        is_superseded: 0,
+        headline_summary: "Kelani Ganga flood warning",
+        headline_summary_si: null,
+        headline_summary_ta: null,
+      },
+    ],
+    alerts: [
+      {
+        id: 1,
+        document_id: 1,
+        source_system: "irrigation_flood",
+        admin_level: "river_basin",
+        province_pcode: "LK-RIV",
+        province_name: "Sri Lanka River Basins",
+        district_pcode: null,
+        district_name: null,
+        ds_pcode: "LK-RIV-KELANI",
+        ds_name: "Kelani Ganga",
+        hazard: "flood",
+        severity: "high",
+        native_level: null,
+        affected_families: null,
+        affected_persons: null,
+        deaths: null,
+        injured: null,
+        missing: null,
+        houses_fully_damaged: null,
+        houses_partially_damaged: null,
+        safety_centers: null,
+        rainfall_mm: null,
+        water_level_m: 4.5,
+        reason: "Kelani Ganga river basin flood warning.",
+        source_snippet: "Kelani Ganga",
+        verification_status: "verified",
+      },
+    ],
+    audit_rejected: [],
+    system_status: [],
+    alert_events: [],
+  };
+
+  const store = new DisasterStore(seed, null);
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>((resolve) => {
+    releasePoll = resolve;
+  });
+  let pollStartedResolve!: () => void;
+  const pollStarted = new Promise<void>((resolve) => {
+    pollStartedResolve = resolve;
+  });
+
+  const prevToken = process.env.INGEST_API_TOKEN;
+  process.env.INGEST_API_TOKEN = "test-lock-token";
+
+  const app = createApp(store, {
+    pollRunner: async () => {
+      pollStartedResolve();
+      await pollGate;
+      return [];
+    },
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. CAP XML formats ISO-8601 timestamps and avoids "(null)"
+    const capXml = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+    assert.match(capXml, /<sent>2026-11-30T07:00:00Z<\/sent>/);
+    assert.match(capXml, /<expires>2026-12-02T07:00:00Z<\/expires>/);
+    assert.match(capXml, /<headline>Kelani Ganga: Flood<\/headline>/);
+    assert.equal(capXml.includes("(null)"), false);
+
+    // 2. Tight shoreline jitter (0.001 deg west of Colombo DS) snaps to land DS division, while 0.015 deg stays marine
+    const shoreRes = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.819`).then((r) => r.json());
+    assert.equal(shoreRes.resolved_location.ds_pcode, "LK1103");
+
+    const offshoreRes = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.805`).then((r) => r.json());
+    assert.equal(offshoreRes.resolved_location.admin_level, "marine_zone");
+    assert.equal(offshoreRes.resolved_location.marine_pcode, "LK-SEA-PUT-CMB");
+
+    // 3. /v1/alerts/place (Colombo District) and /v1/alerts/province (Western) include overlapping Kelani Ganga river_basin alert
+    const placeRes = await fetch(`${base}/v1/alerts/place?name=Colombo`).then((r) => r.json());
+    assert.equal(placeRes.alert_count, 1);
+    assert.equal(placeRes.alerts[0].admin_level, "river_basin");
+    assert.equal(placeRes.alerts[0].river_basin, "Kelani Ganga");
+
+    const provRes = await fetch(`${base}/v1/alerts/province?name=Western`).then((r) => r.json());
+    assert.equal(provRes.alert_count, 1);
+    assert.equal(provRes.alerts[0].river_basin, "Kelani Ganga");
+
+    // 4. Concurrent POST /v1/ingest/poll returns 409 Conflict
+    const firstPollPromise = fetch(`${base}/v1/ingest/poll`, {
+      method: "POST",
+      headers: { Authorization: "Bearer test-lock-token" },
+    });
+    await pollStarted;
+    const secondPoll = await fetch(`${base}/v1/ingest/poll`, {
+      method: "POST",
+      headers: { Authorization: "Bearer test-lock-token" },
+    });
+    assert.equal(secondPoll.status, 409);
+    releasePoll();
+    const firstPoll = await firstPollPromise;
+    assert.equal(firstPoll.status, 200);
+  } finally {
+    if (prevToken === undefined) delete process.env.INGEST_API_TOKEN;
+    else process.env.INGEST_API_TOKEN = prevToken;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("shared pollLock coordinates external scheduler with /v1/ingest/poll and seed export preserves seen_urls", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-ops-"));
+  const seedPath = path.join(tmpDir, "disaster-data.json");
+  const db1Path = path.join(tmpDir, "db1.sqlite");
+  const db2Path = path.join(tmpDir, "db2.sqlite");
+
+  const seedWithDoc: SeedDataset = {
+    places: [],
+    documents: [
+      {
+        id: 1,
+        source_system: "nbro_landslide",
+        bulletin_type: "landslide_ew",
+        scope_key: null,
+        source_url: "https://www.dmc.gov.lk/images/dmcreports/original.pdf",
+        content_hash: "hash-seen-url-1",
+        issued_at: "2026-11-30 07:00:00",
+        expires_at: "2026-12-02 07:00:00",
+        is_superseded: 0,
+        headline_summary: "Test bulletin",
+        headline_summary_si: null,
+        headline_summary_ta: null,
+      },
+    ],
+    alerts: [],
+    audit_rejected: [],
+    system_status: [],
+    alert_events: [],
+  };
+  const store1 = new DisasterStore(seedWithDoc, db1Path);
+  const dupUrl = "https://www.dmc.gov.lk/images/dmcreports/duplicate-copy.pdf";
+  store1.recordSeenUrl(dupUrl, 1);
+  assert.equal(store1.hasDocumentUrl(dupUrl), true);
+  store1.exportSeedFile(seedPath);
+  store1.close();
+
+  // Cold-start SQLite DB from exported JSON snapshot preserves seen_urls
+  const store2 = DisasterStore.fromFile(db2Path, seedPath);
+  assert.equal(store2.hasDocumentUrl(dupUrl), true);
+  assert.deepEqual(store2.seenUrls, [{ url: dupUrl, document_id: 1 }]);
+
+  // Shared pollLock blocks HTTP poll when background scheduler holds lock
+  const sharedLock = { inFlight: true };
+  const prevToken = process.env.INGEST_API_TOKEN;
+  process.env.INGEST_API_TOKEN = "shared-lock-token";
+  const app = createApp(store2, {
+    pollLock: sharedLock,
+    pollRunner: async () => [],
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const blocked = await fetch(`${base}/v1/ingest/poll`, {
+      method: "POST",
+      headers: { Authorization: "Bearer shared-lock-token" },
+    });
+    assert.equal(blocked.status, 409);
+
+    sharedLock.inFlight = false;
+    const allowed = await fetch(`${base}/v1/ingest/poll`, {
+      method: "POST",
+      headers: { Authorization: "Bearer shared-lock-token" },
+    });
+    assert.equal(allowed.status, 200);
+    assert.equal(sharedLock.inFlight, false);
+  } finally {
+    if (prevToken === undefined) delete process.env.INGEST_API_TOKEN;
+    else process.env.INGEST_API_TOKEN = prevToken;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store2.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

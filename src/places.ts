@@ -27,6 +27,13 @@ export const PLACE_ALIASES: Record<string, string[]> = {
   ridigama: ["rideegama"],
   katupota: ["bamunakotuwa"],
   katupotha: ["bamunakotuwa"],
+  gallefourgravets: ["galle4gravets"],
+  kandyfourgravets: ["gangawatakorale"],
+  kandyfourgravetsandgangawatakorale: ["gangawatakorale"],
+  kandyfourgravetsgangawatakorale: ["gangawatakorale"],
+  moneragala: ["monaragala"],
+  kaluwanchikudy: ["manmunaisoutheruvilpattu"],
+  kaluwanchikudi: ["manmunaisoutheruvilpattu"],
 };
 
 export const DS_CAPITAL_ALIASES: Record<string, string[]> = {
@@ -34,6 +41,313 @@ export const DS_CAPITAL_ALIASES: Record<string, string[]> = {
   galle: ["galle4gravets"],
   matara: ["matarafourgravets"],
 };
+
+const MARINE_SECTOR_NORMS = [
+  "puttalamtocolombo",
+  "colombotogalle",
+  "galletohambantota",
+  "hambantotatopottuvil",
+  "pottuviltobatticaloa",
+  "batticaloatotrincomalee",
+  "trincomaleetokankesanthurai",
+  "kankesanthuraitomannar",
+  "mannartoputtalam",
+] as const;
+
+const MARINE_PORT_POSITIONS: Array<[RegExp, number]> = [
+  [/\bputtalam\b/i, 0],
+  [/\bchilaw\b/i, 0.4],
+  [/\bnegombo\b/i, 0.7],
+  [/\bcolombo\b/i, 1],
+  [/\bkalutara\b|\bberuwala\b|\bbentota\b/i, 1.5],
+  [/\bgalle\b/i, 2],
+  [/\bmatara\b|\bweligama\b/i, 2.4],
+  [/\btangalle\b/i, 2.7],
+  [/\bhambantota\b/i, 3],
+  [/\bkirinda\b|\byala\b/i, 3.5],
+  [/\bpottuvil\b|\bpothuvil\b/i, 4],
+  [/\bkalmunai\b|\boluvil\b/i, 4.6],
+  [/\bbatticaloa\b/i, 5],
+  [/\bkalkudah\b|\bvakarai\b/i, 5.5],
+  [/\btrincomalee\b/i, 6],
+  [/\bmullaitivu\b|\bmullaitheevu\b/i, 6.5],
+  [/\bpoint\s+pedro\b/i, 6.85],
+  [/\bkankesanthurai\b|\bkankesanturai\b|\bkks\b/i, 7],
+  [/\bjaffna\b|\bkayts\b/i, 7.25],
+  [/\bmannar\b|\btalaimannar\b/i, 8],
+  [/\bkalpitiya\b/i, 8.6],
+];
+
+export const MARINE_ZONE_ALIASES: Record<string, string[]> = {
+  palkbay: ["kankesanthuraitomannar"],
+  palkstrait: ["kankesanthuraitomannar"],
+  gulfofmannar: ["mannartoputtalam"],
+  deepsea: ["srilankadeepsea"],
+  srilankadeepsea: ["srilankadeepsea"],
+  srilankadeepses: ["srilankadeepsea"],
+  eez: ["srilankadeepsea"],
+  exclusiveeconomiczone: ["srilankadeepsea"],
+  bayofbengal: ["bayofbengal"],
+  southwestbayofbengal: ["bayofbengal"],
+  southeastbayofbengal: ["bayofbengal"],
+  southbayofbengal: ["bayofbengal"],
+  centralbayofbengal: ["bayofbengal"],
+  arabiansea: ["arabiansea"],
+  southeastarabiansea: ["arabiansea"],
+  southarabiansea: ["arabiansea"],
+  eastcentralarabiansea: ["arabiansea"],
+};
+
+function arcClockwiseContains(from: number, to: number, test: number): boolean {
+  const f = ((from % 9) + 9) % 9;
+  const t = ((to % 9) + 9) % 9;
+  const x = ((test % 9) + 9) % 9;
+  if (f <= t) return x >= f && x <= t;
+  return x >= f || x <= t;
+}
+
+function collectSegmentsBetween(fromPos: number, toPos: number, clockwise: boolean): string[] {
+  const N = MARINE_SECTOR_NORMS.length;
+  const result: string[] = [];
+  if (Math.abs(fromPos - toPos) < 1e-6) {
+    const idx = Math.floor(((fromPos % N) + N) % N);
+    return [MARINE_SECTOR_NORMS[idx]];
+  }
+  if (clockwise) {
+    let cur = ((fromPos % N) + N) % N;
+    const target = ((toPos % N) + N) % N;
+    const dist = target >= cur ? target - cur : N - cur + target;
+    let covered = 0;
+    while (covered < dist - 1e-6 && result.length < N) {
+      const segIdx = Math.floor(cur) % N;
+      const segEnd = segIdx + 1;
+      const step = Math.min(dist - covered, segEnd - cur);
+      if (!result.includes(MARINE_SECTOR_NORMS[segIdx])) {
+        result.push(MARINE_SECTOR_NORMS[segIdx]);
+      }
+      covered += Math.max(step, 0.001);
+      cur = (cur + Math.max(step, 0.001)) % N;
+    }
+  } else {
+    let cur = ((fromPos % N) + N) % N;
+    const target = ((toPos % N) + N) % N;
+    const dist = cur >= target ? cur - target : cur + N - target;
+    let covered = 0;
+    while (covered < dist - 1e-6 && result.length < N) {
+      const epsCur = cur === 0 ? N : cur;
+      const segIdx = Math.floor(epsCur - 1e-6) % N;
+      const step = Math.min(dist - covered, epsCur - segIdx);
+      if (!result.includes(MARINE_SECTOR_NORMS[segIdx])) {
+        result.push(MARINE_SECTOR_NORMS[segIdx]);
+      }
+      covered += Math.max(step, 0.001);
+      cur = (((cur - Math.max(step, 0.001)) % N) + N) % N;
+    }
+  }
+  return result;
+}
+
+export function expandMarineZoneTargets(rawName: string): string[] | null {
+  const text = rawName.trim();
+  if (!text) return null;
+  const norm = normalizeName(text);
+  if (MARINE_ZONE_ALIASES[norm]) {
+    return MARINE_ZONE_ALIASES[norm];
+  }
+
+  const lower = text.toLowerCase();
+  const targets = new Set<string>();
+
+  if (/\bbay\s+of\s+bengal\b/.test(lower)) targets.add("bayofbengal");
+  if (/\barabian\s+sea\b/.test(lower)) targets.add("arabiansea");
+  if (/\bpalk\s+(?:bay|strait)\b/.test(lower)) targets.add("kankesanthuraitomannar");
+  if (/\bgulf\s+of\s+mannar\b/.test(lower)) targets.add("mannartoputtalam");
+  if (/\bsri\s*lanka\s+deep\s*sea\b|\beez\b/.test(lower)) targets.add("srilankadeepsea");
+
+  if (
+    /\bsea\s+areas?\s+around\s+the\s+island\b|\ball\s+coastal\b|\bcoastal\s+waters\s+around\b/.test(
+      lower
+    )
+  ) {
+    for (const s of MARINE_SECTOR_NORMS) targets.add(s);
+    if (/\bdeep\b/.test(lower)) targets.add("srilankadeepsea");
+    return [...targets];
+  }
+
+  const hits: Array<{ index: number; pos: number }> = [];
+  for (const [re, pos] of MARINE_PORT_POSITIONS) {
+    const m = re.exec(lower);
+    if (m) {
+      hits.push({ index: m.index, pos });
+    }
+  }
+  hits.sort((a, b) => a.index - b.index);
+
+  if (hits.length >= 2) {
+    // Expect "from X to Y [via A, B]" phrasing -> first two ordered mentions when separated by 'to', else first->second
+    const viaIdx = lower.indexOf(" via ");
+    const mainPart = viaIdx !== -1 ? hits.filter((h) => h.index < viaIdx) : hits;
+    const viaPart = viaIdx !== -1 ? hits.filter((h) => h.index >= viaIdx) : [];
+
+    const startPos = (mainPart[0] ?? hits[0]).pos;
+    const endPos = (mainPart[mainPart.length - 1] ?? hits[hits.length - 1]).pos;
+
+    let clockwise: boolean;
+    if (viaPart.length > 0) {
+      const cwMatches = viaPart.filter((v) => arcClockwiseContains(startPos, endPos, v.pos)).length;
+      const ccwMatches = viaPart.filter((v) => arcClockwiseContains(endPos, startPos, v.pos)).length;
+      clockwise = cwMatches >= ccwMatches;
+    } else {
+      const cwDist = (endPos - startPos + 9) % 9;
+      clockwise = cwDist <= 4.5;
+    }
+
+    for (const seg of collectSegmentsBetween(startPos, endPos, clockwise)) {
+      targets.add(seg);
+    }
+    return [...targets];
+  }
+
+  if (hits.length === 1 && /\bsea|coast|off\b/.test(lower)) {
+    const pos = hits[0].pos;
+    const idx = Math.floor(pos) % 9;
+    targets.add(MARINE_SECTOR_NORMS[idx]);
+    if (Number.isInteger(pos)) {
+      targets.add(MARINE_SECTOR_NORMS[(idx + 8) % 9]);
+    }
+    return [...targets];
+  }
+
+  return targets.size > 0 ? [...targets] : null;
+}
+
+export const RIVER_BASIN_ALIASES: Record<string, string[]> = {
+  kelani: ["kelaniganga"],
+  kelaniriver: ["kelaniganga"],
+  kelaniganga: ["kelaniganga"],
+  kelaniriverbasin: ["kelaniganga"],
+  gurugodaoya: ["kelaniganga"],
+  seethawakaganga: ["kelaniganga"],
+  weoya: ["kelaniganga"],
+  wakoya: ["kelaniganga"],
+  kehelgamuoya: ["kelaniganga"],
+  maskelioya: ["kelaniganga"],
+  pussellioya: ["kelaniganga"],
+  kuda: ["kudaganga"],
+  kudaganga: ["kudaganga"],
+  kudagangasubbasin: ["kudaganga"],
+  kudagangasubbasinofkaluriver: ["kudaganga"],
+  kalu: ["kaluganga"],
+  kaluriver: ["kaluganga"],
+  kaluganga: ["kaluganga"],
+  kaluriverbasin: ["kaluganga"],
+  maguruganga: ["kaluganga"],
+  gin: ["ginganga"],
+  ginriver: ["ginganga"],
+  ginganga: ["ginganga"],
+  nilwala: ["nilwalaganga"],
+  nilwalariver: ["nilwalaganga"],
+  nilwalaganga: ["nilwalaganga"],
+  walawe: ["walaweganga"],
+  walaweriver: ["walaweganga"],
+  walaweganga: ["walaweganga"],
+  mahaweli: ["mahaweliganga"],
+  mahaweliriver: ["mahaweliganga"],
+  mahaweliganga: ["mahaweliganga"],
+  attanagaluoya: ["attanagaluoya"],
+  attanagalluoya: ["attanagaluoya"],
+  attanagallu: ["attanagaluoya"],
+  attanagaluoyabasin: ["attanagaluoya"],
+  uruwaloya: ["attanagaluoya"],
+  mahaoya: ["mahaoya"],
+  mahaoyabasin: ["mahaoya"],
+  deduruoya: ["deduruoya"],
+  deduruoyabasin: ["deduruoya"],
+  kalaoya: ["kalaoya"],
+  kalaoyabasin: ["kalaoya"],
+  malwathuoya: ["malwathuoya"],
+  malwathuoyabasin: ["malwathuoya"],
+  aruviaru: ["malwathuoya"],
+  yanoya: ["yanoya"],
+  maoya: ["maoya"],
+  mioya: ["mioya"],
+  meeoya: ["mioya"],
+  maduruoya: ["maduruoya"],
+  galoya: ["galoya"],
+  mundeniaru: ["mundeniaru"],
+  kirindioya: ["kirindioya"],
+  menikganga: ["menikganga"],
+  menikriver: ["menikganga"],
+  kumbukkanoya: ["kumbukkanoya"],
+  hedaoya: ["hedaoya"],
+  bentharaganga: ["bentharaganga"],
+  bentotaganga: ["bentharaganga"],
+  bentaraganga: ["bentharaganga"],
+  modaragaramaru: ["modaragamaru"],
+  modaragamaru: ["modaragamaru"],
+  kanagarayanaru: ["kanagarayanaru"],
+  thiruppumoddaiaru: ["thiruppumoddaiaru"],
+  navakiriaru: ["navakiriaru"],
+  urubokuoya: ["urubokuoya"],
+  urubokkaganga: ["urubokuoya"],
+  urubokuganga: ["urubokuoya"],
+  bolgoda: ["bolgoda"],
+  bolgodalake: ["bolgoda"],
+};
+
+const RIVER_BASIN_PATTERNS: Array<[RegExp, string]> = [
+  [/\bkuda\s*ganga\b/i, "kudaganga"],
+  [/\bgurugoda\s*oya\b|\bseethawaka\s*ganga\b|\bwe\s*oya\b|\bwak\s*oya\b|\bkehelgamu\s*oya\b|\bmaskeli(?:ya)?\s*oya\b|\bpusselli\s*oya\b/i, "kelaniganga"],
+  [/\bkelani\b/i, "kelaniganga"],
+  [/\bkalu\s*(?:ganga|river)\b|\bmaguru\s*ganga\b/i, "kaluganga"],
+  [/\bgin\s*(?:ganga|river)\b/i, "ginganga"],
+  [/\bnilwala\b/i, "nilwalaganga"],
+  [/\bwalawe\b/i, "walaweganga"],
+  [/\bmahaweli\b/i, "mahaweliganga"],
+  [/\battanagall?u\s*oya\b|\buruwal\s*oya\b/i, "attanagaluoya"],
+  [/\bmaha\s*oya\b/i, "mahaoya"],
+  [/\bdeduru\s*oya\b/i, "deduruoya"],
+  [/\bkala\s*oya\b/i, "kalaoya"],
+  [/\bmalwathu\s*oya\b|\baruvi\s*aru\b/i, "malwathuoya"],
+  [/\byan\s*oya\b/i, "yanoya"],
+  [/\bma\s*oya\b/i, "maoya"],
+  [/\bmee?\s*oya\b/i, "mioya"],
+  [/\bmaduru\s*oya\b/i, "maduruoya"],
+  [/\bgal\s*oya\b/i, "galoya"],
+  [/\bmundeni\s*aru\b/i, "mundeniaru"],
+  [/\bkirindi\s*oya\b/i, "kirindioya"],
+  [/\bmenik\s*(?:ganga|river)\b/i, "menikganga"],
+  [/\bkumbukkan\s*oya\b/i, "kumbukkanoya"],
+  [/\bheda\s*oya\b/i, "hedaoya"],
+  [/\bbenth?ara\s*ganga\b|\bbentota\s*(?:ganga|river)\b/i, "bentharaganga"],
+  [/\bmodaragam\s*aru\b/i, "modaragamaru"],
+  [/\bkanagarayan\s*aru\b/i, "kanagarayanaru"],
+  [/\bthiruppu\s*moddai\s*aru\b/i, "thiruppumoddaiaru"],
+  [/\bnavakiri\s*aru\b/i, "navakiriaru"],
+  [/\burubokk?[au]\s*(?:oya|ganga)\b/i, "urubokuoya"],
+  [/\bbolgoda\b/i, "bolgoda"],
+];
+
+export function expandRiverBasinTargets(rawName: string): string[] | null {
+  const text = rawName.trim();
+  if (!text) return null;
+  const norm = normalizeName(text);
+  if (RIVER_BASIN_ALIASES[norm]) {
+    return RIVER_BASIN_ALIASES[norm];
+  }
+  const matches: string[] = [];
+  // Normalize "Kuda Ganga Sub Basin of Kalu River" so it maps to kudaganga without falsely adding kaluganga
+  const scanText = text.replace(
+    /\bkuda\s*ganga\s+sub[\s-]*basin\s+of\s+kalu\s*(?:river|ganga)\b/gi,
+    "Kuda Ganga"
+  );
+  for (const [re, target] of RIVER_BASIN_PATTERNS) {
+    if (re.test(scanText) && !matches.includes(target)) {
+      matches.push(target);
+    }
+  }
+  return matches.length > 0 ? matches : null;
+}
 
 export const BULLETIN_TYPES = [
   "sitrep",
@@ -138,15 +452,16 @@ function parseTimeToken(rawTime: string | undefined): { hour: number; minute: nu
     .replace(/\s*(?:hrs?|hours?)\.?$/i, "")
     .trim();
 
-  // "04.00 p.m.", "11:48 am", "12.00 noon"
-  const ampm = cleaned.match(/^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?|noon|midnight)$/i);
+  // "04.00 p.m.", "11:48 am", "12.00 noon", "12 noon"
+  const ampm = cleaned.match(/^(\d{1,2})(?:[:.](\d{2})(?:[:.](\d{2}))?)?\s*(a\.?m\.?|p\.?m\.?|noon|midnight)$/i);
   if (ampm) {
     let hour = Number(ampm[1]);
-    const minute = Number(ampm[2]);
+    const minute = Number(ampm[2] || "0");
     const second = Number(ampm[3] || "0");
     const mer = ampm[4].replace(/\./g, "").toLowerCase();
     if (mer === "pm" && hour < 12) hour += 12;
     if (mer === "am" && hour === 12) hour = 0;
+    if (mer === "noon" && hour === 12) hour = 12;
     if (mer === "midnight") hour = 0;
     return { hour, minute, second };
   }
@@ -232,13 +547,13 @@ export function toUtcTimestamp(value: string | null | undefined): string | null 
   return raw;
 }
 
-const TIME_TOKEN_RE = String.raw`(?:\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|hrs?|hours?)?|\d{4}\s*(?:hrs?|hours?))`;
+const TIME_TOKEN_RE = String.raw`(?:\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight|hrs?|hours?)?|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight)|\d{4}\s*(?:hrs?|hours?))`;
 const DATE_TOKEN_RE = String.raw`(?:\d{1,2}[-./]\d{1,2}[-./]\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?[\s-]+[A-Za-z]+[\s,-]+\d{4}|\d{4}[-./]\d{1,2}[-./]\d{1,2})`;
 const PHRASE_DATETIME_RE = new RegExp(
   `(?:(${TIME_TOKEN_RE})\\s*(?:on|at)\\s+)?(${DATE_TOKEN_RE})(?:\\s*(?:at|,|\\s)\\s*(${TIME_TOKEN_RE}))?`,
   "i"
 );
-const COMMA_DATETIME_RE = /(\d{1,2}[-./]\d{1,2}[-./]\d{4})\s*,\s*(\d{1,2}[:.]\d{2}(?::\d{2})?(?:\s*(?:a\.?m\.?|p\.?m\.?))?)/i;
+const COMMA_DATETIME_RE = /(\d{1,2}[-./]\d{1,2}[-./]\d{4})\s*,\s*(\d{1,2}[:.]\d{2}(?::\d{2})?(?:\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight|hrs?|hours?))?)/i;
 const VALIDITY_RE = /Validity\s+Period\s*:\s*From\s+([^\n]+?)\s+To\s+([^\n]+)/i;
 const VALID_TILL_RE = /Valid\s+(?:till|until)\s+([^\n]+)/i;
 const METEO_TABLE_DATES_RE =
@@ -322,9 +637,19 @@ export function extractIssuedFromText(rawText: string): string | null {
     const parsed = parseReportTimestamp(issuedAtMatch[1]);
     if (parsed) return parsed;
   }
-  const nbroIssuedMatch = rawText.match(/([^\n]+)\n\s*Date and time issued/i);
+  const nbroSameLineMatch = rawText.match(/Date\s+and\s+time\s+issued\s*[:\-–—]?\s*([^\n]+)/i);
+  if (nbroSameLineMatch) {
+    const parsed = parseReportTimestamp(nbroSameLineMatch[1]);
+    if (parsed) return parsed;
+  }
+  const nbroIssuedMatch = rawText.match(/([^\n]+)\n\s*Date\s+and\s+time\s+issued/i);
   if (nbroIssuedMatch) {
     const parsed = parseReportTimestamp(nbroIssuedMatch[1]);
+    if (parsed) return parsed;
+  }
+  const nbroNextLineMatch = rawText.match(/Date\s+and\s+time\s+issued[^\n]*\n\s*([^\n]+)/i);
+  if (nbroNextLineMatch) {
+    const parsed = parseReportTimestamp(nbroNextLineMatch[1]);
     if (parsed) return parsed;
   }
   const plainIsoDateMatch = rawText.match(/\bDate\s+(\d{4}[./-]\d{1,2}[./-]\d{1,2})\b/);
@@ -361,15 +686,14 @@ export function inferBulletinType(
     head.includes("warning for heavy rain") ||
     fullLower.includes("heavy falls above");
 
-  // Prioritize deterministic computer-generated Meteo bulletin markers
+  // Prioritize explicit marine-only bulletin markers, then land forecasts/heavy-rain/thunderstorm,
+  // before falling back to cyclone/depression keywords that may appear in land advisories.
   if (
     fullLower.includes("lsa/") ||
     fullLower.includes("multi-day boats") ||
     fullLower.includes("deep_sea_areas") ||
     fullLower.includes("deep sea areas") ||
-    fullLower.includes("naval and fishing") ||
-    fullLower.includes("deep depression") ||
-    fullLower.includes("cyclonic storm")
+    fullLower.includes("naval and fishing")
   ) {
     return "marine_advisory";
   }
@@ -398,7 +722,12 @@ export function inferBulletinType(
   if (head.includes("thunderstorm") || head.includes("lightning")) {
     return "thunderstorm_advisory";
   }
-  if (head.includes("sea area") || head.includes("fishermen")) {
+  if (
+    head.includes("sea area") ||
+    head.includes("fishermen") ||
+    fullLower.includes("deep depression") ||
+    fullLower.includes("cyclonic storm")
+  ) {
     return "marine_advisory";
   }
   return "advisory";
@@ -469,8 +798,9 @@ export function resolvePlacesByName(
 
   if (allowedLevels.length === 1 && allowedLevels[0] === "ds_division" && parentDistrict) {
     const normParent = normalizeName(parentDistrict);
+    const parentTargets = new Set<string>([normParent, ...(PLACE_ALIASES[normParent] || [])]);
     const scoped = candidates.filter(
-      (p) => p.district_name && normalizeName(p.district_name) === normParent
+      (p) => p.district_name && parentTargets.has(normalizeName(p.district_name))
     );
     if (scoped.length > 0) {
       candidates = scoped;
@@ -481,6 +811,30 @@ export function resolvePlacesByName(
     for (const p of candidates) {
       if (p.admin_level === level && p.normalized_name === normTarget) {
         return [p];
+      }
+    }
+  }
+
+  if (allowedLevels.includes("marine_zone")) {
+    const marineTargets = expandMarineZoneTargets(name);
+    if (marineTargets?.length) {
+      const matchedMarine = candidates.filter(
+        (p) => p.admin_level === "marine_zone" && marineTargets.includes(p.normalized_name)
+      );
+      if (matchedMarine.length > 0) {
+        return matchedMarine;
+      }
+    }
+  }
+
+  if (allowedLevels.includes("river_basin")) {
+    const riverTargets = expandRiverBasinTargets(name);
+    if (riverTargets?.length) {
+      const matchedRivers = candidates.filter(
+        (p) => p.admin_level === "river_basin" && riverTargets.includes(p.normalized_name)
+      );
+      if (matchedRivers.length > 0) {
+        return matchedRivers;
       }
     }
   }

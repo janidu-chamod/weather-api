@@ -3,7 +3,11 @@ name: Sync Disaster Database
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "*/30 * * * *"
+
+concurrency:
+  group: scrape-and-sync
+  cancel-in-progress: false
 
 permissions:
   contents: write

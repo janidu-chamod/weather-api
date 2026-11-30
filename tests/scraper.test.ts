@@ -214,3 +214,41 @@ test("fetchDmcUrl rejects disallowed hosts immediately without retrying", async 
   );
   assert.equal(sleepCalls, 0);
 });
+
+test("scraper handles multi-anchor rows, single-digit AM/PM times, non-marine special bulletins, and multi-basin flood batches", () => {
+  const html = `
+    <table class="mtable">
+      <tr class="mhead"><td>Title</td><td>Date</td><td>Time</td><td>Download</td></tr>
+      <tr>
+        <td><a href="/index.php?option=com_content&id=42">Special Weather Bulletin No. 03</a></td>
+        <td>2026-11-30</td>
+        <td>9:30 AM</td>
+        <td><a href="/images/dmcreports/Special_Weather_Bulletin_03.pdf">Download</a></td>
+      </tr>
+      <tr>
+        <td>Flood Warning Message - Kelani Ganga</td>
+        <td>2026-11-30</td>
+        <td>8:05 hrs</td>
+        <td><a href="/images/dmcreports/Kelani_Flood.pdf">PDF</a></td>
+      </tr>
+    </table>
+  `;
+  const items = extractPdfLinks(html);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].published_at, "2026-11-30T09:30:00");
+  assert.match(items[0].url, /Special_Weather_Bulletin_03\.pdf$/);
+  assert.equal(items[1].published_at, "2026-11-30T08:05:00");
+
+  // Bare "Special Weather Bulletin" should defer classification to PDF content instead of forcing marine_advisory
+  assert.equal(resolveBulletinType("meteo_advisory", "Special Weather Bulletin No. 03"), null);
+
+  // irrigation_flood can batch up to maxNew (e.g. 4 independent river basins) instead of capping at 2
+  const floodItems = [1, 2, 3, 4].map((n) => ({
+    title: `Flood Warning Message Basin ${n}`,
+    published_at: `2026-11-30T0${n}:00:00`,
+    url: `https://www.dmc.gov.lk/images/dmcreports/basin_${n}.pdf`,
+  }));
+  const batch = selectUnseenBatch("irrigation_flood", floodItems, 4);
+  assert.equal(batch.length, 4);
+});
+

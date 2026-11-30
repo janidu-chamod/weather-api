@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./src/app.js";
@@ -8,22 +9,43 @@ import { DisasterStore } from "./src/store.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function resolveProjectRoot(): string {
+  const candidates = [
+    __dirname,
+    path.resolve(__dirname, ".."),
+    process.cwd(),
+    path.resolve(__dirname, "../.."),
+  ];
+  for (const dir of candidates) {
+    if (
+      fs.existsSync(path.join(dir, "data", "disaster-data.json")) ||
+      fs.existsSync(path.join(dir, "frontend", "index.html"))
+    ) {
+      return dir;
+    }
+  }
+  return process.cwd();
+}
+
+const ROOT_DIR = resolveProjectRoot();
+
 const DB_FILE = process.env.DISASTER_DB_PATH
   ? path.resolve(process.env.DISASTER_DB_PATH)
-  : path.join(__dirname, "data", "disaster.sqlite");
+  : path.join(ROOT_DIR, "data", "disaster.sqlite");
 const LEGACY_SEED_FILE = process.env.DISASTER_DATA_PATH
   ? path.resolve(process.env.DISASTER_DATA_PATH)
-  : path.join(__dirname, "data", "disaster-data.json");
-const FRONTEND_DIR = path.join(__dirname, "frontend");
-const CACHE_DIR = path.join(__dirname, "data", "cache");
+  : path.join(ROOT_DIR, "data", "disaster-data.json");
+const FRONTEND_DIR = path.join(ROOT_DIR, "frontend");
+const CACHE_DIR = path.join(ROOT_DIR, "data", "cache");
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 
+const pollLock = { inFlight: false };
 const store = DisasterStore.fromFile(DB_FILE, LEGACY_SEED_FILE);
-const app = createApp(store, { frontendDir: FRONTEND_DIR, cacheDir: CACHE_DIR });
+const app = createApp(store, { frontendDir: FRONTEND_DIR, cacheDir: CACHE_DIR, pollLock });
 
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`Sri Lanka Disaster & Weather Alerts API listening on http://${HOST}:${PORT}`);
   console.log(
     `Loaded ${store.allPlaces.length} places (${store.dsDivisions.length} DS divisions), ` +
@@ -40,14 +62,16 @@ const scrapeIntervalMin =
       ? 20
       : 0;
 
+let initTimer: ReturnType<typeof setTimeout> | null = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+
 if (hasLlmKey && Number.isFinite(scrapeIntervalMin) && scrapeIntervalMin > 0) {
   console.info(
     `[scheduler] LLM key detected; running initial DMC poll and scheduling every ${scrapeIntervalMin} min.`
   );
-  let polling = false;
   const runPoll = () => {
-    if (polling) return;
-    polling = true;
+    if (pollLock.inFlight) return;
+    pollLock.inFlight = true;
     pollOnce(store, { cacheDir: CACHE_DIR, maxNewPerFeed: 3 })
       .then((results) => {
         console.info(
@@ -66,10 +90,43 @@ if (hasLlmKey && Number.isFinite(scrapeIntervalMin) && scrapeIntervalMin > 0) {
         console.warn("[scheduler] Background poll deferred:", err instanceof Error ? err.message : err);
       })
       .finally(() => {
-        polling = false;
+        pollLock.inFlight = false;
       });
   };
 
-  setTimeout(runPoll, 2000).unref();
-  setInterval(runPoll, scrapeIntervalMin * 60_000).unref();
+  initTimer = setTimeout(runPoll, 2000);
+  initTimer.unref();
+  pollTimer = setInterval(runPoll, scrapeIntervalMin * 60_000);
+  pollTimer.unref();
 }
+
+let shuttingDown = false;
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.info(`[server] Received ${signal}, shutting down cleanly...`);
+  if (initTimer) clearTimeout(initTimer);
+  if (pollTimer) clearInterval(pollTimer);
+  const forceExit = setTimeout(() => {
+    try {
+      store.close();
+    } catch {
+      // Ignore close errors during forced exit
+    }
+    process.exit(1);
+  }, 5000);
+  forceExit.unref();
+  server.close(() => {
+    try {
+      store.persistAtomic();
+      store.close();
+    } catch (err) {
+      console.warn("[server] Error closing SQLite store:", err);
+    }
+    clearTimeout(forceExit);
+    process.exit(0);
+  });
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

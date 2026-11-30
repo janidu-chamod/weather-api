@@ -31,14 +31,21 @@ import {
   inferBulletinType,
   normalizeName,
   parseReportTimestamp,
+  resolvePlacesByName,
   toUtcTimestamp,
   validityPeriodFromText,
 } from "../src/places.js";
 import { extractSitrepDistrictTotals, reconcileSitrepAlerts } from "../src/sitrep.js";
 import { DisasterStore } from "../src/store.js";
-import type { ExtractedAlertItem, PlaceRecord, SeedDataset } from "../src/types.js";
+import {
+  ExtractedReportSchema,
+  type ExtractedAlertItem,
+  type PlaceRecord,
+  type SeedDataset,
+} from "../src/types.js";
 import {
   parseFloodWithdrawalBulletin,
+  parseNoTsunamiBulletin,
   parseSubBasinFloodNotice,
   parseWaterLevelReport,
 } from "../src/waterlevel.js";
@@ -1092,7 +1099,8 @@ test("extractIssuedFromText, inferBulletinType, and flood parsers handle live PD
     "Kuda Ganga Sub Basin of Kalu River extension for next 24 hours.";
   const extRes = parseSubBasinFloodNotice(extensionNotice);
   assert.ok(extRes);
-  assert.equal(extRes.alerts[0].location_name, "Palindanuwara");
+  assert.equal(extRes.alerts[0].admin_level, "river_basin");
+  assert.equal(extRes.alerts[0].location_name, "Kuda Ganga");
 });
 
 test("reconcileSitrepAlerts avoids double-counting when LLM splits a district across hazards", () => {
@@ -1618,12 +1626,955 @@ test("ingestReport guards against unparseable issued_at, pre-expired expires_at,
   assert.equal(dedupRes.status, "ingested");
   assert.equal(dedupRes.alerts_inserted, 1);
   const newestDoc = store.documents[store.documents.length - 1];
-  assert.equal(newestDoc.expires_at, null);
+  // Corrupted expires_at <= issued_at is cleared and receives the 48-hour default TTL
+  assert.equal(newestDoc.expires_at, "2026-12-01 10:30:00");
   const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
   assert.equal(activeAlerts.length, 1);
   assert.equal(activeAlerts[0].severity, "high");
   assert.equal(activeAlerts[0].verification_status, "verified");
 });
+
+function makeMarinePlaces(): PlaceRecord[] {
+  const names: Array<[string, string, number, number, number, number]> = [
+    ["LK-SEA-PUT-CMB", "Puttalam to Colombo", 79.55, 6.94, 79.85, 8.20],
+    ["LK-SEA-CMB-GAL", "Colombo to Galle", 79.60, 6.00, 80.21, 6.94],
+    ["LK-SEA-GAL-HMB", "Galle to Hambantota", 80.21, 5.75, 81.15, 6.12],
+    ["LK-SEA-HMB-POT", "Hambantota to Pottuvil", 81.12, 5.95, 82.05, 6.90],
+    ["LK-SEA-POT-BAT", "Pottuvil to Batticaloa", 81.70, 6.85, 82.08, 7.75],
+    ["LK-SEA-BAT-TRI", "Batticaloa to Trincomalee", 81.24, 7.70, 82.00, 8.60],
+    ["LK-SEA-TRI-KKS", "Trincomalee to Kankesanthurai", 80.04, 8.55, 81.50, 9.85],
+    ["LK-SEA-KKS-MAN", "Kankesanthurai to Mannar", 79.45, 9.05, 80.05, 10.0],
+    ["LK-SEA-MAN-PUT", "Mannar to Puttalam", 79.42, 8.15, 79.85, 9.10],
+    ["LK-SEA-EEZ", "Sri Lanka Deep Sea", 77.0, 2.5, 85.2, 11.4],
+    ["LK-SEA-BOB", "Bay of Bengal", 80.5, 2.0, 92.0, 16.0],
+    ["LK-SEA-ARB", "Arabian Sea", 70.0, 2.0, 80.2, 16.0],
+  ];
+  return names.map(([p_code, name_en, minLon, minLat, maxLon, maxLat]) => ({
+    p_code,
+    admin_level: "marine_zone",
+    name_en,
+    normalized_name: normalizeName(name_en),
+    province_pcode: "LK-SEA",
+    province_name: "Sri Lanka Marine",
+    district_pcode: null,
+    district_name: null,
+    min_lon: minLon,
+    min_lat: minLat,
+    max_lon: maxLon,
+    max_lat: maxLat,
+    geometry: makePolygon(minLon, minLat, maxLon, maxLat),
+  }));
+}
+
+test("marine_zone stretch expansion, aliases, ingestion, and SQLite seed sync", async () => {
+  const allPlaces = [...makeSeedPlaces(), ...makeMarinePlaces()];
+
+  // 1. Coastal stretch expansion ("from X to Y via A and B")
+  const swStretch = resolvePlacesByName(
+    allPlaces,
+    "Sea areas extending from Puttalam to Hambantota via Colombo and Galle",
+    ["marine_zone"]
+  );
+  assert.deepEqual(
+    swStretch.map((p) => p.p_code),
+    ["LK-SEA-PUT-CMB", "LK-SEA-CMB-GAL", "LK-SEA-GAL-HMB"]
+  );
+
+  // 2. East coast expansion ("from Pottuvil to Trincomalee via Batticaloa")
+  const eastStretch = resolvePlacesByName(
+    allPlaces,
+    "Deep and shallow sea areas off the coast from Pottuvil to Trincomalee via Batticaloa",
+    ["marine_zone"]
+  );
+  assert.deepEqual(
+    eastStretch.map((p) => p.p_code),
+    ["LK-SEA-POT-BAT", "LK-SEA-BAT-TRI"]
+  );
+
+  // 3. Aliases for regional seas and local inlets
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Southwest Bay of Bengal", ["marine_zone"]).map((p) => p.p_code),
+    ["LK-SEA-BOB"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Gulf of Mannar", ["marine_zone"]).map((p) => p.p_code),
+    ["LK-SEA-MAN-PUT"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Palk Bay", ["marine_zone"]).map((p) => p.p_code),
+    ["LK-SEA-KKS-MAN"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Sri Lanka Deep Sea (EEZ)", ["marine_zone"]).map((p) => p.p_code),
+    ["LK-SEA-EEZ"]
+  );
+
+  // Land lookups never collide with marine zones when resolving land levels
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Colombo", ["district", "ds_division", "marine_zone"]).map(
+      (p) => p.p_code
+    ),
+    ["LK11"]
+  );
+
+  // 4. Ingest marine advisory report into store
+  const store = new DisasterStore(
+    {
+      places: allPlaces,
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  const marineIngest = await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "marine_advisory",
+    sourceUrl: "https://www.meteo.gov.lk/marine_LSA.pdf",
+    rawText:
+      "LSA/26/11/30/01-EN Issued at 2026-11-30 08:00. " +
+      "Naval and fishing communities are warned in sea areas extending from Colombo to Hambantota via Galle and Southwest Bay of Bengal.",
+    report: {
+      issued_at: "2026-11-30 08:00",
+      expires_at: "2026-12-01 08:00",
+      bulletin_type: "marine_advisory",
+      headline_summary: "Rough seas and strong winds warned off southwest coast and Bay of Bengal.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Colombo to Hambantota via Galle",
+          parent_district: null,
+          admin_level: "marine_zone",
+          hazard: "strong_wind",
+          severity: "high",
+          native_level: "Warning / Rough Seas",
+          reason: "Wind speeds may increase up to 60-70 kmph.",
+          source_snippet: "sea areas extending from Colombo to Hambantota via Galle",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+        {
+          location_name: "Southwest Bay of Bengal",
+          parent_district: null,
+          admin_level: "marine_zone",
+          hazard: "strong_wind",
+          severity: "low",
+          native_level: "Advisory / Multi-day boats",
+          reason: "Multi-day fishing vessels advised to be vigilant.",
+          source_snippet: "Southwest Bay of Bengal",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+
+  assert.equal(marineIngest.status, "ingested");
+  assert.equal(marineIngest.alerts_inserted, 3);
+  const formatted = store.formatAlerts(store.queryFilteredAlerts({ include_expired: true }), true, "en");
+  assert.equal(formatted.length, 3);
+  const bobAlert = formatted.find((a) => a.place === "Bay of Bengal")!;
+  assert.equal(bobAlert.admin_level, "marine_zone");
+  assert.equal(bobAlert.marine_zone, "Bay of Bengal");
+  assert.equal(bobAlert.ds_division, null);
+  assert.ok(bobAlert.geometry);
+
+  // 5. DisasterStore.fromFile automatically syncs new marine_zone places into existing SQLite DBs
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "marine-sync-"));
+  try {
+    const dbPath = path.join(tmpDir, "existing.sqlite");
+    const seedJsonPath = path.join(tmpDir, "seed.json");
+    const oldStore = new DisasterStore(
+      {
+        places: makeSeedPlaces(),
+        documents: [],
+        alerts: [],
+        audit_rejected: [],
+        system_status: [],
+        alert_events: [],
+      },
+      dbPath
+    );
+    assert.equal(oldStore.marineZones.length, 0);
+    oldStore.close();
+
+    fs.writeFileSync(
+      seedJsonPath,
+      JSON.stringify({
+        places: allPlaces,
+        documents: [],
+        alerts: [],
+        audit_rejected: [],
+        system_status: [],
+        alert_events: [],
+      }),
+      "utf-8"
+    );
+
+    const upgradedStore = DisasterStore.fromFile(dbPath, seedJsonPath);
+    assert.equal(upgradedStore.marineZones.length, 12);
+    assert.ok(upgradedStore.getPlaceByPcode("LK-SEA-CMB-GAL"));
+    upgradedStore.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function makeRiverBasinPlaces(): PlaceRecord[] {
+  const specs: Array<[string, string, number, number, number, number]> = [
+    ["LK-RIV-KELANI", "Kelani Ganga", 79.82, 6.84, 80.65, 7.12],
+    ["LK-RIV-KALU", "Kalu Ganga", 79.92, 6.42, 80.65, 6.85],
+    ["LK-RIV-KUDA", "Kuda Ganga", 80.12, 6.45, 80.42, 6.66],
+    ["LK-RIV-NILWALA", "Nilwala Ganga", 80.42, 5.92, 80.68, 6.32],
+    ["LK-RIV-ATTANAGALU", "Attanagalu Oya", 79.83, 7.02, 80.22, 7.25],
+    ["LK-RIV-MAHAOYA", "Maha Oya", 79.82, 7.18, 80.58, 7.45],
+    ["LK-RIV-MAOYA", "Ma Oya", 80.62, 8.85, 80.85, 9.05],
+  ];
+  return specs.map(([p_code, name_en, minLon, minLat, maxLon, maxLat]) => ({
+    p_code,
+    admin_level: "river_basin",
+    name_en,
+    normalized_name: normalizeName(name_en),
+    province_pcode: "LK-RIV",
+    province_name: "Sri Lanka River Basins",
+    district_pcode: null,
+    district_name: null,
+    min_lon: minLon,
+    min_lat: minLat,
+    max_lon: maxLon,
+    max_lat: maxLat,
+    geometry: makePolygon(minLon, minLat, maxLon, maxLat),
+  }));
+}
+
+test("river_basin aliases, hydrology unknown-station fallback, notice fallback, ingestion, and SQLite seed sync", async () => {
+  const riverPlaces = makeRiverBasinPlaces();
+  const marinePlaces = makeMarinePlaces();
+  const allPlaces = [...makeSeedPlaces(), ...marinePlaces, ...riverPlaces];
+
+  // 1. River basin aliases & tributary / sub-basin resolution
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Gurugoda Oya", ["river_basin"]).map((p) => p.p_code),
+    ["LK-RIV-KELANI"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Seethawaka Ganga", ["river_basin"]).map((p) => p.p_code),
+    ["LK-RIV-KELANI"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Kuda Ganga Sub Basin of Kalu River", ["river_basin"]).map(
+      (p) => p.p_code
+    ),
+    ["LK-RIV-KUDA"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Maha Oya Basin", ["river_basin"]).map((p) => p.p_code),
+    ["LK-RIV-MAHAOYA"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Ma Oya Basin", ["river_basin"]).map((p) => p.p_code),
+    ["LK-RIV-MAOYA"]
+  );
+  assert.deepEqual(
+    resolvePlacesByName(allPlaces, "Attanagalu Oya", ["river_basin"]).map((p) => p.p_code),
+    ["LK-RIV-ATTANAGALU"]
+  );
+
+  // 2. Hydrology water-level report falls back to river_basin for unrecognized stations
+  const hydroWithUnknownStation = [
+    "Gauging Station Water Alert Level Minor Flood Level Major Flood Level",
+    "[STRUCTURED TABLES]",
+    "DATE : 30-Nov-2026 | TIME : 06:30 AM",
+    "Kelani Ganga | Hanwella | m | 6.50 | 7.50 | 9.50 | 2.10 | 2.07 | Normal | 0.0",
+    "Kelani Ganga | Kaduwela New Weir | m | 3.00 | 4.00 | 5.00 | 4.10 | 4.45 | Minor Flood | Rising | 18.0",
+    "Kalu Ganga | Putupaula | m | 3.00 | 4.00 | 5.00 | 1.40 | 1.38 | Normal | 0.0",
+    "Nilwala Ganga | Panadugama | m | 5.00 | 6.00 | 7.50 | 2.08 | 2.09 | Normal | 0.0",
+    "Attanagalu Oya | Dunamale | m | 3.30 | 4.40 | 5.50 | 2.58 | 2.58 | Normal | 0.0",
+  ].join("\n");
+
+  const parsedHydro = parseWaterLevelReport(hydroWithUnknownStation);
+  assert.ok(parsedHydro);
+  assert.equal(parsedHydro.alerts.length, 1);
+  assert.equal(parsedHydro.alerts[0].admin_level, "river_basin");
+  assert.equal(parsedHydro.alerts[0].location_name, "Kelani Ganga");
+  assert.equal(parsedHydro.alerts[0].hazard, "flood");
+  assert.equal(parsedHydro.alerts[0].severity, "high");
+  assert.equal(parsedHydro.alerts[0].native_level, "Minor Flood");
+  assert.equal(parsedHydro.alerts[0].water_level_m, 4.45);
+  assert.match(parsedHydro.alerts[0].reason, /Kaduwela New Weir gauging station \(Kelani Ganga\)/);
+  assert.equal(verifySnippet(parsedHydro.alerts[0].source_snippet, hydroWithUnknownStation), "verified");
+
+  // 3. Sub-basin / basin flood notice fallback emits river_basin for non-Kuda basins without DS divisions
+  const nilwalaNotice = [
+    "Date 2026/11/30 Time :- 07.00 AM",
+    "Flood Warning Message : Number - 01 Colour – Amber",
+    "Nilwala Ganga basin water levels are rising due to heavy rainfall.",
+  ].join("\n");
+  const parsedNotice = parseSubBasinFloodNotice(nilwalaNotice);
+  assert.ok(parsedNotice);
+  assert.equal(parsedNotice.alerts[0].admin_level, "river_basin");
+  assert.equal(parsedNotice.alerts[0].location_name, "Nilwala Ganga");
+  assert.equal(parsedNotice.alerts[0].severity, "low");
+  assert.equal(verifySnippet(parsedNotice.alerts[0].source_snippet, nilwalaNotice), "verified");
+
+  // 4. Ingest river_basin alert into store and format cleanly
+  const store = new DisasterStore(
+    {
+      places: allPlaces,
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+  const ingested = await ingestReport(store, {
+    sourceSystem: "irrigation_hydrology",
+    bulletinType: "water_level_report",
+    rawText: hydroWithUnknownStation,
+  });
+  assert.equal(ingested.status, "ingested");
+  assert.equal(ingested.alerts_inserted, 1);
+  const formatted = store.formatAlerts(store.queryFilteredAlerts({ include_expired: true }), true, "en");
+  assert.equal(formatted.length, 1);
+  assert.equal(formatted[0].admin_level, "river_basin");
+  assert.equal(formatted[0].place, "Kelani Ganga");
+  assert.equal(formatted[0].river_basin, "Kelani Ganga");
+  assert.equal(formatted[0].ds_division, null);
+  assert.ok(formatted[0].geometry);
+
+  // 5. DisasterStore.fromFile auto-syncs missing river_basin places even when marine_zone already exists
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "river-sync-"));
+  try {
+    const dbPath = path.join(tmpDir, "existing.sqlite");
+    const seedJsonPath = path.join(tmpDir, "seed.json");
+    const oldStore = new DisasterStore(
+      {
+        places: [...makeSeedPlaces(), ...marinePlaces],
+        documents: [],
+        alerts: [],
+        audit_rejected: [],
+        system_status: [],
+        alert_events: [],
+      },
+      dbPath
+    );
+    assert.equal(oldStore.marineZones.length, 12);
+    assert.equal(oldStore.riverBasins.length, 0);
+    oldStore.close();
+
+    fs.writeFileSync(
+      seedJsonPath,
+      JSON.stringify({
+        places: allPlaces,
+        documents: [],
+        alerts: [],
+        audit_rejected: [],
+        system_status: [],
+        alert_events: [],
+      }),
+      "utf-8"
+    );
+
+    const upgraded = DisasterStore.fromFile(dbPath, seedJsonPath);
+    assert.equal(upgraded.riverBasins.length, riverPlaces.length);
+    assert.ok(upgraded.getPlaceByPcode("LK-RIV-KELANI"));
+    upgraded.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("schema synonym normalization, Meteo Impact Matrix retention, and Kuda/Urubokka/Maguru hydrology precedence", () => {
+  const normalizedReport = ExtractedReportSchema.parse({
+    issued_at: "2026-11-30 12:00",
+    headline_summary: "Flood and sea warning",
+    alerts: [
+      {
+        location_name: "Kelani Ganga",
+        admin_level: "River",
+        hazard: "flood",
+        severity: "HIGH",
+        native_level: "Minor Flood",
+        reason: "Water rising",
+        source_snippet: "Kelani Ganga",
+      },
+      {
+        location_name: "Bay of Bengal",
+        admin_level: "Sea Area",
+        hazard: "Strong Winds",
+        severity: "low",
+        native_level: "Advisory",
+        reason: "Strong winds",
+        source_snippet: "Bay of Bengal",
+      },
+    ],
+  });
+  assert.equal(normalizedReport.alerts[0].admin_level, "river_basin");
+  assert.equal(normalizedReport.alerts[0].severity, "high");
+  assert.equal(normalizedReport.alerts[1].admin_level, "marine_zone");
+  assert.equal(normalizedReport.alerts[1].hazard, "strong_wind");
+
+  // Single-page marine bulletin containing Impact Matrix boilerplate must be kept
+  const singlePageMarineWithImpact = [
+    "LSA/26/11/30/02-EN\nSea areas off Colombo to Galle warned for strong winds.\nDamage Expected: rough seas.",
+    "සිංහල\n" + "අ".repeat(60),
+  ].join("\n--- PAGE BREAK ---\n");
+  const marineCfg = buildFeedPromptConfig(singlePageMarineWithImpact, "meteo_advisory", "marine_advisory");
+  assert.match(marineCfg.preparedText, /Sea areas off Colombo to Galle/);
+
+  // Hydrology precedence: Kalu Ganga + Kuda Ganga keeps Kuda Ganga, plus Urubokka Ganga / Maguru Ganga
+  const hydroPrecedence = [
+    "Gauging Station Water Alert Level Minor Flood Level Major Flood Level",
+    "[STRUCTURED TABLES]",
+    "DATE : 30-Nov-2026 | TIME : 06:30 PM",
+    "Kelani Ganga | Hanwella | m | 6.50 | 7.50 | 9.50 | 2.10 | 2.07 | Normal | 0.0",
+    "Kelani Ganga | Glencourse | m | 15.0 | 15.5 | 19.0 | 9.0 | 9.0 | Normal | 0.0",
+    "Kalu Ganga | Kuda Ganga | New Weir | m | 3.00 | 4.00 | 5.00 | 4.10 | 4.20 | Minor Flood | 10.0",
+    "Urubokka Ganga | Urawa New | m | 2.50 | 4.00 | 6.00 | 3.10 | 3.20 | Alert | 5.0",
+    "Nilwala Ganga | Panadugama | m | 5.00 | 6.00 | 7.50 | 2.08 | 2.09 | Normal | 0.0",
+  ].join("\n");
+  const parsed = parseWaterLevelReport(hydroPrecedence);
+  assert.ok(parsed);
+  assert.equal(parsed.alerts.length, 2);
+  assert.equal(parsed.alerts[0].admin_level, "river_basin");
+  assert.equal(parsed.alerts[0].location_name, "Kuda Ganga");
+  assert.equal(parsed.alerts[1].admin_level, "river_basin");
+  assert.equal(parsed.alerts[1].location_name, "Uruboku Oya");
+});
+
+test("stripLegacyFontNoise preserves NBRO asterisk places, comma-joined and ampersand-joined English tokens", () => {
+  assert.equal(
+    stripLegacyFontNoise("*Ratnapura *Ella, *Haldummulla ,Badulla Kandy&Matale *elaia ,uj;jpdGhp $l;Lj;njhif ³rl:kh^fmd³&"),
+    "*Ratnapura *Ella, *Haldummulla ,Badulla Kandy&Matale"
+  );
+});
+
+test("timestamp parsing handles 12.00 noon/midnight and all NBRO Date and time issued layouts", () => {
+  assert.equal(
+    extractIssuedFromText("Issued at 12.00 noon on 30 November 2026"),
+    "2026-11-30 06:30:00"
+  );
+  assert.equal(
+    extractIssuedFromText("Issued at 12.00 midnight on 30 November 2026"),
+    "2026-11-29 18:30:00"
+  );
+  assert.equal(
+    validityPeriodFromText("Valid till 12.00 noon on 01 December 2026")[1],
+    "2026-12-01 06:30:00"
+  );
+  assert.equal(
+    extractIssuedFromText("Date and time issued: 28-11-2026, 16:00 hrs"),
+    "2026-11-28 10:30:00"
+  );
+  assert.equal(
+    extractIssuedFromText("Date and time issued\n28-11-2026, 16:00 hrs"),
+    "2026-11-28 10:30:00"
+  );
+  assert.equal(
+    extractIssuedFromText("28-11-2026, 16:00 hrs\nDate and time issued"),
+    "2026-11-28 10:30:00"
+  );
+});
+
+test("inferBulletinType prioritizes heavy_rain_advisory and general_forecast over deep depression mentions", () => {
+  const landHeavyRain =
+    "ADVISORY FOR HEAVY RAIN\nDue to a deep depression over the Bay of Bengal, heavy falls above 100mm are likely in Western province.";
+  assert.equal(inferBulletinType("meteo_advisory", null, "Heavy Rain Advisory", landHeavyRain), "heavy_rain_advisory");
+
+  const generalForecastWithCyclone =
+    "GENERAL WEATHER FORECAST FOR SRI LANKA\nA cyclonic storm in the Bay of Bengal is moving away from the island.";
+  assert.equal(
+    inferBulletinType("meteo_advisory", null, "Weather Forecast", generalForecastWithCyclone),
+    "general_forecast"
+  );
+});
+
+test("waterlevel and deterministic flood/tsunami parsers handle blank T-1, NR, missing dates, and multi-basin notices", () => {
+  // Blank T-1 column must NOT shift rainfall into currentLevel; case-insensitive unit and NR handled
+  const hydroBlankT1 = [
+    "Gauging Station Water Alert Level Minor Flood Level Major Flood Level",
+    "[STRUCTURED TABLES]",
+    "DATE : 30-Nov-2026 | TIME : 06:30 AM",
+    "Kelani Ganga | Hanwella | M | 6.50 | 7.50 | 9.50 |  | 6.80 |  |  | 45.0",
+    "Kalu Ganga | Putupaula | m MSL | 3.00 | 4.00 | 5.00 | NR | NR | Normal | 22.0",
+    "Nilwala Ganga | Panadugama | m | 5.00 | 6.00 | 7.50 | 2.08 | 2.09 | Normal | 0.0",
+    "Attanagalu Oya | Dunamale | m | 3.30 | 4.40 | 5.50 | 2.58 | 2.58 | Normal | 0.0",
+    "Gin Ganga | Baddegama | m | 3.50 | 4.00 | 5.00 | 1.20 | 1.25 | Normal | 0.0",
+  ].join("\n");
+  const parsedHydro = parseWaterLevelReport(hydroBlankT1);
+  assert.ok(parsedHydro);
+  assert.equal(parsedHydro.alerts.length, 1);
+  assert.equal(parsedHydro.alerts[0].water_level_m, 6.8);
+  assert.equal(parsedHydro.alerts[0].rainfall_mm, 45);
+  assert.equal(parsedHydro.alerts[0].native_level, "Alert");
+
+  // Missing dates must return null instead of forging current time
+  assert.equal(parseNoTsunamiBulletin("COLOR : White\nThere is no tsunami threat to Sri Lanka."), null);
+  assert.equal(parseFloodWithdrawalBulletin("Withdrawal of Flood warning for Kelani River"), null);
+  assert.equal(
+    parseSubBasinFloodNotice("Flood Warning Message : Number - 01 Colour – Red\nKelani Ganga Basin"),
+    null
+  );
+
+  // Tsunami Watch / Color Red must NOT parse as No-Tsunami
+  assert.equal(
+    parseNoTsunamiBulletin("Issued at: 30/11/2026 08:00 AM\nTsunami Watch\nColor : Amber\nNo tsunami threat yet."),
+    null
+  );
+
+  // "until withdrawn" phrase in active warning must NOT trigger flood withdrawal
+  assert.equal(
+    parseFloodWithdrawalBulletin(
+      "Date 2026.11.30 Time :- 08.00 AM\nFlood Warning Message remains in force until withdrawn."
+    ),
+    null
+  );
+
+  // Multi-basin flood notice emits all matched basins and detects Major Flood without Colour label
+  const multiBasin =
+    "Date 2026.11.30 Time :- 09.00 AM\nFlood Warning Message : Number - 05\n" +
+    "Major Flood warning issued for Kelani Ganga and Nilwala Ganga basins.";
+  const multiParsed = parseSubBasinFloodNotice(multiBasin);
+  assert.ok(multiParsed);
+  assert.equal(multiParsed.alerts.length, 2);
+  assert.deepEqual(
+    multiParsed.alerts.map((a) => a.location_name),
+    ["Kelani Ganga", "Nilwala Ganga"]
+  );
+  assert.equal(multiParsed.alerts[0].severity, "high");
+  assert.equal(multiParsed.alerts[0].native_level, "Major Flood");
+});
+
+test("irrigation_flood supersedes independently per river basin, respects targeted vs general withdrawals, and enforces 48h default TTL", async () => {
+  const allPlaces = [...makeSeedPlaces(), ...makeRiverBasinPlaces()];
+  const store = new DisasterStore(
+    {
+      places: allPlaces,
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  // 1. Ingest Kelani Ganga flood warning at 11:00 SLST (no expires_at -> gets 48h TTL)
+  const kelaniRes = await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    bulletinType: "river_flood_warning",
+    sourceUrl: "https://www.dmc.gov.lk/kelani_flood_1.pdf",
+    rawText: "Date 2026.11.30 Time :- 11.00 AM\nFlood Warning Message : Colour – Red\nKelani Ganga basin major flood.",
+    report: {
+      issued_at: "2026-11-30 11:00",
+      expires_at: null,
+      bulletin_type: "river_flood_warning",
+      headline_summary: "Kelani Ganga flood warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Kelani Ganga",
+          parent_district: null,
+          admin_level: "river_basin",
+          hazard: "flood",
+          severity: "high",
+          native_level: "Colour – Red",
+          reason: "Kelani Ganga rising rapidly.",
+          source_snippet: "Kelani Ganga basin major flood.",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(kelaniRes.status, "ingested");
+  const kelaniDoc = store.getDocumentById(kelaniRes.document_id)!;
+  assert.equal(kelaniDoc.scope_key, "kelaniganga");
+  assert.equal(kelaniDoc.expires_at, "2026-12-02 05:30:00"); // 2026-11-30 05:30:00 UTC + 48h
+
+  // 2. Ingest Kalu Ganga warning with an EARLIER timestamp (10:00 SLST) -> must NOT be skipped_stale or supersede Kelani!
+  const kaluRes = await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    bulletinType: "river_flood_warning",
+    sourceUrl: "https://www.dmc.gov.lk/kalu_flood_1.pdf",
+    rawText: "Date 2026.11.30 Time :- 10.00 AM\nFlood Warning Message : Colour – Amber\nKalu Ganga basin alert.",
+    report: {
+      issued_at: "2026-11-30 10:00",
+      expires_at: null,
+      bulletin_type: "river_flood_warning",
+      headline_summary: "Kalu Ganga flood warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Kalu Ganga",
+          parent_district: null,
+          admin_level: "river_basin",
+          hazard: "flood",
+          severity: "low",
+          native_level: "Colour – Amber",
+          reason: "Kalu Ganga alert.",
+          source_snippet: "Kalu Ganga basin alert.",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(kaluRes.status, "ingested");
+  assert.equal(store.getDocumentById(kelaniRes.document_id)?.is_superseded, 0);
+  assert.equal(store.queryFilteredAlerts({ include_expired: false }).length, 2);
+
+  // 3. Targeted withdrawal for Kelani Ganga (even with title-guessed explicitType=river_flood_warning) clears ONLY Kelani
+  const kelaniWithdraw = await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    bulletinType: "river_flood_warning",
+    sourceUrl: "https://www.dmc.gov.lk/kelani_update.pdf",
+    rawText: "Date 2026.11.30 Time :- 14.00 PM\nWithdrawal of Flood warning for Kelani Ganga basin.",
+  });
+  assert.equal(kelaniWithdraw.status, "ingested");
+  assert.equal(kelaniWithdraw.bulletin_type, "river_flood_withdrawal");
+  assert.equal(store.getDocumentById(kelaniWithdraw.document_id)?.expires_at, null);
+  assert.equal(store.getDocumentById(kelaniRes.document_id)?.is_superseded, 1);
+  assert.equal(store.getDocumentById(kaluRes.document_id)?.is_superseded, 0);
+  const remaining = store.queryFilteredAlerts({ include_expired: false });
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].ds_name, "Kalu Ganga");
+
+  // 4. Unnamed general withdrawal clears remaining Kalu Ganga warning
+  const generalWithdraw = await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    sourceUrl: "https://www.dmc.gov.lk/general_withdrawal.pdf",
+    rawText: "Date 2026.11.30 Time :- 16.00 PM\nWithdrawal of Flood warning.",
+  });
+  assert.equal(generalWithdraw.status, "ingested");
+  assert.equal(store.getDocumentById(kaluRes.document_id)?.is_superseded, 1);
+  assert.equal(store.queryFilteredAlerts({ include_expired: false }).length, 0);
+
+  // 5. Duplicate content ingested under a second URL records seen_urls so hasDocumentUrl returns true
+  const dupRes = await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    sourceUrl: "https://www.dmc.gov.lk/general_withdrawal_reupload.pdf",
+    rawText: "Date 2026.11.30 Time :- 16.00 PM\nWithdrawal of Flood warning.",
+  });
+  assert.equal(dupRes.status, "skipped_duplicate");
+  assert.equal(store.hasDocumentUrl("https://www.dmc.gov.lk/general_withdrawal_reupload.pdf"), true);
+
+  // 6. Old bulletin without expires_at automatically expires after 48h TTL
+  const oldRes = await ingestReport(store, {
+    sourceSystem: "nbro_landslide",
+    sourceUrl: "https://www.dmc.gov.lk/old_nbro.pdf",
+    rawText: "Thimbirigasyaya | Level 2 (Amber) | 2026-11-20 10:00",
+    report: {
+      issued_at: "2026-11-20 10:00",
+      expires_at: null,
+      bulletin_type: "landslide_ew",
+      headline_summary: "Old landslide warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Thimbirigasyaya",
+          parent_district: "Colombo",
+          admin_level: "ds_division",
+          hazard: "landslide",
+          severity: "low",
+          native_level: "Level 2 (Amber)",
+          reason: "Old rainfall",
+          source_snippet: "Thimbirigasyaya | Level 2 (Amber)",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(oldRes.status, "ingested");
+  assert.equal(store.queryFilteredAlerts({ include_expired: false }).length, 0);
+  assert.equal(store.queryFilteredAlerts({ include_expired: true }).length, 1);
+});
+
+test("aliases, parentDistrict alias scoping, non-double-counting expansion, native-level dedup, and SitRep fixes", async () => {
+  const extraPlaces: PlaceRecord[] = [
+    ...makeSeedPlaces(),
+    {
+      p_code: "LK3103",
+      admin_level: "ds_division",
+      name_en: "Galle 4 Gravets",
+      normalized_name: "galle4gravets",
+      province_pcode: "LK3",
+      province_name: "Southern",
+      district_pcode: "LK31",
+      district_name: "Galle",
+      min_lon: 80.18,
+      min_lat: 6.02,
+      max_lon: 80.26,
+      max_lat: 6.09,
+      geometry: makePolygon(80.18, 6.02, 80.26, 6.09),
+    },
+    {
+      p_code: "LK2115",
+      admin_level: "ds_division",
+      name_en: "Gangawata Korale",
+      normalized_name: "gangawatakorale",
+      province_pcode: "LK2",
+      province_name: "Central",
+      district_pcode: "LK21",
+      district_name: "Kandy",
+      min_lon: 80.58,
+      min_lat: 7.25,
+      max_lon: 80.68,
+      max_lat: 7.34,
+      geometry: makePolygon(80.58, 7.25, 80.68, 7.34),
+    },
+    {
+      p_code: "LK5136",
+      admin_level: "ds_division",
+      name_en: "Manmunai South & Eruvil Pattu",
+      normalized_name: "manmunaisoutheruvilpattu",
+      province_pcode: "LK5",
+      province_name: "Eastern",
+      district_pcode: "LK51",
+      district_name: "Batticaloa",
+      min_lon: 81.7,
+      min_lat: 7.48,
+      max_lon: 81.82,
+      max_lat: 7.6,
+      geometry: makePolygon(81.7, 7.48, 81.82, 7.6),
+    },
+    {
+      p_code: "LK1312",
+      admin_level: "ds_division",
+      name_en: "Palindanuwara",
+      normalized_name: "palindanuwara",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK13",
+      district_name: "Kalutara",
+      min_lon: 80.15,
+      min_lat: 6.45,
+      max_lon: 80.35,
+      max_lat: 6.62,
+      geometry: makePolygon(80.15, 6.45, 80.35, 6.62),
+    },
+    {
+      p_code: "LK31",
+      admin_level: "district",
+      name_en: "Galle",
+      normalized_name: "galle",
+      province_pcode: "LK3",
+      province_name: "Southern",
+      district_pcode: "LK31",
+      district_name: "Galle",
+      min_lon: 80.0,
+      min_lat: 6.0,
+      max_lon: 80.4,
+      max_lat: 6.4,
+      geometry: makePolygon(80.0, 6.0, 80.4, 6.4),
+    },
+  ];
+
+  const resolver = new PlaceResolver(extraPlaces);
+  assert.equal(resolver.resolve("Galle Four Gravets", "ds_division", "Galle")?.p_code, "LK3103");
+  assert.equal(resolver.resolve("Kandy Four Gravets", "ds_division", "Kandy")?.p_code, "LK2115");
+  assert.equal(resolver.resolve("Kaluwanchikudy", "ds_division", "Batticaloa")?.p_code, "LK5136");
+  // Aliased parentDistrict ("Kaluthara" -> "Kalutara")
+  assert.equal(resolver.resolve("Palindanuwara", "ds_division", "Kaluthara")?.p_code, "LK1312");
+
+  // Multi-place alias expansion must not double-count additive impact totals; Level 3 wins over Level 2
+  const store = new DisasterStore(
+    {
+      places: extraPlaces,
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+  await ingestReport(store, {
+    sourceSystem: "nbro_landslide",
+    rawText: "Kotmale 2026-11-30 08:00 Thimbirigasyaya Level 2 (Amber) Level 3 (Red)",
+    report: {
+      issued_at: "2026-11-30 08:00",
+      expires_at: null,
+      bulletin_type: "landslide_ew",
+      headline_summary: "Landslide warnings",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Kotmale",
+          parent_district: "Nuwara Eliya",
+          admin_level: "ds_division",
+          hazard: "landslide",
+          severity: "high",
+          native_level: "Level 3 (Red)",
+          reason: "Severe slope instability",
+          source_snippet: "Kotmale",
+          affected_families: 120,
+          affected_persons: 450,
+          deaths: 2,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: 150,
+          water_level_m: null,
+        },
+        {
+          location_name: "Thimbirigasyaya",
+          parent_district: "Colombo",
+          admin_level: "ds_division",
+          hazard: "landslide",
+          severity: "high",
+          native_level: "Level 2 (Amber)",
+          reason: "Amber level",
+          source_snippet: "Thimbirigasyaya Level 2 (Amber)",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+        {
+          location_name: "Thimbirigasyaya",
+          parent_district: "Colombo",
+          admin_level: "ds_division",
+          hazard: "landslide",
+          severity: "high",
+          native_level: "Level 3 (Red)",
+          reason: "Red evacuation level",
+          source_snippet: "Thimbirigasyaya Level 3 (Red)",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+
+  const kotmaleAlerts = store.alerts.filter((a) => a.ds_name?.startsWith("Kothmale"));
+  assert.equal(kotmaleAlerts.length, 2);
+  const totalFamilies = kotmaleAlerts.reduce((s, a) => s + (a.affected_families ?? 0), 0);
+  const totalDeaths = kotmaleAlerts.reduce((s, a) => s + (a.deaths ?? 0), 0);
+  assert.equal(totalFamilies, 120);
+  assert.equal(totalDeaths, 2);
+  // Non-additive rainfall measurement preserved on both
+  assert.equal(kotmaleAlerts[0].rainfall_mm, 150);
+  assert.equal(kotmaleAlerts[1].rainfall_mm, 150);
+
+  const thimAlert = store.alerts.find((a) => a.ds_name === "Thimbirigasyaya")!;
+  assert.equal(thimAlert.native_level, "Level 3 (Red)");
+
+  // SitRep: "-" columns parse as 0, "Galle Road" remark does NOT steal Colombo district, and deaths > 0 upgrades severity to high
+  const sitrepText = [
+    "Western Colombo Flood 2026.11.30 120 480",
+    "Tree fallen near Galle Road blocking traffic",
+    "/District Total 120 480 2 - - 3 15 - - 1 20 80",
+  ].join("\n");
+  const totals = extractSitrepDistrictTotals(sitrepText, extraPlaces);
+  assert.ok(totals.has("LK11"));
+  assert.equal(totals.has("LK31"), false);
+  assert.equal(totals.get("LK11")?.deaths, 2);
+  assert.equal(totals.get("LK11")?.houses_fully_damaged, 3);
+  assert.equal(totals.get("LK11")?.safety_centers, 1);
+
+  const colomboPlace = extraPlaces.find((p) => p.p_code === "LK11")!;
+  const stagedSitrep = [
+    {
+      place: colomboPlace,
+      verificationStatus: "verified" as const,
+      item: {
+        location_name: "Colombo",
+        parent_district: null,
+        admin_level: "district" as const,
+        hazard: "flood" as const,
+        severity: "low" as const,
+        native_level: "Flood",
+        reason: "Flooding",
+        source_snippet: "Western Colombo Flood",
+        affected_families: 10,
+        affected_persons: 40,
+        deaths: 0,
+        injured: 0,
+        missing: 0,
+        houses_fully_damaged: 0,
+        houses_partially_damaged: 0,
+        safety_centers: 0,
+        rainfall_mm: null,
+        water_level_m: null,
+      },
+    },
+  ];
+  reconcileSitrepAlerts(stagedSitrep, sitrepText, extraPlaces);
+  assert.equal(stagedSitrep[0].item.deaths, 2);
+  assert.equal(stagedSitrep[0].item.severity, "high");
+});
+
+
+
+
 
 
 

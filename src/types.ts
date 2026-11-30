@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export type Lang = "en" | "si" | "ta";
-export type AdminLevel = "province" | "district" | "ds_division";
+export type AdminLevel = "province" | "district" | "ds_division" | "marine_zone" | "river_basin";
 export type SourceSystem =
   | "dmc_sitrep"
   | "nbro_landslide"
@@ -19,23 +19,45 @@ export const SourceSystemSchema = z.enum([
   "irrigation_flood",
   "meteo_tsunami",
 ]);
-export const AdminLevelSchema = z.preprocess(
-  (v) => (typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, "_") : v),
-  z.enum(["province", "district", "ds_division"])
-);
-export const HazardSchema = z.preprocess(
-  (v) => (typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, "_") : v),
-  z.enum([
-    "flood",
-    "landslide",
-    "heavy_rain",
-    "strong_wind",
-    "lightning",
-    "heat",
-    "tsunami",
-    "general_disaster",
-  ])
-);
+export const AdminLevelSchema = z.preprocess((v) => {
+  if (typeof v !== "string") return v;
+  const norm = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (norm === "ds" || norm === "dsd" || norm === "ds_divisions" || norm === "divisional_secretariat") {
+    return "ds_division";
+  }
+  if (norm === "districts") return "district";
+  if (norm === "provinces") return "province";
+  if (norm === "marine" || norm === "marine_zones" || norm === "sea_area" || norm === "sea_zone") {
+    return "marine_zone";
+  }
+  if (
+    norm === "river" ||
+    norm === "basin" ||
+    norm === "river_basins" ||
+    norm === "sub_basin" ||
+    norm === "river_sub_basin"
+  ) {
+    return "river_basin";
+  }
+  return norm;
+}, z.enum(["province", "district", "ds_division", "marine_zone", "river_basin"]));
+export const HazardSchema = z.preprocess((v) => {
+  if (typeof v !== "string") return v;
+  const norm = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (norm === "strong_winds" || norm === "high_wind" || norm === "high_winds") return "strong_wind";
+  if (norm === "thunderstorm" || norm === "thunderstorms") return "lightning";
+  if (norm === "heavy_rainfall") return "heavy_rain";
+  return norm;
+}, z.enum([
+  "flood",
+  "landslide",
+  "heavy_rain",
+  "strong_wind",
+  "lightning",
+  "heat",
+  "tsunami",
+  "general_disaster",
+]));
 export const SeveritySchema = z.preprocess(
   (v) => (typeof v === "string" ? v.trim().toLowerCase() : v),
   z.enum(["high", "low"])
@@ -108,6 +130,7 @@ export interface DocumentRecord {
   id: number;
   source_system: string;
   bulletin_type: string;
+  scope_key?: string | null;
   source_url: string | null;
   content_hash: string;
   issued_at: string;
@@ -179,6 +202,11 @@ export interface AlertEventRecord {
   created_at: string;
 }
 
+export interface SeenUrlRecord {
+  url: string;
+  document_id: number;
+}
+
 export interface SeedDataset {
   places: PlaceRecord[];
   documents: DocumentRecord[];
@@ -186,6 +214,7 @@ export interface SeedDataset {
   audit_rejected: AuditRejectedRecord[];
   system_status: SystemStatusRecord[];
   alert_events: AlertEventRecord[];
+  seen_urls?: SeenUrlRecord[];
 }
 
 export interface JoinedAlert extends AlertRecord {
