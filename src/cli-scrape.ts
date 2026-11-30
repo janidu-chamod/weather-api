@@ -83,6 +83,17 @@ async function main() {
     const prevDocs = store.documents.length;
     const prevAlerts = store.alerts.length;
     const prevSeen = store.seenUrls.length;
+    const statusFingerprint = () =>
+      JSON.stringify(
+        store.systemStatus
+          .map((s) => ({
+            source_system: s.source_system,
+            status: s.status,
+            last_error: s.last_error ?? null,
+          }))
+          .sort((a, b) => a.source_system.localeCompare(b.source_system))
+      );
+    const prevStatus = statusFingerprint();
     const results = await pollOnce(store, { cacheDir: CACHE_DIR });
     if (args.has("--export-seed")) {
       const hasDataChanges =
@@ -91,12 +102,13 @@ async function main() {
         results.some((r) => r.ingested > 0) ||
         store.documents.length !== prevDocs ||
         store.alerts.length !== prevAlerts ||
-        store.seenUrls.length !== prevSeen;
+        store.seenUrls.length !== prevSeen ||
+        statusFingerprint() !== prevStatus;
       if (hasDataChanges) {
         store.exportSeedFile(LEGACY_SEED_FILE);
         console.info(`[scraper] Exported updated snapshot to ${LEGACY_SEED_FILE}`);
       } else {
-        console.info("[scraper] No new bulletins or seen URLs; skipped seed export.");
+        console.info("[scraper] No new bulletins, seen URLs, or status changes; skipped seed export.");
       }
     }
     console.log(JSON.stringify(results, null, 2));
