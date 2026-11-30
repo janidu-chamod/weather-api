@@ -2273,7 +2273,7 @@ test("irrigation_flood supersedes independently per river basin, respects target
   });
   assert.equal(kelaniWithdraw.status, "ingested");
   assert.equal(kelaniWithdraw.bulletin_type, "river_flood_withdrawal");
-  assert.equal(store.getDocumentById(kelaniWithdraw.document_id)?.expires_at, null);
+  assert.equal(store.getDocumentById(kelaniWithdraw.document_id)?.expires_at, "2026-12-02 08:30:00");
   assert.equal(store.getDocumentById(kelaniRes.document_id)?.is_superseded, 1);
   assert.equal(store.getDocumentById(kaluRes.document_id)?.is_superseded, 0);
   const remaining = store.queryFilteredAlerts({ include_expired: false });

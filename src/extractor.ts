@@ -1020,7 +1020,7 @@ export async function ingestReport(
       expiresUtc = null;
     }
   }
-  if (!expiresUtc && resolvedBulletinType !== "river_flood_withdrawal") {
+  if (!expiresUtc) {
     expiresUtc = addHoursUtc(issuedUtc, DEFAULT_ALERT_TTL_HOURS);
   }
 

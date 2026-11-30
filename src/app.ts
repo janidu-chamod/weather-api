@@ -190,7 +190,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   const pollLock: PollLock = options.pollLock ?? { inFlight: false };
   const app = express();
 
-  // Wildcard CORS for public read-only endpoints; restricted on protected ingestion routes
+  // Wildcard CORS and CDN edge caching for public read-only endpoints; restricted/no-store on protected ingestion routes
   app.use((req, res, next) => {
     if (!req.path.startsWith("/v1/ingest")) {
       res.setHeader("Access-Control-Allow-Origin", "*");
@@ -199,6 +199,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       if (req.method === "OPTIONS") {
         return res.sendStatus(204);
       }
+      if (
+        req.method === "GET" &&
+        (req.path === "/health" ||
+          req.path === "/openapi.json" ||
+          req.path.startsWith("/v1/"))
+      ) {
+        res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=60");
+      }
+    } else {
+      res.setHeader("Cache-Control", "no-store");
     }
     next();
   });
@@ -1393,8 +1403,20 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/v1/status", (_req: Request, res: Response) => {
+    const nowMs = Date.now();
     const activeDocs = store.documents
-      .filter((d) => isDocActive(d, false))
+      .filter((d) => {
+        if (!isDocActive(d, false)) return false;
+        if (d.bulletin_type === "river_flood_withdrawal" && !d.expires_at) {
+          const issuedMs = Date.parse(
+            d.issued_at.replace(" ", "T") + (d.issued_at.endsWith("Z") ? "" : "Z")
+          );
+          if (Number.isFinite(issuedMs) && nowMs - issuedMs > 48 * 3600_000) {
+            return false;
+          }
+        }
+        return true;
+      })
       .sort((a, b) => b.issued_at.localeCompare(a.issued_at))
       .map((d) => ({
         id: d.id,

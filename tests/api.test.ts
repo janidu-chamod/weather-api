@@ -1034,6 +1034,20 @@ test("shared pollLock coordinates external scheduler with /v1/ingest/poll and se
         headline_summary_si: null,
         headline_summary_ta: null,
       },
+      {
+        id: 2,
+        source_system: "irrigation_flood",
+        bulletin_type: "river_flood_withdrawal",
+        scope_key: null,
+        source_url: "https://www.dmc.gov.lk/images/dmcreports/old-withdrawal.pdf",
+        content_hash: "hash-old-withdrawal",
+        issued_at: "2025-12-10 08:30:00",
+        expires_at: null,
+        is_superseded: 0,
+        headline_summary: "Old 2025 withdrawal",
+        headline_summary_si: null,
+        headline_summary_ta: null,
+      },
     ],
     alerts: [],
     audit_rejected: [],
@@ -1066,11 +1080,20 @@ test("shared pollLock coordinates external scheduler with /v1/ingest/poll and se
   const base = `http://127.0.0.1:${port}`;
 
   try {
+    const statusRes = await fetch(`${base}/v1/status`);
+    assert.match(statusRes.headers.get("cache-control") || "", /s-maxage=300/);
+    const statusBody = (await statusRes.json()) as { active_documents: Array<{ id: number }> };
+    assert.deepEqual(
+      statusBody.active_documents.map((d) => d.id),
+      [1]
+    );
+
     const blocked = await fetch(`${base}/v1/ingest/poll`, {
       method: "POST",
       headers: { Authorization: "Bearer shared-lock-token" },
     });
     assert.equal(blocked.status, 409);
+    assert.equal(blocked.headers.get("cache-control"), "no-store");
 
     sharedLock.inFlight = false;
     const allowed = await fetch(`${base}/v1/ingest/poll`, {
