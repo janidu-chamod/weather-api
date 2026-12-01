@@ -23,6 +23,14 @@ function makePolygon(minLon: number, minLat: number, maxLon: number, maxLat: num
   };
 }
 
+function sqlUtcOffset(hoursOffset: number): string {
+  return new Date(Date.now() + hoursOffset * 3600_000).toISOString().replace("T", " ").slice(0, 19);
+}
+
+function slstOffset(hoursOffset: number): string {
+  return new Date(Date.now() + (hoursOffset + 5.5) * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+}
+
 function buildTestStore(): DisasterStore {
   const seed: SeedDataset = {
     places: [
@@ -94,7 +102,7 @@ function buildTestStore(): DisasterStore {
         bulletin_type: "landslide_ew",
         source_url: "https://www.dmc.gov.lk/sample.pdf",
         content_hash: "abc123",
-        issued_at: new Date(Date.now() - 2 * 3600_000).toISOString().replace("T", " ").slice(0, 19),
+        issued_at: sqlUtcOffset(-2),
         expires_at: null,
         is_superseded: 0,
         headline_summary: "Test bulletin",
@@ -253,7 +261,7 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
           source_url: "https://www.dmc.gov.lk/sitrep.pdf",
           raw_text: "Colombo | Flood | 50 families affected",
           report: {
-            issued_at: "2026-11-29 08:00",
+            issued_at: slstOffset(-1),
             headline_summary: "Flood sitrep",
             alerts: [
               {
@@ -462,7 +470,7 @@ test("Marine zone spatial lookup, place search, GeoJSON, CAP XML, and summary is
         bulletin_type: "marine_advisory",
         source_url: "https://www.meteo.gov.lk/marine.pdf",
         content_hash: "marine-hash-1",
-        issued_at: "2026-11-30 06:00:00",
+        issued_at: sqlUtcOffset(-2),
         expires_at: null,
         is_superseded: 0,
         headline_summary: "Strong winds warned for Puttalam to Colombo coastal sea area and deep sea.",
@@ -713,7 +721,7 @@ test("API serves river_basin point intersection, place lookup, search, GeoJSON, 
         bulletin_type: "river_flood_warning",
         source_url: "https://www.irrigation.gov.lk/kelani.pdf",
         content_hash: "river-hash-1",
-        issued_at: "2026-11-30 07:00:00",
+        issued_at: sqlUtcOffset(-2),
         expires_at: null,
         is_superseded: 0,
         headline_summary: "Minor flood warning for Kelani Ganga basin.",
@@ -813,6 +821,8 @@ test("API serves river_basin point intersection, place lookup, search, GeoJSON, 
 });
 
 test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shoreline jitter, surfaces river basins on place/province, and locks concurrent poll", async () => {
+  const capIssuedSql = sqlUtcOffset(-2);
+  const capExpiresSql = sqlUtcOffset(46);
   const seed: SeedDataset = {
     places: [
       {
@@ -899,8 +909,8 @@ test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shorel
         scope_key: "kelaniganga",
         source_url: "https://www.dmc.gov.lk/kelani.pdf",
         content_hash: "cap-river-hash",
-        issued_at: "2026-11-30 07:00:00",
-        expires_at: "2026-12-02 07:00:00",
+        issued_at: capIssuedSql,
+        expires_at: capExpiresSql,
         is_superseded: 0,
         headline_summary: "Kelani Ganga flood warning",
         headline_summary_si: null,
@@ -973,8 +983,8 @@ test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shorel
     assert.match(capXml, /<alert xmlns="urn:oasis:names:tc:emergency:cap:1\.2">/);
     assert.match(capXml, /<status>Draft<\/status>/);
     assert.equal(capXml.includes("dmc.lk.local"), false);
-    assert.match(capXml, /<effective>2026-11-30T07:00:00Z<\/effective>/);
-    assert.match(capXml, /<expires>2026-12-02T07:00:00Z<\/expires>/);
+    assert.ok(capXml.includes(`<effective>${capIssuedSql.replace(" ", "T")}Z</effective>`));
+    assert.ok(capXml.includes(`<expires>${capExpiresSql.replace(" ", "T")}Z</expires>`));
     assert.match(capXml, /<headline>Kelani Ganga: Flood<\/headline>/);
     assert.equal(capXml.includes("(null)"), false);
 
@@ -1033,8 +1043,8 @@ test("shared pollLock coordinates external scheduler with /v1/ingest/poll and se
         scope_key: null,
         source_url: "https://www.dmc.gov.lk/images/dmcreports/original.pdf",
         content_hash: "hash-seen-url-1",
-        issued_at: "2026-11-30 07:00:00",
-        expires_at: "2026-12-02 07:00:00",
+        issued_at: sqlUtcOffset(-2),
+        expires_at: sqlUtcOffset(46),
         is_superseded: 0,
         headline_summary: "Test bulletin",
         headline_summary_si: null,

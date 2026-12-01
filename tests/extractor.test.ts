@@ -1510,13 +1510,21 @@ test("ingestReport guards against unparseable issued_at, pre-expired expires_at,
     null
   );
 
+  const baseUtcMs = Math.floor((Date.now() - 8 * 3600_000) / 3600_000) * 3600_000;
+  const formatSlst = (utcMs: number) =>
+    new Date(utcMs + 5.5 * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  const formatUtcSql = (utcMs: number) =>
+    new Date(utcMs).toISOString().replace("T", " ").slice(0, 19);
+  const firstIssuedMs = baseUtcMs;
+  const secondIssuedMs = baseUtcMs + 6 * 3600_000;
+
   // Seed one valid active alert first
   await ingestReport(store, {
     sourceSystem: "nbro_landslide",
     sourceUrl: "https://www.dmc.gov.lk/nbro-1.pdf",
-    rawText: "Thimbirigasyaya | Level 2 (Amber) | 2026-11-29 10:00",
+    rawText: `Thimbirigasyaya | Level 2 (Amber) | ${formatSlst(firstIssuedMs)}`,
     report: {
-      issued_at: "2026-11-29 10:00",
+      issued_at: formatSlst(firstIssuedMs),
       expires_at: null,
       bulletin_type: "landslide_ew",
       headline_summary: "Initial landslide warning",
@@ -1573,9 +1581,9 @@ test("ingestReport guards against unparseable issued_at, pre-expired expires_at,
   const dedupRes = await ingestReport(store, {
     sourceSystem: "nbro_landslide",
     sourceUrl: "https://www.dmc.gov.lk/nbro-2.pdf",
-    rawText: "Thimbirigasyaya | Level 3 (Red) | 2026-11-29 16:00",
+    rawText: `Thimbirigasyaya | Level 3 (Red) | ${formatSlst(secondIssuedMs)}`,
     report: {
-      issued_at: "2026-11-29 16:00",
+      issued_at: formatSlst(secondIssuedMs),
       expires_at: "2025-11-29 16:00",
       bulletin_type: "landslide_ew",
       headline_summary: "Escalated landslide warning",
@@ -1630,7 +1638,7 @@ test("ingestReport guards against unparseable issued_at, pre-expired expires_at,
   assert.equal(dedupRes.alerts_inserted, 1);
   const newestDoc = store.documents[store.documents.length - 1];
   // Corrupted expires_at <= issued_at is cleared and receives the 48-hour default TTL
-  assert.equal(newestDoc.expires_at, "2026-12-01 10:30:00");
+  assert.equal(newestDoc.expires_at, formatUtcSql(secondIssuedMs + 48 * 3600_000));
   const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
   assert.equal(activeAlerts.length, 1);
   assert.equal(activeAlerts[0].severity, "high");
@@ -2184,14 +2192,36 @@ test("irrigation_flood supersedes independently per river basin, respects target
     null
   );
 
-  // 1. Ingest Kelani Ganga flood warning at 11:00 SLST (no expires_at -> gets 48h TTL)
+  const baseUtcMs = Math.floor((Date.now() - 8 * 3600_000) / 3600_000) * 3600_000;
+  const formatSlst = (utcMs: number) =>
+    new Date(utcMs + 5.5 * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  const formatUtcSql = (utcMs: number) =>
+    new Date(utcMs).toISOString().replace("T", " ").slice(0, 19);
+  const formatSlstDmcHeader = (utcMs: number) => {
+    const d = new Date(utcMs + 5.5 * 3600_000);
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(d.getUTCDate()).padStart(2, "0");
+    const h24 = d.getUTCHours();
+    const min = String(d.getUTCMinutes()).padStart(2, "0");
+    const ampm = h24 >= 12 ? "PM" : "AM";
+    const h12 = String(h24 % 12 || 12).padStart(2, "0");
+    return `Date ${yyyy}.${mm}.${dd} Time :- ${h12}.${min} ${ampm}`;
+  };
+
+  const kaluIssuedMs = baseUtcMs;
+  const kelaniIssuedMs = baseUtcMs + 1 * 3600_000;
+  const kelaniWithdrawMs = baseUtcMs + 4 * 3600_000;
+  const generalWithdrawMs = baseUtcMs + 6 * 3600_000;
+
+  // 1. Ingest Kelani Ganga flood warning (no expires_at -> gets 48h TTL)
   const kelaniRes = await ingestReport(store, {
     sourceSystem: "irrigation_flood",
     bulletinType: "river_flood_warning",
     sourceUrl: "https://www.dmc.gov.lk/kelani_flood_1.pdf",
-    rawText: "Date 2026.11.30 Time :- 11.00 AM\nFlood Warning Message : Colour – Red\nKelani Ganga basin major flood.",
+    rawText: `${formatSlstDmcHeader(kelaniIssuedMs)}\nFlood Warning Message : Colour – Red\nKelani Ganga basin major flood.`,
     report: {
-      issued_at: "2026-11-30 11:00",
+      issued_at: formatSlst(kelaniIssuedMs),
       expires_at: null,
       bulletin_type: "river_flood_warning",
       headline_summary: "Kelani Ganga flood warning",
@@ -2224,16 +2254,16 @@ test("irrigation_flood supersedes independently per river basin, respects target
   assert.equal(kelaniRes.status, "ingested");
   const kelaniDoc = store.getDocumentById(kelaniRes.document_id)!;
   assert.equal(kelaniDoc.scope_key, "kelaniganga");
-  assert.equal(kelaniDoc.expires_at, "2026-12-02 05:30:00"); // 2026-11-30 05:30:00 UTC + 48h
+  assert.equal(kelaniDoc.expires_at, formatUtcSql(kelaniIssuedMs + 48 * 3600_000));
 
-  // 2. Ingest Kalu Ganga warning with an EARLIER timestamp (10:00 SLST) -> must NOT be skipped_stale or supersede Kelani!
+  // 2. Ingest Kalu Ganga warning with an EARLIER timestamp -> must NOT be skipped_stale or supersede Kelani!
   const kaluRes = await ingestReport(store, {
     sourceSystem: "irrigation_flood",
     bulletinType: "river_flood_warning",
     sourceUrl: "https://www.dmc.gov.lk/kalu_flood_1.pdf",
-    rawText: "Date 2026.11.30 Time :- 10.00 AM\nFlood Warning Message : Colour – Amber\nKalu Ganga basin alert.",
+    rawText: `${formatSlstDmcHeader(kaluIssuedMs)}\nFlood Warning Message : Colour – Amber\nKalu Ganga basin alert.`,
     report: {
-      issued_at: "2026-11-30 10:00",
+      issued_at: formatSlst(kaluIssuedMs),
       expires_at: null,
       bulletin_type: "river_flood_warning",
       headline_summary: "Kalu Ganga flood warning",
@@ -2272,11 +2302,11 @@ test("irrigation_flood supersedes independently per river basin, respects target
     sourceSystem: "irrigation_flood",
     bulletinType: "river_flood_warning",
     sourceUrl: "https://www.dmc.gov.lk/kelani_update.pdf",
-    rawText: "Date 2026.11.30 Time :- 14.00 PM\nWithdrawal of Flood warning for Kelani Ganga basin.",
+    rawText: `${formatSlstDmcHeader(kelaniWithdrawMs)}\nWithdrawal of Flood warning for Kelani Ganga basin.`,
   });
   assert.equal(kelaniWithdraw.status, "ingested");
   assert.equal(kelaniWithdraw.bulletin_type, "river_flood_withdrawal");
-  assert.equal(store.getDocumentById(kelaniWithdraw.document_id)?.expires_at, "2026-12-02 08:30:00");
+  assert.equal(store.getDocumentById(kelaniWithdraw.document_id)?.expires_at, formatUtcSql(kelaniWithdrawMs + 48 * 3600_000));
   assert.equal(store.getDocumentById(kelaniRes.document_id)?.is_superseded, 1);
   assert.equal(store.getDocumentById(kaluRes.document_id)?.is_superseded, 0);
   const remaining = store.queryFilteredAlerts({ include_expired: false });
@@ -2287,7 +2317,7 @@ test("irrigation_flood supersedes independently per river basin, respects target
   const generalWithdraw = await ingestReport(store, {
     sourceSystem: "irrigation_flood",
     sourceUrl: "https://www.dmc.gov.lk/general_withdrawal.pdf",
-    rawText: "Date 2026.11.30 Time :- 16.00 PM\nWithdrawal of Flood warning.",
+    rawText: `${formatSlstDmcHeader(generalWithdrawMs)}\nWithdrawal of Flood warning.`,
   });
   assert.equal(generalWithdraw.status, "ingested");
   assert.equal(store.getDocumentById(kaluRes.document_id)?.is_superseded, 1);
@@ -2297,7 +2327,7 @@ test("irrigation_flood supersedes independently per river basin, respects target
   const dupRes = await ingestReport(store, {
     sourceSystem: "irrigation_flood",
     sourceUrl: "https://www.dmc.gov.lk/general_withdrawal_reupload.pdf",
-    rawText: "Date 2026.11.30 Time :- 16.00 PM\nWithdrawal of Flood warning.",
+    rawText: `${formatSlstDmcHeader(generalWithdrawMs)}\nWithdrawal of Flood warning.`,
   });
   assert.equal(dupRes.status, "skipped_duplicate");
   assert.equal(store.hasDocumentUrl("https://www.dmc.gov.lk/general_withdrawal_reupload.pdf"), true);
