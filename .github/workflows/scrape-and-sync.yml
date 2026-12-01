@@ -1,9 +1,8 @@
 name: Sync Disaster Database
 
 on:
+  # Triggered every 30 minutes via Cloudflare Worker Cron (workflow_dispatch) and manually in GitHub Actions
   workflow_dispatch:
-  schedule:
-    - cron: "*/30 * * * *"
 
 concurrency:
   group: scrape-and-sync
