@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { HAZARD_LABELS, SEVERITY_LABELS } from "./places.js";
+import { HAZARD_LABELS, SEVERITY_LABELS, SL_OFFSET_MINUTES } from "./places.js";
 import type {
   AlertEventRecord,
   AlertRecord,
@@ -62,6 +62,24 @@ export function toIsoUtc(ts: string | null | undefined): string | null {
   if (!trimmed) return null;
   const normalized = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
   return /(?:[+-]\d{2}:?\d{2}|Z)$/i.test(normalized) ? normalized : `${normalized}Z`;
+}
+
+export function toIsoSlst(ts: string | number | Date | null | undefined): string | null {
+  if (ts === null || ts === undefined) return null;
+  let ms: number;
+  if (ts instanceof Date) {
+    ms = ts.getTime();
+  } else if (typeof ts === "number") {
+    ms = ts;
+  } else {
+    const iso = toIsoUtc(ts);
+    if (!iso) return null;
+    ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return iso;
+  }
+  if (!Number.isFinite(ms)) return null;
+  const slst = new Date(ms + SL_OFFSET_MINUTES * 60_000);
+  return `${slst.toISOString().slice(0, 19)}+05:30`;
 }
 
 function parseUtcTimestampMs(ts: string): number {
@@ -917,8 +935,8 @@ export class DisasterStore {
     for (const row of rows) {
       if (row.status === "degraded") degraded = true;
       sources[row.source_system] = {
-        last_checked_at: toIsoUtc(row.last_checked_at),
-        last_success_at: toIsoUtc(row.last_success_at),
+        last_checked_at: toIsoSlst(row.last_checked_at),
+        last_success_at: toIsoSlst(row.last_success_at),
         status: row.status,
         last_error: row.last_error ?? null,
       };
@@ -996,8 +1014,8 @@ export class DisasterStore {
         source_url: r.source_url,
         source_snippet: r.source_snippet,
         verification_status: r.verification_status,
-        issued_at: toIsoUtc(r.issued_at) ?? r.issued_at,
-        expires_at: toIsoUtc(r.expires_at),
+        issued_at: toIsoSlst(r.issued_at) ?? r.issued_at,
+        expires_at: toIsoSlst(r.expires_at),
       };
 
       if (includeGeo) {

@@ -18,6 +18,27 @@ function esc(value) {
   return div.innerHTML;
 }
 
+const SLST_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Colombo",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+
+function formatLocalTime(value) {
+  if (!value) return "—";
+  const raw = String(value).trim();
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(raw)
+    ? `${raw.replace(" ", "T")}Z`
+    : raw;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return raw;
+  return `${SLST_FORMATTER.format(date)} SLST`;
+}
+
 async function fetchJson(url) {
   const res = await fetch(url);
   if (!res.ok) {
@@ -112,7 +133,7 @@ function renderAlerts(alerts, selectionLabel = null) {
         </div>
         <div class="card-meta">
           ${esc(a.native_level)} · ${esc(a.source_system)}/${esc(a.bulletin_type)} ·
-          ${esc(a.issued_at)}${a.expires_at ? ` → ${esc(a.expires_at)}` : ""} ·
+          ${esc(formatLocalTime(a.issued_at))}${a.expires_at ? ` → ${esc(formatLocalTime(a.expires_at))}` : ""} ·
           <span>${esc(a.verification_status)}</span>
         </div>
         <p class="card-reason">${esc(a.reason)}</p>
@@ -150,8 +171,8 @@ async function loadSummaryAndStatus() {
           <span class="badge ${info.status === "live" ? "live" : "low"}">${esc(info.status)}</span>
         </div>
         <div class="card-meta">
-          Checked: ${esc(info.last_checked_at || "—")}<br/>
-          Last success: ${esc(info.last_success_at || "—")}
+          Checked: ${esc(formatLocalTime(info.last_checked_at))}<br/>
+          Last success: ${esc(formatLocalTime(info.last_success_at))}
           ${info.last_error ? `<br/><span class="source-error">Error: ${esc(info.last_error)}</span>` : ""}
         </div>
       </div>`
@@ -169,7 +190,7 @@ async function loadSummaryAndStatus() {
               <span class="card-title">${esc(ev.place_name)} (${esc(ev.hazard)})</span>
               <span class="badge">${esc(ev.event_type)}</span>
             </div>
-            <div class="card-meta">${esc(ev.source_system)}/${esc(ev.bulletin_type)} · ${esc(ev.created_at)}</div>
+            <div class="card-meta">${esc(ev.source_system)}/${esc(ev.bulletin_type)} · ${esc(formatLocalTime(ev.created_at))}</div>
           </div>`
         )
         .join("")

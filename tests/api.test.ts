@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createApp } from "../src/app.js";
-import { DisasterStore } from "../src/store.js";
+import { DisasterStore, toIsoSlst } from "../src/store.js";
 import type { SeedDataset } from "../src/types.js";
 
 function makePolygon(minLon: number, minLat: number, maxLon: number, maxLat: number) {
@@ -983,8 +983,10 @@ test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shorel
     assert.match(capXml, /<alert xmlns="urn:oasis:names:tc:emergency:cap:1\.2">/);
     assert.match(capXml, /<status>Draft<\/status>/);
     assert.equal(capXml.includes("dmc.lk.local"), false);
-    assert.ok(capXml.includes(`<effective>${capIssuedSql.replace(" ", "T")}Z</effective>`));
-    assert.ok(capXml.includes(`<expires>${capExpiresSql.replace(" ", "T")}Z</expires>`));
+    assert.ok(capXml.includes(`<effective>${toIsoSlst(capIssuedSql)}</effective>`));
+    assert.ok(capXml.includes(`<expires>${toIsoSlst(capExpiresSql)}</expires>`));
+    assert.match(capXml, /<sent>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+05:30<\/sent>/);
+    assert.match(capXml, /<identifier>lk-weather-api-[0-9A-Za-z-]+<\/identifier>/);
     assert.match(capXml, /<headline>Kelani Ganga: Flood<\/headline>/);
     assert.equal(capXml.includes("(null)"), false);
 
@@ -1383,7 +1385,7 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
       const defaultAlerts = await fetch(`${base}/v1/alerts`).then((r) => r.json());
       assert.equal(defaultAlerts.alert_count, 1);
       assert.equal(defaultAlerts.alerts[0].verification_status, "verified");
-      assert.match(defaultAlerts.alerts[0].issued_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      assert.match(defaultAlerts.alerts[0].issued_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+05:30$/);
 
       const withUnverified = await fetch(`${base}/v1/alerts?include_unverified=true`).then((r) => r.json());
       assert.equal(withUnverified.alert_count, 2);
@@ -1399,19 +1401,25 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
       assert.ok(capDefault.includes("lk-alert-1"));
       assert.equal(capDefault.includes("lk-alert-2"), false);
 
-      // 3. ISO-8601 UTC timestamps on /v1/summary, /v1/status, /v1/events, and legacy null-expiry docs filtered out
+      // 3. ISO-8601 Sri Lanka (+05:30) timestamps on /v1/summary, /v1/status, /v1/events, and legacy null-expiry docs filtered out
       const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
       assert.equal(summary.active_documents.length, 1);
       assert.equal(summary.active_documents[0].id, 1);
-      assert.match(summary.active_documents[0].issued_at, /Z$/);
+      assert.match(summary.active_documents[0].issued_at, /\+05:30$/);
 
       const status = await fetch(`${base}/v1/status`).then((r) => r.json());
       assert.equal(status.active_documents.length, 1);
-      assert.match(status.active_documents[0].issued_at, /Z$/);
-      assert.match(status.meta.sources.nbro_landslide.last_checked_at, /Z$/);
+      assert.match(status.active_documents[0].issued_at, /\+05:30$/);
+      assert.equal(status.meta.sources.nbro_landslide.last_checked_at, "2026-11-30T15:30:00+05:30");
 
       const events = await fetch(`${base}/v1/events`).then((r) => r.json());
-      assert.match(events.events[0].created_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      assert.match(events.events[0].created_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+05:30$/);
+
+      // Direct toIsoSlst edge cases: midnight/year rollover, millisecond stripping, and idempotency
+      assert.equal(toIsoSlst("2026-12-01 04:30:00"), "2026-12-01T10:00:00+05:30");
+      assert.equal(toIsoSlst("2026-12-01T20:00:00.219Z"), "2026-12-02T01:30:00+05:30");
+      assert.equal(toIsoSlst("2026-12-31T21:00:00Z"), "2027-01-01T02:30:00+05:30");
+      assert.equal(toIsoSlst("2026-12-01T10:00:00+05:30"), "2026-12-01T10:00:00+05:30");
     });
 
     // 4. Retention pruning deletes ancient superseded doc + ancient event while keeping active doc

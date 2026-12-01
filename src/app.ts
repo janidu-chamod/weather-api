@@ -17,7 +17,7 @@ import {
   resolvePlacesByName,
 } from "./places.js";
 import { pollOnce } from "./scraper.js";
-import { DisasterStore, toIsoUtc } from "./store.js";
+import { DisasterStore, toIsoSlst } from "./store.js";
 import { IngestReportRequestSchema, type Lang, type PlaceRecord } from "./types.js";
 
 const LEVEL_RANK: Record<string, number> = {
@@ -51,8 +51,7 @@ function xmlEscape(val: unknown): string {
 function toCapIsoTimestamp(ts: unknown): string {
   const raw = String(ts ?? "").trim();
   if (!raw) return "";
-  const normalized = raw.includes("T") ? raw : raw.replace(" ", "T");
-  return /[Z+-]\d{2}:?\d{2}$|Z$/i.test(normalized) ? normalized : `${normalized}Z`;
+  return toIsoSlst(raw) ?? raw;
 }
 
 function getExteriorRings(place: PlaceRecord): number[][][] {
@@ -337,8 +336,19 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               source_url: { type: "string", nullable: true },
               source_snippet: { type: "string", nullable: true },
               verification_status: { type: "string" },
-              issued_at: { type: "string" },
-              expires_at: { type: "string", nullable: true },
+              issued_at: {
+                type: "string",
+                format: "date-time",
+                description: "ISO-8601 timestamp in Sri Lanka Standard Time (Asia/Colombo, +05:30).",
+                example: "2026-12-01T10:00:00+05:30",
+              },
+              expires_at: {
+                type: "string",
+                format: "date-time",
+                nullable: true,
+                description: "ISO-8601 expiry timestamp in Sri Lanka Standard Time (Asia/Colombo, +05:30).",
+                example: "2026-12-03T10:00:00+05:30",
+              },
             },
           },
           ErrorDetail: {
@@ -1121,7 +1131,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       include_unverified: includeUnverified,
     });
     const alerts = store.formatAlerts(rows, false, "en");
-    const sent = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const sent = toIsoSlst(new Date())!;
     const ns = "urn:oasis:names:tc:emergency:cap:1.2";
     const capSender = (process.env.CAP_SENDER || "unofficial@weather-api.local").trim();
 
@@ -1182,7 +1192,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     const xml = `<?xml version="1.0" encoding="utf-8"?>
 <alert xmlns="${ns}">
-  <identifier>lk-weather-api-${sent.replace(/[:]/g, "")}</identifier>
+  <identifier>lk-weather-api-${sent.replace(/[^0-9A-Za-z-]/g, "")}</identifier>
   <sender>${xmlEscape(capSender)}</sender>
   <sent>${sent}</sent>
   <status>Draft</status>
@@ -1255,8 +1265,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       id: d.id,
       source_system: d.source_system,
       bulletin_type: d.bulletin_type,
-      issued_at: toIsoUtc(d.issued_at) ?? d.issued_at,
-      expires_at: toIsoUtc(d.expires_at),
+      issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
+      expires_at: toIsoSlst(d.expires_at),
       headline_summary: d.headline_summary,
       source_url: d.source_url,
     }));
@@ -1467,8 +1477,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       source_system: d.source_system,
       bulletin_type: d.bulletin_type,
       source_url: d.source_url,
-      issued_at: toIsoUtc(d.issued_at) ?? d.issued_at,
-      expires_at: toIsoUtc(d.expires_at),
+      issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
+      expires_at: toIsoSlst(d.expires_at),
       headline_summary: d.headline_summary,
     }));
 
@@ -1506,7 +1516,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
     const events = store.getRecentAlertEvents(limit).map((e) => ({
       ...e,
-      created_at: toIsoUtc(e.created_at) ?? e.created_at,
+      created_at: toIsoSlst(e.created_at) ?? e.created_at,
     }));
     res.json({ event_count: events.length, events });
   });
