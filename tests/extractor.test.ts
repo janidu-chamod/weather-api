@@ -29,10 +29,12 @@ import {
   stripLegacyFontNoise,
 } from "../src/pdf.js";
 import {
+  DS_ONLY_ALIASES,
   extractIssuedFromText,
   inferBulletinType,
   normalizeName,
   parseReportTimestamp,
+  PLACE_ALIASES,
   resolvePlacesByName,
   toUtcTimestamp,
   validityPeriodFromText,
@@ -2957,6 +2959,74 @@ test("semicolon lists survive noise filter, SitRep builds missing districts dete
   assert.equal(isRetryableLlmError(new Error("API_KEY_INVALID")), false);
   assert.equal(isRetryableLlmError(new Error("OpenRouter HTTP 401 unauthorized")), false);
   assert.equal(isRetryableLlmError(new Error("HTTP 503 Service Unavailable")), true);
+});
+
+test("Jaffna parenthetical DS names, Northern/Eastern Tamil aliases, and Namaloya DS-only resolution", () => {
+  const seedPath = path.resolve(process.cwd(), "data", "disaster-data.json");
+  const dataset = JSON.parse(fs.readFileSync(seedPath, "utf-8")) as SeedDataset;
+  const places = dataset.places;
+  const knownNorms = new Set(places.map((p) => p.normalized_name));
+
+  // Every alias target must exist in the canonical Sri Lanka gazetteer
+  for (const [alias, targets] of Object.entries({ ...PLACE_ALIASES, ...DS_ONLY_ALIASES })) {
+    for (const target of targets) {
+      assert.ok(
+        knownNorms.has(target),
+        `Alias '${alias}' points to unknown normalized_name '${target}'`
+      );
+    }
+  }
+
+  // All 10 rejected DS names from the Heavy Rain Advisory now resolve cleanly at cutoff 85
+  const doc60Cases: Array<[string, string, string]> = [
+    ["Namaloya", "Ampara", "ampara"],
+    ["Thirukovil", "Ampara", "tirukkovil"],
+    ["Horowupotana", "Anuradhapura", "horowpathana"],
+    ["Chankanai", "Jaffna", "valikamamwest"],
+    ["Chavakachcheri", "Jaffna", "thenmaradchi"],
+    ["Karaveddi", "Jaffna", "vadamaradchchisouthwest"],
+    ["Kopay", "Jaffna", "valikamameast"],
+    ["Sandilippai", "Jaffna", "valikamamsouthwest"],
+    ["Tellippalai", "Jaffna", "valikamamnorth"],
+    ["Uduvil (chunnakam)", "Jaffna", "valikamamsouth"],
+  ];
+
+  for (const [rawName, district, expectedNorm] of doc60Cases) {
+    const matched = resolvePlacesByName(places, rawName, ["ds_division"], district, 85);
+    assert.equal(matched.length, 1, `Expected 1 match for '${rawName}' in ${district}`);
+    assert.equal(matched[0].normalized_name, expectedNorm);
+    assert.equal(matched[0].admin_level, "ds_division");
+  }
+
+  // Remaining Jaffna parenthetical town names & Northern/Eastern Tamil variants
+  const extraCases: Array<[string, string | null, string]> = [
+    ["Kayts", "Jaffna", "islandsnorth"],
+    ["Velanai", "Jaffna", "islandssouth"],
+    ["Point Pedro", "Jaffna", "vadamaradchinorth"],
+    ["Chunnakam", "Jaffna", "valikamamsouth"],
+    ["Vakarai", "Batticaloa", "koralaipattunorth"],
+    ["Valachchenai", "Batticaloa", "koralaipattu"],
+    ["Chenkalady", "Batticaloa", "eravurpattu"],
+    ["Eragama", "Ampara", "irakkamam"],
+    ["Muttur", "Trincomalee", "muthur"],
+    ["Kuchchaveli", "Trincomalee", "kuchchaweli"],
+    ["Trincomalee Town and Gravets", "Trincomalee", "towngravets"],
+    ["Cheddikulam", "Vavuniya", "vengalacheddikulam"],
+    ["Pooneryn", "Kilinochchi", "poonakary"],
+    ["Pallai", "Kilinochchi", "pachchilaipalli"],
+  ];
+
+  for (const [rawName, district, expectedNorm] of extraCases) {
+    const matched = resolvePlacesByName(places, rawName, ["ds_division"], district, 85);
+    assert.equal(matched.length, 1, `Expected 1 match for '${rawName}'`);
+    assert.equal(matched[0].normalized_name, expectedNorm);
+  }
+
+  // Namaloya must resolve ONLY to the Ampara DS division even when districts are also allowed
+  const namaloyaMixed = resolvePlacesByName(places, "Namaloya", ["district", "ds_division"]);
+  assert.equal(namaloyaMixed.length, 1);
+  assert.equal(namaloyaMixed[0].admin_level, "ds_division");
+  assert.equal(namaloyaMixed[0].normalized_name, "ampara");
 });
 
 

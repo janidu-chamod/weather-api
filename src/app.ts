@@ -11,6 +11,8 @@ import {
 } from "./extractor.js";
 import {
   distanceToGeometry,
+  DS_ONLY_ALIASES,
+  extractParenNorms,
   normalizeName,
   PLACE_ALIASES,
   pointInGeometry,
@@ -1380,17 +1382,24 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     const candidates = store.allPlaces.filter((p) => !level || p.admin_level === level);
     const aliasTargets = PLACE_ALIASES[normQ] || [];
+    const dsOnlyTargets = DS_ONLY_ALIASES[normQ] || [];
 
     const exactOrPrefix: Array<[number, PlaceRecord]> = [];
     const substring: PlaceRecord[] = [];
 
     for (const p of candidates) {
       const pnorm = p.normalized_name;
-      if (pnorm === normQ || aliasTargets.includes(pnorm)) {
+      const parenNorms = extractParenNorms(p.name_en);
+      if (
+        pnorm === normQ ||
+        parenNorms.includes(normQ) ||
+        aliasTargets.includes(pnorm) ||
+        (p.admin_level === "ds_division" && dsOnlyTargets.includes(pnorm))
+      ) {
         exactOrPrefix.push([0, p]);
-      } else if (pnorm.startsWith(normQ)) {
+      } else if (pnorm.startsWith(normQ) || parenNorms.some((pn) => pn.startsWith(normQ))) {
         exactOrPrefix.push([1, p]);
-      } else if (pnorm.includes(normQ)) {
+      } else if (pnorm.includes(normQ) || parenNorms.some((pn) => pn.includes(normQ))) {
         substring.push(p);
       }
     }

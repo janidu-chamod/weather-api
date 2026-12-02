@@ -11,8 +11,10 @@ import {
 } from "./feeds/prompts.js";
 import { extractPdfText } from "./pdf.js";
 import {
+  DS_ONLY_ALIASES,
   expandRiverBasinTargets,
   extractIssuedFromText,
+  extractParenNorms,
   inferBulletinType,
   normalizeName,
   parseReportTimestamp,
@@ -534,12 +536,20 @@ function snippetMatchesLocation(
   addCandidate(place?.normalized_name);
 
   if (place) {
+    for (const parenNorm of extractParenNorms(place.name_en)) {
+      candidates.add(parenNorm);
+    }
     for (const [aliasKey, targets] of Object.entries(PLACE_ALIASES)) {
       if (targets.includes(place.normalized_name)) {
         candidates.add(aliasKey);
       }
     }
     if (place.admin_level === "ds_division") {
+      for (const [aliasKey, targets] of Object.entries(DS_ONLY_ALIASES)) {
+        if (targets.includes(place.normalized_name)) {
+          candidates.add(aliasKey);
+        }
+      }
       for (const [stationKey, stationInfo] of Object.entries(RIVER_STATION_PLACES)) {
         if (normalizeName(stationInfo.dsDivision) === place.normalized_name) {
           candidates.add(stationKey);

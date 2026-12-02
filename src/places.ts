@@ -34,6 +34,76 @@ export const PLACE_ALIASES: Record<string, string[]> = {
   moneragala: ["monaragala"],
   kaluwanchikudy: ["manmunaisoutheruvilpattu"],
   kaluwanchikudi: ["manmunaisoutheruvilpattu"],
+  // Ampara & Anuradhapura spelling variants
+  thirukovil: ["tirukkovil"],
+  thirukkovil: ["tirukkovil"],
+  addalachchenai: ["addalaichenai"],
+  eragama: ["irakkamam"],
+  pothuvil: ["pottuvil"],
+  horowupotana: ["horowpathana"],
+  horowpothana: ["horowpathana"],
+  horowupothana: ["horowpathana"],
+  // Jaffna DS divisions (often cited by their parenthetical town name)
+  chankanai: ["valikamamwest"],
+  chavakachcheri: ["thenmaradchi"],
+  karaveddi: ["vadamaradchchisouthwest"],
+  karaveddy: ["vadamaradchchisouthwest"],
+  kopay: ["valikamameast"],
+  sandilippai: ["valikamamsouthwest"],
+  sandilipay: ["valikamamsouthwest"],
+  tellippalai: ["valikamamnorth"],
+  thellippalai: ["valikamamnorth"],
+  thllippalai: ["valikamamnorth"],
+  uduvil: ["valikamamsouth"],
+  chunnakam: ["valikamamsouth"],
+  kayts: ["islandsnorth"],
+  velanai: ["islandssouth"],
+  pointpedro: ["vadamaradchinorth"],
+  maruthankerny: ["vadamaradchchieast"],
+  maruthankerni: ["vadamaradchchieast"],
+  // Common Northern & Eastern Tamil DS division town / spelling variants
+  vakarai: ["koralaipattunorth"],
+  vaharai: ["koralaipattunorth"],
+  valachchenai: ["koralaipattu"],
+  valaichchenai: ["koralaipattu"],
+  chenkalady: ["eravurpattu"],
+  chenkaladi: ["eravurpattu"],
+  kiran: ["koralaipattusouth"],
+  oddamavadi: ["koralaipattuwest"],
+  oddamawadi: ["koralaipattuwest"],
+  araiyampathy: ["manmunaipattu"],
+  arayampathy: ["manmunaipattu"],
+  vavunathivu: ["manmunaiwest"],
+  vavunatheevu: ["manmunaiwest"],
+  vellaveli: ["porativupattu"],
+  vellavely: ["porativupattu"],
+  paddippalai: ["manmunaisouthwest"],
+  paddipalai: ["manmunaisouthwest"],
+  kokkadicholai: ["manmunaisouthwest"],
+  trincomaleetownandgravets: ["towngravets"],
+  trincomaleetown: ["towngravets"],
+  townandgravets: ["towngravets"],
+  muttur: ["muthur"],
+  mutur: ["muthur"],
+  kanthale: ["kantale"],
+  kanthalai: ["kantale"],
+  kuchchaveli: ["kuchchaweli"],
+  echchilampattu: ["verugal"],
+  eachchilampattu: ["verugal"],
+  verugalechchilampattu: ["verugal"],
+  chedikulam: ["vengalacheddikulam"],
+  cheddikulam: ["vengalacheddikulam"],
+  venkalacheddikulam: ["vengalacheddikulam"],
+  puthukudiyiruppu: ["puthukkudiyiruppu"],
+  nanattan: ["nanaddan"],
+  pooneryn: ["poonakary"],
+  pallai: ["pachchilaipalli"],
+};
+
+// DS-only aliases whose target normalized_name collides with a district name
+// (e.g. "Namaloya" -> Ampara DS division, not the entire Ampara district).
+export const DS_ONLY_ALIASES: Record<string, string[]> = {
+  namaloya: ["ampara"],
 };
 
 export const DS_CAPITAL_ALIASES: Record<string, string[]> = {
@@ -407,6 +477,17 @@ export function normalizeName(name: string): string {
   const withoutParens = name.replace(/\(.*?\)/g, "");
   const withoutTrailingDigits = withoutParens.replace(/\s+\d+$/, "");
   return withoutTrailingDigits.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+export function extractParenNorms(name: string): string[] {
+  const results: string[] = [];
+  for (const match of name.matchAll(/\(([^)]+)\)/g)) {
+    const norm = match[1].toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm.length >= 3 && !results.includes(norm)) {
+      results.push(norm);
+    }
+  }
+  return results;
 }
 
 function formatUtcTimestamp(date: Date): string {
@@ -815,6 +896,14 @@ export function resolvePlacesByName(
     }
   }
 
+  for (const level of allowedLevels) {
+    for (const p of candidates) {
+      if (p.admin_level === level && extractParenNorms(p.name_en).includes(normTarget)) {
+        return [p];
+      }
+    }
+  }
+
   if (allowedLevels.includes("marine_zone")) {
     const marineTargets = expandMarineZoneTargets(name);
     if (marineTargets?.length) {
@@ -840,18 +929,37 @@ export function resolvePlacesByName(
   }
 
   let aliasTargets = PLACE_ALIASES[normTarget];
-  if (!aliasTargets && allowedLevels.includes("ds_division") && !allowedLevels.includes("district")) {
-    aliasTargets = DS_CAPITAL_ALIASES[normTarget];
-  }
   if (aliasTargets) {
     const matched = candidates.filter((p) => aliasTargets.includes(p.normalized_name));
     if (matched.length > 0) return matched;
   }
 
+  if (allowedLevels.includes("ds_division")) {
+    const dsOnlyTargets = DS_ONLY_ALIASES[normTarget];
+    if (dsOnlyTargets) {
+      const matched = candidates.filter(
+        (p) => p.admin_level === "ds_division" && dsOnlyTargets.includes(p.normalized_name)
+      );
+      if (matched.length > 0) return matched;
+    }
+  }
+
+  if (!aliasTargets && allowedLevels.includes("ds_division") && !allowedLevels.includes("district")) {
+    aliasTargets = DS_CAPITAL_ALIASES[normTarget];
+    if (aliasTargets) {
+      const matched = candidates.filter((p) => aliasTargets.includes(p.normalized_name));
+      if (matched.length > 0) return matched;
+    }
+  }
+
   let bestScore = -1;
   let bestPlace: PlaceRecord | null = null;
   for (const p of candidates) {
-    const score = fuzzyScore(normTarget, p.normalized_name);
+    let score = fuzzyScore(normTarget, p.normalized_name);
+    for (const parenNorm of extractParenNorms(p.name_en)) {
+      const parenScore = fuzzyScore(normTarget, parenNorm);
+      if (parenScore > score) score = parenScore;
+    }
     if (score > bestScore) {
       bestScore = score;
       bestPlace = p;
