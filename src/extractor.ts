@@ -11,6 +11,7 @@ import {
 } from "./feeds/prompts.js";
 import { extractPdfText } from "./pdf.js";
 import {
+  DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
   expandRiverBasinTargets,
   extractIssuedFromText,
@@ -546,6 +547,11 @@ function snippetMatchesLocation(
     }
     if (place.admin_level === "ds_division") {
       for (const [aliasKey, targets] of Object.entries(DS_ONLY_ALIASES)) {
+        if (targets.includes(place.normalized_name)) {
+          candidates.add(aliasKey);
+        }
+      }
+      for (const [aliasKey, targets] of Object.entries(DS_CAPITAL_ALIASES)) {
         if (targets.includes(place.normalized_name)) {
           candidates.add(aliasKey);
         }

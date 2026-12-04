@@ -76,7 +76,7 @@ Rules:
 1. bulletin_type='general_forecast'.
 2. Write an accurate one-sentence English headline_summary (and headline_summary_si / headline_summary_ta if clean Unicode Sinhala/Tamil text is present).
 3. Routine daily forecasts mentioning normal showers, thundershowers, mist, or routine 25-50 kmph coastal winds MUST return alerts: [] so routine weather does not trigger false disaster warnings.
-4. ONLY emit alerts if the forecast text explicitly warns of an acute severe threshold (e.g., 'heavy falls above 75mm' or '100mm', 'strong gusty winds above 60 kmph', or 'severe lightning'). Never emit alerts for 'Mainly fair' cities or city temperature tables.
+4. ONLY emit alerts if the forecast text explicitly warns of an acute severe threshold (e.g., 'heavy falls above 75mm' or '100mm', 'strong gusty winds above 60 kmph', or 'severe lightning'). Never emit alerts for 'Mainly fair' cities, city temperature tables, or vague non-gazetteer labels like 'Other areas of the island', 'Some places', or 'Islandwide' — emit only named Sri Lankan provinces or districts.
 5. For 'WEATHER FORECAST FOR <date> Issued at <time> on <date>', use the 'Issued at ...' timestamp for issued_at (expires_at=null unless explicitly stated).
 ${COMMON_OUTPUT_RULES}
 `.trim(),

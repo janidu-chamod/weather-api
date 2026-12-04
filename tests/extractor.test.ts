@@ -29,6 +29,7 @@ import {
   stripLegacyFontNoise,
 } from "../src/pdf.js";
 import {
+  DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
   extractIssuedFromText,
   inferBulletinType,
@@ -2968,7 +2969,11 @@ test("Jaffna parenthetical DS names, Northern/Eastern Tamil aliases, and Namaloy
   const knownNorms = new Set(places.map((p) => p.normalized_name));
 
   // Every alias target must exist in the canonical Sri Lanka gazetteer
-  for (const [alias, targets] of Object.entries({ ...PLACE_ALIASES, ...DS_ONLY_ALIASES })) {
+  for (const [alias, targets] of Object.entries({
+    ...PLACE_ALIASES,
+    ...DS_ONLY_ALIASES,
+    ...DS_CAPITAL_ALIASES,
+  })) {
     for (const target of targets) {
       assert.ok(
         knownNorms.has(target),
@@ -2998,7 +3003,7 @@ test("Jaffna parenthetical DS names, Northern/Eastern Tamil aliases, and Namaloy
     assert.equal(matched[0].admin_level, "ds_division");
   }
 
-  // Remaining Jaffna parenthetical town names & Northern/Eastern Tamil variants
+  // Remaining Jaffna parenthetical town names, Northern/Eastern Tamil variants, and Doc #84 DS rejections
   const extraCases: Array<[string, string | null, string]> = [
     ["Kayts", "Jaffna", "islandsnorth"],
     ["Velanai", "Jaffna", "islandssouth"],
@@ -3014,13 +3019,31 @@ test("Jaffna parenthetical DS names, Northern/Eastern Tamil aliases, and Namaloy
     ["Cheddikulam", "Vavuniya", "vengalacheddikulam"],
     ["Pooneryn", "Kilinochchi", "poonakary"],
     ["Pallai", "Kilinochchi", "pachchilaipalli"],
+    ["Nedunkerni", "Vavuniya", "vavuniyanorth"],
+    ["Nedunkeny", "Vavuniya", "vavuniyanorth"],
+    ["Mullaitivu", "Mullaitivu", "maritimepattu"],
+    ["Mulaitivu", "Mullaitivu", "maritimepattu"],
+    ["Karaithuraipattu", "Mullaitivu", "maritimepattu"],
+    ["Kilinochchi", "Kilinochchi", "karachchi"],
+    ["Killinochchi", "Kilinochchi", "karachchi"],
+    ["Batticaloa", "Batticaloa", "manmunainorth"],
+    ["Trincomalee", "Trincomalee", "towngravets"],
+    ["Polonnaruwa", "Polonnaruwa", "thamankaduwa"],
+    ["Mannar", "Mannar", "mannartown"],
   ];
 
   for (const [rawName, district, expectedNorm] of extraCases) {
     const matched = resolvePlacesByName(places, rawName, ["ds_division"], district, 85);
     assert.equal(matched.length, 1, `Expected 1 match for '${rawName}'`);
     assert.equal(matched[0].normalized_name, expectedNorm);
+    assert.equal(matched[0].admin_level, "ds_division");
   }
+
+  // District-level lookups for capitals must still resolve to the district, never a DS division
+  const mullaitivuDist = resolvePlacesByName(places, "Mullaitivu", ["district", "ds_division"]);
+  assert.equal(mullaitivuDist.length, 1);
+  assert.equal(mullaitivuDist[0].admin_level, "district");
+  assert.equal(mullaitivuDist[0].normalized_name, "mullaitivu");
 
   // Namaloya must resolve ONLY to the Ampara DS division even when districts are also allowed
   const namaloyaMixed = resolvePlacesByName(places, "Namaloya", ["district", "ds_division"]);

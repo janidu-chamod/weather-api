@@ -98,6 +98,12 @@ export const PLACE_ALIASES: Record<string, string[]> = {
   nanattan: ["nanaddan"],
   pooneryn: ["poonakary"],
   pallai: ["pachchilaipalli"],
+  nedunkerni: ["vavuniyanorth"],
+  nedunkeny: ["vavuniyanorth"],
+  nedunkenny: ["vavuniyanorth"],
+  karaithuraipattu: ["maritimepattu"],
+  maritimepaththu: ["maritimepattu"],
+  muhudubadupattuwa: ["maritimepattu"],
 };
 
 // DS-only aliases whose target normalized_name collides with a district name
@@ -110,6 +116,13 @@ export const DS_CAPITAL_ALIASES: Record<string, string[]> = {
   kandy: ["gangawatakorale"],
   galle: ["galle4gravets"],
   matara: ["matarafourgravets"],
+  mannar: ["mannartown"],
+  mullaitivu: ["maritimepattu"],
+  kilinochchi: ["karachchi"],
+  batticaloa: ["manmunainorth"],
+  trincomalee: ["towngravets"],
+  anuradhapura: ["nuwaragampalathaeast"],
+  polonnaruwa: ["thamankaduwa"],
 };
 
 const MARINE_SECTOR_NORMS = [
@@ -928,7 +941,7 @@ export function resolvePlacesByName(
     }
   }
 
-  let aliasTargets = PLACE_ALIASES[normTarget];
+  const aliasTargets = PLACE_ALIASES[normTarget];
   if (aliasTargets) {
     const matched = candidates.filter((p) => aliasTargets.includes(p.normalized_name));
     if (matched.length > 0) return matched;
@@ -944,11 +957,16 @@ export function resolvePlacesByName(
     }
   }
 
-  if (!aliasTargets && allowedLevels.includes("ds_division") && !allowedLevels.includes("district")) {
-    aliasTargets = DS_CAPITAL_ALIASES[normTarget];
-    if (aliasTargets) {
-      const matched = candidates.filter((p) => aliasTargets.includes(p.normalized_name));
-      if (matched.length > 0) return matched;
+  if (allowedLevels.includes("ds_division") && !allowedLevels.includes("district")) {
+    const capitalLookupKeys = [normTarget, ...(aliasTargets || [])];
+    for (const key of capitalLookupKeys) {
+      const capitalTargets = DS_CAPITAL_ALIASES[key];
+      if (capitalTargets) {
+        const matched = candidates.filter(
+          (p) => p.admin_level === "ds_division" && capitalTargets.includes(p.normalized_name)
+        );
+        if (matched.length > 0) return matched;
+      }
     }
   }
 
