@@ -530,14 +530,22 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     alerts.length > 0
       ? `Hydrology water level report: ${alerts.length} station(s) above threshold — ${highlights.join("; ")}; ${normalCount} other monitored stations normal.`
       : `Hydrology water level report: all ${parsedStations} monitored river gauging stations are within normal levels.`;
+  const headline_summary_si =
+    alerts.length > 0
+      ? `වාරිමාර්ග ජල මට්ටම් වාර්තාව: ගංගා මිනුම් මධ්‍යස්ථාන ${alerts.length}ක් අනතුරු ඇඟවීමේ මට්ටමට ඉහළින් පවතී; අනෙකුත් මධ්‍යස්ථාන ${normalCount} සාමාන්‍ය මට්ටමේ පවතී.`
+      : `වාරිමාර්ග ජල මට්ටම් වාර්තාව: නිරීක්ෂණය කරන ලද ගංගා මිනුම් මධ්‍යස්ථාන ${parsedStations}ම සාමාන්‍ය මට්ටමේ පවතී.`;
+  const headline_summary_ta =
+    alerts.length > 0
+      ? `நீர்ப்பாசன நீர்மட்ட அறிக்கை: ${alerts.length} ஆற்று அளவீட்டு நிலையங்கள் எச்சரிக்கை மட்டத்திற்கு மேல் உள்ளன; ஏனைய ${normalCount} நிலையங்கள் சாதாரண நிலையில் உள்ளன.`
+      : `நீர்ப்பாசன நீர்மட்ட அறிக்கை: கண்காணிக்கப்படும் அனைத்து ${parsedStations} ஆற்று அளவீட்டு நிலையங்களும் சாதாரண நிலையில் உள்ளன.`;
 
   return {
     issued_at: issuedAt,
     expires_at: null,
     bulletin_type: "water_level_report",
     headline_summary,
-    headline_summary_si: null,
-    headline_summary_ta: null,
+    headline_summary_si,
+    headline_summary_ta,
     alerts,
   };
 }
@@ -562,14 +570,16 @@ export function parseNoTsunamiBulletin(rawText: string): ExtractedReport | null 
   const magMatch = rawText.match(/Magnitude\s*\|\s*(?:\|\s*)*([0-9]+(?:\.[0-9]+)?)/i) ||
     rawText.match(/Magnitude\s*[:-]?\s*([0-9]+(?:\.[0-9]+)?)/i);
   const magSuffix = magMatch ? ` (Magnitude ${magMatch[1]} earthquake)` : "";
+  const magSuffixSi = magMatch ? ` (රික්ටර් මාපක ${magMatch[1]} භූමිකම්පාව)` : "";
+  const magSuffixTa = magMatch ? ` (ரிக்டர் அளவு ${magMatch[1]} நிலநடுக்கம்)` : "";
 
   return {
     issued_at: issuedAt,
     expires_at: null,
     bulletin_type: "tsunami_advisory",
     headline_summary: `No tsunami threat to Sri Lanka at present${magSuffix}; coastal areas declared safe.`,
-    headline_summary_si: null,
-    headline_summary_ta: null,
+    headline_summary_si: `දැනට ශ්‍රී ලංකාවට සුනාමි අවදානමක් නොමැත${magSuffixSi}; වෙරළබඩ ප්‍රදේශ ආරක්ෂිත බව ප්‍රකාශ කර ඇත.`,
+    headline_summary_ta: `தற்போது இலங்கைக்கு சுனாமி அச்சுறுத்தல் இல்லை${magSuffixTa}; கரையோரப் பகுதிகள் பாதுகாப்பானவை என அறிவிக்கப்பட்டுள்ளன.`,
     alerts: [],
   };
 }
@@ -595,8 +605,8 @@ export function parseFloodWithdrawalBulletin(rawText: string, sourceUrl = ""): E
     expires_at: null,
     bulletin_type: "river_flood_withdrawal",
     headline_summary: "Irrigation Department flood warning withdrawn as river water levels returned to normal.",
-    headline_summary_si: null,
-    headline_summary_ta: null,
+    headline_summary_si: "ගංගා ජල මට්ටම් සාමාන්‍ය තත්ත්වයට පත්වීම හේතුවෙන් වාරිමාර්ග දෙපාර්තමේන්තුවේ ගංවතුර අනතුරු ඇඟවීම ඉවත් කර ඇත.",
+    headline_summary_ta: "ஆறுகளின் நீர்மட்டம் சாதாரண நிலைக்குத் திரும்பியதால் நீர்ப்பாசனத் திணைக்களத்தின் வெள்ள எச்சரிக்கை வாபஸ் பெறப்பட்டுள்ளது.",
     alerts: [],
   };
 }
@@ -822,8 +832,8 @@ export function parseSubBasinFloodNotice(rawText: string): ExtractedReport | nul
     expires_at: expiresAt,
     bulletin_type: "river_flood_warning",
     headline_summary: `Irrigation Department ${nativeLevel} flood warning for ${labels}.`,
-    headline_summary_si: null,
-    headline_summary_ta: null,
+    headline_summary_si: `${labels} සඳහා වාරිමාර්ග දෙපාර්තමේන්තුව විසින් ගංවතුර අනතුරු ඇඟවීමක් (${nativeLevel}) නිකුත් කර ඇත.`,
+    headline_summary_ta: `${labels} பகுதிக்கு நீர்ப்பாசனத் திணைக்களம் வெள்ள எச்சரிக்கை (${nativeLevel}) விடுத்துள்ளது.`,
     alerts: filteredBasins.map((basin) => {
       const matchedLine = lines.find((line) => basin.pattern.test(line))?.trim();
       const snippet = rawText.includes(basin.label)

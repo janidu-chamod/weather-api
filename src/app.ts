@@ -17,6 +17,7 @@ import {
   PLACE_ALIASES,
   pointInGeometry,
   resolvePlacesByName,
+  sanitizeLocalizedHeadline,
 } from "./places.js";
 import { pollOnce } from "./scraper.js";
 import { DisasterStore, toIsoSlst } from "./store.js";
@@ -33,6 +34,29 @@ const LEVEL_RANK: Record<string, number> = {
 function parseLang(raw: unknown): Lang {
   if (raw === "si" || raw === "ta") return raw;
   return "en";
+}
+
+function resolveLocalizedHeadline(
+  doc: { headline_summary: string | null; headline_summary_si: string | null; headline_summary_ta: string | null },
+  lang: Lang
+): {
+  headline_summary: string | null;
+  headline_summary_si: string | null;
+  headline_summary_ta: string | null;
+} {
+  const cleanSi = sanitizeLocalizedHeadline(doc.headline_summary_si, "si");
+  const cleanTa = sanitizeLocalizedHeadline(doc.headline_summary_ta, "ta");
+  const headline_summary =
+    lang === "si"
+      ? cleanSi || doc.headline_summary
+      : lang === "ta"
+        ? cleanTa || doc.headline_summary
+        : doc.headline_summary;
+  return {
+    headline_summary,
+    headline_summary_si: cleanSi,
+    headline_summary_ta: cleanTa,
+  };
 }
 
 function parseBool(raw: unknown): boolean {
@@ -1263,15 +1287,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
   app.get("/v1/summary", (req: Request, res: Response) => {
     const includeUnverified = parseBool(req.query.include_unverified);
-    const activeDocs = store.getActiveDocuments(false).map((d) => ({
-      id: d.id,
-      source_system: d.source_system,
-      bulletin_type: d.bulletin_type,
-      issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
-      expires_at: toIsoSlst(d.expires_at),
-      headline_summary: d.headline_summary,
-      source_url: d.source_url,
-    }));
+    const lang = parseLang(req.query.lang);
+    const activeDocs = store.getActiveDocuments(false).map((d) => {
+      const headlines = resolveLocalizedHeadline(d, lang);
+      return {
+        id: d.id,
+        source_system: d.source_system,
+        bulletin_type: d.bulletin_type,
+        issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
+        expires_at: toIsoSlst(d.expires_at),
+        headline_summary: headlines.headline_summary,
+        headline_summary_si: headlines.headline_summary_si,
+        headline_summary_ta: headlines.headline_summary_ta,
+        source_url: d.source_url,
+      };
+    });
 
     const activeAlerts = store.queryFilteredAlerts({
       include_expired: false,
@@ -1480,16 +1510,22 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return res.send(JSON.stringify(feature));
   });
 
-  app.get("/v1/status", (_req: Request, res: Response) => {
-    const activeDocs = store.getActiveDocuments(false).map((d) => ({
-      id: d.id,
-      source_system: d.source_system,
-      bulletin_type: d.bulletin_type,
-      source_url: d.source_url,
-      issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
-      expires_at: toIsoSlst(d.expires_at),
-      headline_summary: d.headline_summary,
-    }));
+  app.get("/v1/status", (req: Request, res: Response) => {
+    const lang = parseLang(req.query.lang);
+    const activeDocs = store.getActiveDocuments(false).map((d) => {
+      const headlines = resolveLocalizedHeadline(d, lang);
+      return {
+        id: d.id,
+        source_system: d.source_system,
+        bulletin_type: d.bulletin_type,
+        source_url: d.source_url,
+        issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
+        expires_at: toIsoSlst(d.expires_at),
+        headline_summary: headlines.headline_summary,
+        headline_summary_si: headlines.headline_summary_si,
+        headline_summary_ta: headlines.headline_summary_ta,
+      };
+    });
 
     const activeRejected = store.getActiveAuditRejected(false);
     const rejectedRecent = activeRejected.slice(0, 20).map((r) => ({

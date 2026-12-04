@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { HAZARD_LABELS, SEVERITY_LABELS, SL_OFFSET_MINUTES } from "./places.js";
+import {
+  HAZARD_LABELS,
+  sanitizeLocalizedHeadline,
+  SEVERITY_LABELS,
+  SL_OFFSET_MINUTES,
+} from "./places.js";
 import type {
   AlertEventRecord,
   AlertRecord,
@@ -987,9 +992,9 @@ export class DisasterStore {
 
       const headlineSummary =
         lang === "si"
-          ? r.headline_summary_si || r.headline_summary
+          ? sanitizeLocalizedHeadline(r.headline_summary_si, "si") || r.headline_summary
           : lang === "ta"
-            ? r.headline_summary_ta || r.headline_summary
+            ? sanitizeLocalizedHeadline(r.headline_summary_ta, "ta") || r.headline_summary
             : r.headline_summary;
 
       const item: Record<string, unknown> = {

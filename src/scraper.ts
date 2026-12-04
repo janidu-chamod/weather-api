@@ -123,7 +123,7 @@ export function resolveBulletinType(sourceSystem: SourceSystem, title: string, u
       return "thunderstorm_advisory";
     }
     if (
-      ["marine", "fishing", "sea area", "multi day boat", "deep sea", "bay of bengal"].some((w) =>
+      ["marine", "fishing", "sea area", "multi day boat", "multiday boat", "deep sea", "bay of bengal"].some((w) =>
         lower.includes(w)
       )
     ) {

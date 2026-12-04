@@ -136,6 +136,7 @@ function renderAlerts(alerts, selectionLabel = null) {
           ${esc(formatLocalTime(a.issued_at))}${a.expires_at ? ` → ${esc(formatLocalTime(a.expires_at))}` : ""} ·
           <span>${esc(a.verification_status)}</span>
         </div>
+        ${state.lang !== "en" && a.headline_summary ? `<p class="card-headline">${esc(a.headline_summary)}</p>` : ""}
         <p class="card-reason">${esc(a.reason)}</p>
         ${formatMetricsChips(a.metrics)}
       </article>`
@@ -144,9 +145,10 @@ function renderAlerts(alerts, selectionLabel = null) {
 }
 
 async function loadSummaryAndStatus() {
+  const langParam = encodeURIComponent(state.lang);
   const [summary, status, events] = await Promise.all([
-    fetchJson("/v1/summary"),
-    fetchJson("/v1/status"),
+    fetchJson(`/v1/summary?lang=${langParam}`),
+    fetchJson(`/v1/status?lang=${langParam}`),
     fetchJson("/v1/events?limit=25"),
   ]);
 
@@ -163,6 +165,19 @@ async function loadSummaryAndStatus() {
   document.getElementById("healthDot").classList.toggle("degraded", dataStatus === "degraded");
 
   const sourcesEl = document.getElementById("sourcesList");
+  const bulletinCards = (status.active_documents || []).map(
+    (doc) => `
+      <div class="alert-card">
+        <div class="card-header">
+          <span class="card-title">${esc(doc.bulletin_type)}</span>
+          <span class="badge">${esc(doc.source_system)}</span>
+        </div>
+        <div class="card-meta">
+          Issued: ${esc(formatLocalTime(doc.issued_at))}${doc.expires_at ? ` → ${esc(formatLocalTime(doc.expires_at))}` : ""}
+        </div>
+        ${doc.headline_summary ? `<p class="card-headline">${esc(doc.headline_summary)}</p>` : ""}
+      </div>`
+  );
   const sourceCards = Object.entries(status.meta?.sources || {}).map(
     ([name, info]) => `
       <div class="alert-card">
@@ -178,7 +193,10 @@ async function loadSummaryAndStatus() {
       </div>`
   );
   const auditNote = `<div class="alert-card"><strong>Audit Rejected Rows:</strong> ${esc(status.audit_rejected_count)}</div>`;
-  sourcesEl.innerHTML = sourceCards.join("") + auditNote;
+  const bulletinsSection = bulletinCards.length
+    ? `<div class="section-label">Active Bulletins (${bulletinCards.length})</div>${bulletinCards.join("")}<div class="section-label">Feed Health</div>`
+    : "";
+  sourcesEl.innerHTML = bulletinsSection + sourceCards.join("") + auditNote;
 
   const eventsEl = document.getElementById("eventsList");
   eventsEl.innerHTML = events.events.length
@@ -286,6 +304,7 @@ function bindEvents() {
       state.lang = btn.dataset.lang;
       try {
         await Promise.all([
+          loadSummaryAndStatus(),
           refreshMapAndAlerts(),
           state.selectedQuery ? reloadSelectedQuery() : Promise.resolve(),
         ]);

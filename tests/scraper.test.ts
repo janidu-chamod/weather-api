@@ -74,6 +74,14 @@ test("resolveBulletinType classifies mixed feeds accurately", () => {
     resolveBulletinType("meteo_advisory", "SPECIAL WEATHER BULLETIN For Multi-day boats"),
     "marine_advisory"
   );
+  assert.equal(
+    resolveBulletinType(
+      "meteo_advisory",
+      "Weather Forecast",
+      "https://www.dmc.gov.lk/images/dmcreports/Weather_forecast_for_Multiday_boats__1796349609.pdf"
+    ),
+    "marine_advisory"
+  );
   assert.equal(resolveBulletinType("meteo_advisory", "General Weather Report"), "general_forecast");
   assert.equal(resolveBulletinType("irrigation_hydrology", "Water Level & Rainfall"), "water_level_report");
   assert.equal(

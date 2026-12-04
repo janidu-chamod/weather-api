@@ -486,6 +486,34 @@ export const SEVERITY_LABELS: Record<Lang, Record<string, string>> = {
   ta: { high: "உயர் எச்சரிக்கை", low: "குறைந்த / ஆலோசனை" },
 };
 
+// Reject broken PDF visual-order glyphs (e.g. kombuwa ෙ or Tamil ெ/ே/ை after whitespace/virama)
+// and legacy non-Unicode ASCII font noise so corrupted strings never surface as Sinhala/Tamil.
+const BROKEN_SI_RE =
+  /(?:^|[\s,.;:!?()[\]"'/\u0DCA])[\u0DCA-\u0DDF\u0DF2\u0DF3]|[\u0DCA-\u0DDF]\u0DD9/;
+const BROKEN_TA_RE =
+  /(?:^|[\s,.;:!?()[\]"'/\u0BCD])[\u0BBE-\u0BCD\u0BD7]|[\u0BBE-\u0BCD][\u0BC6-\u0BC8]/;
+const LEGACY_FONT_NOISE_RE = /(?:;kpo;|jdß|fomd¾|khtl;|gJs;is|\$l;L)/i;
+
+export function sanitizeLocalizedHeadline(
+  value: string | null | undefined,
+  script: "si" | "ta"
+): string | null {
+  if (!value) return null;
+  const cleaned = value.replace(/\s+/g, " ").trim();
+  if (cleaned.length < 6) return null;
+  if (LEGACY_FONT_NOISE_RE.test(cleaned)) return null;
+
+  if (script === "si") {
+    const siChars = (cleaned.match(/[\u0D80-\u0DFF]/g) || []).length;
+    if (siChars < 4 || BROKEN_SI_RE.test(cleaned)) return null;
+    return cleaned;
+  }
+
+  const taChars = (cleaned.match(/[\u0B80-\u0BFF]/g) || []).length;
+  if (taChars < 4 || BROKEN_TA_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
 export function normalizeName(name: string): string {
   const withoutParens = name.replace(/\(.*?\)/g, "");
   const withoutTrailingDigits = withoutParens.replace(/\s+\d+$/, "");
@@ -784,7 +812,7 @@ export function inferBulletinType(
   // before falling back to cyclone/depression keywords that may appear in land advisories.
   if (
     fullLower.includes("lsa/") ||
-    fullLower.includes("multi-day boats") ||
+    /multi[-\s_]?day[\s_]+boats?/i.test(fullLower) ||
     fullLower.includes("deep_sea_areas") ||
     fullLower.includes("deep sea areas") ||
     fullLower.includes("naval and fishing")

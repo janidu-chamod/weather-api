@@ -372,6 +372,24 @@ body {
   margin-bottom: 0.4rem;
 }
 
+.card-headline {
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--text);
+  margin: 0.2rem 0 0.35rem;
+  padding-left: 0.55rem;
+  border-left: 2px solid var(--accent);
+}
+
+.section-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 0.5rem 0 0.35rem;
+}
+
 .card-reason {
   font-size: 0.85rem;
   line-height: 1.4;

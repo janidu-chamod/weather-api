@@ -21,6 +21,7 @@ import {
   parseReportTimestamp,
   PLACE_ALIASES,
   resolvePlacesByName,
+  sanitizeLocalizedHeadline,
   validityPeriodFromText,
 } from "./places.js";
 import { computeSitrepSeverity, reconcileSitrepAlerts } from "./sitrep.js";
@@ -189,6 +190,28 @@ export function enforceFeedSeverity(
       if (/\b(?:warning|rough)\b/.test(level)) return "high";
       return item.severity;
     }
+    if (bulletinType === "general_forecast") {
+      const combined = `${level} ${reason} ${(item.source_snippet || "").toLowerCase()}`;
+      if (
+        /\bred\b/.test(level) ||
+        /\b(?:100|150)\s*mm\b/.test(combined) ||
+        /\b(?:6[5-9]|[7-9]\d|1\d\d)\)?\s*kmph\b/.test(combined) ||
+        /\bvery\s+rough\b/.test(combined)
+      ) {
+        return "high";
+      }
+      if (
+        item.hazard === "strong_wind" &&
+        /\b5\d\s*[-–]\s*(?:5\d|60)\)?\s*kmph\b/.test(combined) &&
+        !/\b(?:very\s+rough|deep\s+depression|cyclone|above\s+60)\b/.test(combined)
+      ) {
+        return "low";
+      }
+      if (/\bamber\b/.test(level) || /\byellow\b/.test(level) || /\b75\s*mm\b/.test(combined)) {
+        return "low";
+      }
+      return item.severity;
+    }
     // Meteo thunderstorm / lightning / heavy rain / heat advisories: Red = high, Amber / Yellow = low
     if (/\bred\b/.test(level) || level.includes("extreme")) return "high";
     if (/\bamber\b/.test(level) || /\byellow\b/.test(level) || level.includes("watch") || level.includes("advisory")) {
@@ -225,12 +248,12 @@ const GEMINI_RESPONSE_SCHEMA: Schema = {
     headline_summary_si: {
       type: Type.STRING,
       nullable: true,
-      description: "One-sentence Sinhala summary if Sinhala Unicode text is present in the PDF, else null.",
+      description: "Clean, natural Unicode Sinhala translation of headline_summary (never copy garbled PDF glyphs).",
     },
     headline_summary_ta: {
       type: Type.STRING,
       nullable: true,
-      description: "One-sentence Tamil summary if Tamil Unicode text is present in the PDF, else null.",
+      description: "Clean, natural Unicode Tamil translation of headline_summary (never copy garbled PDF glyphs).",
     },
     alerts: {
       type: Type.ARRAY,
@@ -826,7 +849,11 @@ export async function extractWithOpenRouter(
 
   const baseInstruction =
     options.systemInstruction || buildFeedPromptConfig(rawText, sourceSystem).systemInstruction;
-  const systemPrompt = `${baseInstruction}\n\nReturn ONLY a single valid JSON object (no markdown fences, no commentary) with keys: issued_at, expires_at, bulletin_type, headline_summary, headline_summary_si, headline_summary_ta, and alerts (array of {location_name, parent_district, admin_level, hazard, severity, native_level, reason, source_snippet, affected_families, affected_persons, deaths, injured, missing, houses_fully_damaged, houses_partially_damaged, safety_centers, rainfall_mm, water_level_m}).`;
+  const systemPrompt = `${baseInstruction}\n\nReturn ONLY a single valid JSON object (no markdown fences, no commentary) with keys:
+- issued_at (string), expires_at (string|null)
+- bulletin_type: one of "sitrep" | "drought_sitrep" | "landslide_ew" | "general_forecast" | "heavy_rain_advisory" | "thunderstorm_advisory" | "marine_advisory" | "water_level_report" | "river_flood_warning" | "river_flood_withdrawal" | "tsunami_advisory" | "advisory"
+- headline_summary (string, concise English), headline_summary_si (string|null, clean Unicode Sinhala translation), headline_summary_ta (string|null, clean Unicode Tamil translation)
+- alerts: array of {location_name, parent_district, admin_level ("province"|"district"|"ds_division"|"marine_zone"|"river_basin"), hazard ("flood"|"landslide"|"heavy_rain"|"strong_wind"|"lightning"|"heat"|"tsunami"|"general_disaster"), severity ("high"|"low"), native_level, reason, source_snippet, affected_families, affected_persons, deaths, injured, missing, houses_fully_damaged, houses_partially_damaged, safety_centers, rainfall_mm, water_level_m}.`;
   const userPrompt = options.userPrompt || `Extract disaster alert data from this ${sourceSystem} document:\n\n${rawText}`;
   const headers = {
     Authorization: `Bearer ${apiKey}`,
@@ -1548,6 +1575,9 @@ export async function ingestReport(
             (latestActive.issued_at.endsWith("Z") ? "" : "Z")
         )
       : NaN;
+    const cleanHeadlineSi = sanitizeLocalizedHeadline(report.headline_summary_si, "si");
+    const cleanHeadlineTa = sanitizeLocalizedHeadline(report.headline_summary_ta, "ta");
+
     if (
       latestActive &&
       Number.isFinite(newIssuedMs) &&
@@ -1564,8 +1594,8 @@ export async function ingestReport(
         expires_at: expiresUtc,
         is_superseded: 1,
         headline_summary: report.headline_summary,
-        headline_summary_si: report.headline_summary_si ?? null,
-        headline_summary_ta: report.headline_summary_ta ?? null,
+        headline_summary_si: cleanHeadlineSi,
+        headline_summary_ta: cleanHeadlineTa,
       });
       return {
         doc: archivedDoc,
@@ -1594,8 +1624,8 @@ export async function ingestReport(
       issued_at: issuedUtc,
       expires_at: expiresUtc,
       headline_summary: report.headline_summary,
-      headline_summary_si: report.headline_summary_si ?? null,
-      headline_summary_ta: report.headline_summary_ta ?? null,
+      headline_summary_si: cleanHeadlineSi,
+      headline_summary_ta: cleanHeadlineTa,
     });
 
     for (const rej of stagedRejected) {

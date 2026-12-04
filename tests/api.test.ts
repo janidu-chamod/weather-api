@@ -1446,3 +1446,85 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("API localizes clean SI/TA headlines on /v1/alerts, /v1/summary, and /v1/status while falling back to EN on legacy garbled glyphs", async () => {
+  const store = buildTestStore();
+  // Add a second active document carrying legacy garbled SI/TA copied from a visual-order PDF
+  await store.withWriteLock(() => {
+    store.insertDocument({
+      source_system: "meteo_advisory",
+      bulletin_type: "heavy_rain_advisory",
+      source_url: "https://www.dmc.gov.lk/legacy-garbled.pdf",
+      content_hash: "legacy-garbled-hash",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(23),
+      is_superseded: 0,
+      headline_summary: "Heavy rain advisory for coastal districts.",
+      headline_summary_si: "ශී  ලංකාවට ගිනිෙකාණ ෙදසින් පවතින අඩු පීඩන කලාපය",
+      headline_summary_ta: "இலங்ைகக்குத் ெதன்க ழக்ேக நிைலெகாண்டுள்ள காற்றழுத்த தாழ்வு",
+    });
+    const garbledDoc = store.documents[store.documents.length - 1];
+    store.insertAlert({
+      document_id: garbledDoc.id,
+      source_system: "meteo_advisory",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "heavy_rain",
+      severity: "high",
+      native_level: "Red Advisory",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: 120,
+      water_level_m: null,
+      reason: "Heavy rainfall expected.",
+      source_snippet: "Colombo heavy rain",
+      verification_status: "verified",
+    });
+  });
+
+  await withServer(store, async (base) => {
+    // /v1/alerts?lang=si keeps clean SI for doc #1 and falls back to EN for legacy garbled doc #2
+    const alertsSi = await fetch(`${base}/v1/alerts?lang=si`).then((r) => r.json());
+    const cleanAlertSi = alertsSi.alerts.find((a: { source_system: string }) => a.source_system === "nbro_landslide");
+    const garbledAlertSi = alertsSi.alerts.find((a: { source_system: string }) => a.source_system === "meteo_advisory");
+    assert.equal(cleanAlertSi.headline_summary, "පරීක්ෂණ නිවේදනය");
+    assert.equal(garbledAlertSi.headline_summary, "Heavy rain advisory for coastal districts.");
+
+    // /v1/alerts?lang=ta keeps clean TA for doc #1 and falls back to EN for legacy garbled doc #2
+    const alertsTa = await fetch(`${base}/v1/alerts?lang=ta`).then((r) => r.json());
+    const cleanAlertTa = alertsTa.alerts.find((a: { source_system: string }) => a.source_system === "nbro_landslide");
+    const garbledAlertTa = alertsTa.alerts.find((a: { source_system: string }) => a.source_system === "meteo_advisory");
+    assert.equal(cleanAlertTa.headline_summary, "சோதனை அறிவிப்பு");
+    assert.equal(garbledAlertTa.headline_summary, "Heavy rain advisory for coastal districts.");
+
+    // /v1/summary?lang=si and /v1/status?lang=ta localize active_documents and sanitize SI/TA fields
+    const summarySi = await fetch(`${base}/v1/summary?lang=si`).then((r) => r.json());
+    const sumDoc1 = summarySi.active_documents.find((d: { id: number }) => d.id === 1);
+    const sumDoc2 = summarySi.active_documents.find((d: { source_system: string }) => d.source_system === "meteo_advisory");
+    assert.equal(sumDoc1.headline_summary, "පරීක්ෂණ නිවේදනය");
+    assert.equal(sumDoc1.headline_summary_si, "පරීක්ෂණ නිවේදනය");
+    assert.equal(sumDoc2.headline_summary, "Heavy rain advisory for coastal districts.");
+    assert.equal(sumDoc2.headline_summary_si, null);
+    assert.equal(sumDoc2.headline_summary_ta, null);
+
+    const statusTa = await fetch(`${base}/v1/status?lang=ta`).then((r) => r.json());
+    const statDoc1 = statusTa.active_documents.find((d: { id: number }) => d.id === 1);
+    const statDoc2 = statusTa.active_documents.find((d: { source_system: string }) => d.source_system === "meteo_advisory");
+    assert.equal(statDoc1.headline_summary, "சோதனை அறிவிப்பு");
+    assert.equal(statDoc1.headline_summary_ta, "சோதனை அறிவிப்பு");
+    assert.equal(statDoc2.headline_summary, "Heavy rain advisory for coastal districts.");
+    assert.equal(statDoc2.headline_summary_ta, null);
+  });
+});
+

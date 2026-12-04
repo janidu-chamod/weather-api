@@ -37,6 +37,7 @@ import {
   parseReportTimestamp,
   PLACE_ALIASES,
   resolvePlacesByName,
+  sanitizeLocalizedHeadline,
   toUtcTimestamp,
   validityPeriodFromText,
 } from "../src/places.js";
@@ -1049,7 +1050,8 @@ test("buildFeedPromptConfig keeps multi-page Meteo District/DS tables and routes
   assert.equal(warnCfg.preparedText.includes("Hambantota Tangalla, Beliatta"), true);
   assert.equal(warnCfg.preparedText.includes("Kurunegala All DSs"), true);
   assert.equal(warnCfg.preparedText.includes("IMPACT MATRIX"), false);
-  assert.equal(warnCfg.preparedText.includes("[SINHALA HEADER SNIPPET]"), true);
+  assert.equal(warnCfg.preparedText.includes("[SINHALA HEADER SNIPPET]"), false);
+  assert.equal(warnCfg.preparedText.includes("[TAMIL HEADER SNIPPET]"), false);
   assert.match(warnCfg.systemInstruction, /Areas likely affected/);
 
   const bilingualForecast =
@@ -3050,6 +3052,233 @@ test("Jaffna parenthetical DS names, Northern/Eastern Tamil aliases, and Namaloy
   assert.equal(namaloyaMixed.length, 1);
   assert.equal(namaloyaMixed[0].admin_level, "ds_division");
   assert.equal(namaloyaMixed[0].normalized_name, "ampara");
+});
+
+test("multiday boat bulletins classify as marine_advisory, prompts enforce clean SI/TA & snippet grounding, and general_forecast severity is normalized", () => {
+  // 1. Unhyphenated Multiday boats URL & text classify as marine_advisory and route to meteo_marine
+  assert.equal(
+    inferBulletinType(
+      "meteo_advisory",
+      "https://www.dmc.gov.lk/images/dmcreports/Weather_forecast_for_Multiday_boats__1796349609.pdf",
+      "Weather forecast for Multiday boats",
+      "WEATHER FORECAST FOR MULTIDAY BOATS\nLow pressure area over Bay of Bengal."
+    ),
+    "marine_advisory"
+  );
+  const multidayCfg = buildFeedPromptConfig(
+    "WEATHER FORECAST FOR MULTIDAY BOATS\nStrong winds expected in the Bay of Bengal.",
+    "meteo_advisory",
+    null
+  );
+  assert.equal(multidayCfg.feedProfile, "meteo_marine");
+  assert.match(multidayCfg.systemInstruction, /NEVER copy garbled/);
+  assert.match(multidayCfg.systemInstruction, /explicitly names the warned sea area/);
+
+  // 2. SitRep, general_forecast, and meteo_warning prompts contain updated hygiene guards
+  const sitrepCfg = buildFeedPromptConfig("Situation Report", "dmc_sitrep", "sitrep");
+  assert.match(sitrepCfg.systemInstruction, /NEVER put 'District Total'/);
+
+  const forecastCfg = buildFeedPromptConfig("GENERAL WEATHER FORECAST", "meteo_advisory", "general_forecast");
+  assert.match(forecastCfg.systemInstruction, /Other areas of the island/);
+  assert.match(forecastCfg.systemInstruction, /Provinces and Districts/);
+
+  const warnCfg = buildFeedPromptConfig("HEAVY RAIN ADVISORY", "meteo_advisory", "heavy_rain_advisory");
+  assert.match(warnCfg.systemInstruction, /\(sinhala\)/);
+
+  // 3. Deterministic general_forecast severity enforcement handles parenthesized wind ranges and rain thresholds
+  const baseAlert: ExtractedAlertItem = {
+    location_name: "Galle to Hambantota",
+    parent_district: null,
+    admin_level: "marine_zone",
+    hazard: "strong_wind",
+    severity: "high",
+    native_level: "Marine zones",
+    reason: "Coastal wind speed increase.",
+    source_snippet: "Wind speed can increase up to (50-55) kmph at times in the sea areas off the coast.",
+    affected_families: null,
+    affected_persons: null,
+    deaths: null,
+    injured: null,
+    missing: null,
+    houses_fully_damaged: null,
+    houses_partially_damaged: null,
+    safety_centers: null,
+    rainfall_mm: null,
+    water_level_m: null,
+  };
+  assert.equal(enforceFeedSeverity("meteo_advisory", "general_forecast", baseAlert), "low");
+  assert.equal(
+    enforceFeedSeverity("meteo_advisory", "general_forecast", {
+      ...baseAlert,
+      hazard: "heavy_rain",
+      severity: "low",
+      source_snippet: "Heavy falls above 100 mm are likely at some places in Eastern province.",
+    }),
+    "high"
+  );
+  assert.equal(
+    enforceFeedSeverity("meteo_advisory", "general_forecast", {
+      ...baseAlert,
+      hazard: "heavy_rain",
+      severity: "high",
+      source_snippet: "Fairly heavy falls above 75 mm are likely at some places in Western province.",
+    }),
+    "low"
+  );
+  assert.equal(
+    enforceFeedSeverity("meteo_advisory", "general_forecast", {
+      ...baseAlert,
+      severity: "low",
+      source_snippet: "Strong gusty winds up to (65-70) kmph expected over deep sea areas.",
+    }),
+    "high"
+  );
+});
+
+test("sanitizeLocalizedHeadline accepts clean SI/TA and rejects broken visual-order PDF glyphs and font noise", () => {
+  // Clean Sinhala & Tamil headlines (real clean bulletins + glossary terms)
+  assert.equal(
+    sanitizeLocalizedHeadline("ගිගුරුම් සහිත වැසි සහ අකුණු අනතුරු ඇඟවීම.", "si"),
+    "ගිගුරුම් සහිත වැසි සහ අකුණු අනතුරු ඇඟවීම."
+  );
+  assert.equal(
+    sanitizeLocalizedHeadline("இடி மின்னலுடன் கூடிய மழை மற்றும் மின்னல் எச்சரிக்கை.", "ta"),
+    "இடி மின்னலுடன் கூடிய மழை மற்றும் மின்னல் எச்சரிக்கை."
+  );
+  assert.equal(
+    sanitizeLocalizedHeadline("ශ්‍රී ලංකාව සඳහා නායයෑම් සහ තද වැසි අනතුරු ඇඟවීම (මට්ටම 3).", "si"),
+    "ශ්‍රී ලංකාව සඳහා නායයෑම් සහ තද වැසි අනතුරු ඇඟවීම (මට්ටම 3)."
+  );
+  assert.equal(
+    sanitizeLocalizedHeadline("இலங்கைக்கான மண்சரிவு மற்றும் கடும் மழை எச்சரிக்கை (நிலை 3).", "ta"),
+    "இலங்கைக்கான மண்சரிவு மற்றும் கடும் மழை எச்சரிக்கை (நிலை 3)."
+  );
+
+  // Real broken PDF visual-order Sinhala & Tamil copied from Doc #84
+  assert.equal(
+    sanitizeLocalizedHeadline("ශී  ලංකාවට ගිනිෙකාණ ෙදසින් පවතින අඩු පීඩන කලාපය", "si"),
+    null
+  );
+  assert.equal(
+    sanitizeLocalizedHeadline("இலங்ைகக்குத் ெதன்க ழக்ேக நிைலெகாண்டுள்ள காற்றழுத்த தாழ்வு மண்டலம்", "ta"),
+    null
+  );
+
+  // Legacy ASCII font noise, wrong script, and too-short inputs
+  assert.equal(sanitizeLocalizedHeadline("fmd<d;a lsysmhl ;o jeis", "si"), null);
+  assert.equal(sanitizeLocalizedHeadline("Heavy rain warning for Colombo", "si"), null);
+  assert.equal(sanitizeLocalizedHeadline("Heavy rain warning for Colombo", "ta"), null);
+  assert.equal(sanitizeLocalizedHeadline("ගිගුරුම් සහිත වැසි", "ta"), null);
+  assert.equal(sanitizeLocalizedHeadline("වැසි", "si"), null);
+  assert.equal(sanitizeLocalizedHeadline(null, "si"), null);
+});
+
+test("deterministic hydrology/tsunami/flood parsers emit clean localized SI/TA headlines and prompts include Option 2A rules", async () => {
+  // 1. Water-level report (all normal + active alerts)
+  const hydroNormal = [
+    "Gauging Station Water Alert Level Minor Flood Level Major Flood Level",
+    "[STRUCTURED TABLES]",
+    "DATE : 30-Nov-2026 | TIME : 06:30 AM",
+    "Kelani Ganga | Hanwella | m | 6.50 | 7.50 | 9.50 | 2.10 | 2.07 | Normal | 0.0",
+    "Kalu Ganga | Putupaula | m | 3.00 | 4.00 | 5.00 | 1.40 | 1.38 | Normal | 0.0",
+    "Nilwala Ganga | Panadugama | m | 5.00 | 6.00 | 7.50 | 2.08 | 2.09 | Normal | 0.0",
+    "Attanagalu Oya | Dunamale | m | 3.30 | 4.40 | 5.50 | 2.58 | 2.58 | Normal | 0.0",
+    "Gin Ganga | Baddegama | m | 3.50 | 4.00 | 5.00 | 1.20 | 1.25 | Normal | 0.0",
+  ].join("\n");
+  const normalParsed = parseWaterLevelReport(hydroNormal);
+  assert.ok(normalParsed);
+  assert.ok(normalParsed.headline_summary_si);
+  assert.ok(normalParsed.headline_summary_ta);
+  assert.equal(sanitizeLocalizedHeadline(normalParsed.headline_summary_si, "si"), normalParsed.headline_summary_si);
+  assert.equal(sanitizeLocalizedHeadline(normalParsed.headline_summary_ta, "ta"), normalParsed.headline_summary_ta);
+
+  const hydroActive = hydroNormal.replace("2.07 | Normal", "7.80 | Minor Flood");
+  const activeParsed = parseWaterLevelReport(hydroActive);
+  assert.ok(activeParsed);
+  assert.equal(sanitizeLocalizedHeadline(activeParsed.headline_summary_si, "si"), activeParsed.headline_summary_si);
+  assert.equal(sanitizeLocalizedHeadline(activeParsed.headline_summary_ta, "ta"), activeParsed.headline_summary_ta);
+
+  // 2. No-tsunami bulletin
+  const noTsunami = parseNoTsunamiBulletin("Issued at: 30/11/2026 08:00 AM\nCOLOR : White\nThere is no tsunami threat to Sri Lanka.");
+  assert.ok(noTsunami);
+  assert.equal(sanitizeLocalizedHeadline(noTsunami.headline_summary_si, "si"), noTsunami.headline_summary_si);
+  assert.equal(sanitizeLocalizedHeadline(noTsunami.headline_summary_ta, "ta"), noTsunami.headline_summary_ta);
+
+  // 3. Flood withdrawal bulletin (general and basin-specific)
+  const generalWithdrawal = parseFloodWithdrawalBulletin(
+    "Date 2026.12.01 Time :- 08.00 AM\nWithdrawal of Flood warning for all rivers."
+  );
+  assert.ok(generalWithdrawal);
+  assert.equal(sanitizeLocalizedHeadline(generalWithdrawal.headline_summary_si, "si"), generalWithdrawal.headline_summary_si);
+  assert.equal(sanitizeLocalizedHeadline(generalWithdrawal.headline_summary_ta, "ta"), generalWithdrawal.headline_summary_ta);
+
+  const basinWithdrawal = parseFloodWithdrawalBulletin(
+    "Date 2026.12.01 Time :- 08.00 AM\nWithdrawal of Flood warning for Kelani Ganga Basin."
+  );
+  assert.ok(basinWithdrawal);
+  assert.equal(sanitizeLocalizedHeadline(basinWithdrawal.headline_summary_si, "si"), basinWithdrawal.headline_summary_si);
+  assert.equal(sanitizeLocalizedHeadline(basinWithdrawal.headline_summary_ta, "ta"), basinWithdrawal.headline_summary_ta);
+
+  // 4. Sub-basin flood notice (Major / Minor / Alert)
+  const basinNotice = parseSubBasinFloodNotice(
+    "Date 2026.11.30 Time :- 09.00 AM\nFlood Warning Message : Number - 05\nMajor Flood warning issued for Kelani Ganga basin."
+  );
+  assert.ok(basinNotice);
+  assert.equal(sanitizeLocalizedHeadline(basinNotice.headline_summary_si, "si"), basinNotice.headline_summary_si);
+  assert.equal(sanitizeLocalizedHeadline(basinNotice.headline_summary_ta, "ta"), basinNotice.headline_summary_ta);
+
+  // 5. Upgraded prompt rules: trilingual glossary, line-wrap mending, 15-25 word style, few-shot JSON examples
+  for (const [source, btype] of [
+    ["dmc_sitrep", "sitrep"],
+    ["nbro_landslide", "landslide_ew"],
+    ["meteo_advisory", "general_forecast"],
+    ["meteo_advisory", "heavy_rain_advisory"],
+  ] as const) {
+    const cfg = buildFeedPromptConfig("Sample English bulletin text", source, btype);
+    assert.match(cfg.systemInstruction, /Official Sri Lanka Sinhala \/ Tamil terminology/);
+    assert.match(cfg.systemInstruction, /~15-25 words/);
+    assert.match(cfg.systemInstruction, /PDF mid-word line-wrap/);
+    assert.match(cfg.systemInstruction, /Example (?:threshold )?alert items?/);
+  }
+
+  // Non-English-only Meteo PDF falls back to keeping all pages instead of returning empty text
+  const sinhalaOnlyMeteo = "කාලගුණ විද්‍යා දෙපාර්තමේන්තුව\n" + "වැසි ".repeat(30);
+  const fallbackCfg = buildFeedPromptConfig(sinhalaOnlyMeteo, "meteo_advisory", "heavy_rain_advisory");
+  assert.ok(fallbackCfg.preparedText.includes("කාලගුණ විද්‍යා දෙපාර්තමේන්තුව"));
+
+  // 6. ingestReport strips broken SI/TA headlines to null while keeping clean ones
+  const store = new DisasterStore(
+    {
+      places: makeSeedPlaces(),
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+  const nowSlst = new Date(Date.now() + 5.5 * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "heavy_rain_advisory",
+    sourceUrl: "https://www.dmc.gov.lk/garbled-headline-test.pdf",
+    rawText: "Colombo heavy rain warning issued.",
+    report: {
+      issued_at: nowSlst,
+      expires_at: null,
+      bulletin_type: "heavy_rain_advisory",
+      headline_summary: "Heavy rain warning issued for Colombo.",
+      headline_summary_si: "ශී  ලංකාවට ගිනිෙකාණ ෙදසින් පවතින අඩු පීඩන කලාපය",
+      headline_summary_ta: "இடி மின்னலுடன் கூடிய மழை மற்றும் மின்னல் எச்சரிக்கை.",
+      alerts: [],
+    },
+  });
+  assert.equal(store.documents[0].headline_summary_si, null);
+  assert.equal(
+    store.documents[0].headline_summary_ta,
+    "இடி மின்னலுடன் கூடிய மழை மற்றும் மின்னல் எச்சரிக்கை."
+  );
 });
 
 
