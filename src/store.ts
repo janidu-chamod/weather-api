@@ -55,7 +55,10 @@ export const DEFAULT_ALERT_TTL_HOURS = 48;
 export const DEFAULT_HYDROLOGY_TTL_HOURS = 12;
 
 export function getDefaultTtlHours(sourceSystem?: string | null, bulletinType?: string | null): number {
-  if (sourceSystem === "irrigation_hydrology" || bulletinType === "water_level_report") {
+  if (bulletinType === "river_flood_warning" || bulletinType === "river_flood_withdrawal") {
+    return DEFAULT_ALERT_TTL_HOURS;
+  }
+  if (bulletinType === "water_level_report" || sourceSystem === "irrigation_hydrology") {
     return DEFAULT_HYDROLOGY_TTL_HOURS;
   }
   return DEFAULT_ALERT_TTL_HOURS;
@@ -189,6 +192,9 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_doc ON alerts(document_id);
 CREATE INDEX IF NOT EXISTS idx_alerts_filters ON alerts(hazard, severity, source_system, admin_level);
+CREATE INDEX IF NOT EXISTS idx_alerts_district ON alerts(district_pcode);
+CREATE INDEX IF NOT EXISTS idx_alerts_province ON alerts(province_pcode);
+CREATE INDEX IF NOT EXISTS idx_alerts_ds ON alerts(ds_pcode);
 
 CREATE TABLE IF NOT EXISTS audit_rejected (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -289,15 +295,22 @@ export class DisasterStore {
             store.importSeedDataset(parsed);
             store.loadPlacesCache();
           } else {
-            const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
-            const missingPlaces = (parsed.places || []).filter(
-              (p) => !store.placesByPcode.has(p.p_code)
-            );
-            if (missingPlaces.length > 0) {
-              console.info(
-                `[store] Syncing ${missingPlaces.length} new place(s) from ${resolvedSeed} into SQLite ${resolvedDb}...`
+            try {
+              const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
+              const missingPlaces = (parsed.places || []).filter(
+                (p) => !store.placesByPcode.has(p.p_code)
               );
-              store.upsertPlaces(missingPlaces);
+              if (missingPlaces.length > 0) {
+                console.info(
+                  `[store] Syncing ${missingPlaces.length} new place(s) from ${resolvedSeed} into SQLite ${resolvedDb}...`
+                );
+                store.upsertPlaces(missingPlaces);
+              }
+            } catch (err) {
+              console.warn(
+                `[store] Skipping optional place sync from ${resolvedSeed}:`,
+                err instanceof Error ? err.message : err
+              );
             }
           }
         }
@@ -765,6 +778,115 @@ export class DisasterStore {
     return rows.filter((d) => isDocActive(d, includeExpired, nowMs));
   }
 
+  getDataVersion(): string {
+    const row = this.db
+      .prepare(
+        `
+        SELECT
+          (SELECT COUNT(*) FROM documents) AS doc_cnt,
+          (SELECT COALESCE(MAX(id), 0) FROM documents) AS doc_max,
+          (SELECT COUNT(*) FROM documents WHERE is_superseded = 0) AS active_doc_cnt,
+          (SELECT COUNT(*) FROM alerts) AS alert_cnt,
+          (SELECT COALESCE(MAX(id), 0) FROM alerts) AS alert_max,
+          (SELECT COALESCE(MAX(id), 0) FROM alert_events) AS evt_max,
+          (SELECT COUNT(*) FROM audit_rejected) AS rej_cnt,
+          (SELECT COALESCE(MAX(last_checked_at), '') FROM system_status) AS status_ts
+      `
+      )
+      .get() as Record<string, string | number> | undefined;
+    if (!row) return "0";
+    return [
+      row.doc_cnt,
+      row.doc_max,
+      row.active_doc_cnt,
+      row.alert_cnt,
+      row.alert_max,
+      row.evt_max,
+      row.rej_cnt,
+      row.status_ts,
+    ].join(":");
+  }
+
+  getAlertById(alertId: number): JoinedAlert | null {
+    const row = this.db
+      .prepare(
+        `
+        SELECT
+          a.*,
+          d.issued_at AS issued_at,
+          d.expires_at AS expires_at,
+          COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
+          d.headline_summary AS headline_summary,
+          d.headline_summary_si AS headline_summary_si,
+          d.headline_summary_ta AS headline_summary_ta,
+          d.source_url AS source_url
+        FROM alerts a
+        INNER JOIN documents d ON d.id = a.document_id
+        WHERE a.id = ?
+        LIMIT 1
+      `
+      )
+      .get(alertId);
+    return row ? toPlainObject<JoinedAlert>(row) : null;
+  }
+
+  queryDocuments(options: {
+    source_system?: string;
+    bulletin_type?: string;
+    include_expired?: boolean;
+    include_superseded?: boolean;
+    limit?: number;
+    nowMs?: number;
+  } = {}): Array<DocumentRecord & { alert_count: number; high_severity_count: number }> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (!options.include_superseded) {
+      clauses.push("d.is_superseded = 0");
+    }
+    if (options.source_system) {
+      clauses.push("d.source_system = ?");
+      params.push(options.source_system);
+    }
+    if (options.bulletin_type) {
+      clauses.push("COALESCE(NULLIF(d.bulletin_type, ''), 'general') = ?");
+      params.push(options.bulletin_type);
+    }
+
+    const whereSql = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          d.*,
+          COUNT(a.id) AS alert_count,
+          COALESCE(SUM(CASE WHEN a.severity = 'high' THEN 1 ELSE 0 END), 0) AS high_severity_count
+        FROM documents d
+        LEFT JOIN alerts a ON a.document_id = d.id AND a.verification_status = 'verified'
+        ${whereSql}
+        GROUP BY d.id
+        ORDER BY d.issued_at DESC, d.id DESC
+      `
+      )
+      .all(...params)
+      .map((r) => {
+        const plain = toPlainObject<
+          DocumentRecord & { alert_count: number; high_severity_count: number }
+        >(r);
+        return {
+          ...plain,
+          alert_count: Number(plain.alert_count ?? 0),
+          high_severity_count: Number(plain.high_severity_count ?? 0),
+        };
+      });
+
+    const nowMs = options.nowMs ?? Date.now();
+    const filtered = options.include_superseded
+      ? rows
+      : rows.filter((d) => isDocActive(d, Boolean(options.include_expired), nowMs));
+    return options.limit ? filtered.slice(0, options.limit) : filtered;
+  }
+
   getLatestIssuedAtBySource(sourceSystem: string): string | null {
     const row = this.db
       .prepare("SELECT MAX(issued_at) AS latest FROM documents WHERE source_system = ?")
@@ -1042,6 +1164,10 @@ export class DisasterStore {
     bulletin_type?: string;
     admin_level?: string;
     verification_status?: string;
+    district_pcode?: string;
+    province_pcode?: string;
+    p_code?: string;
+    sinceMs?: number;
     include_unverified?: boolean;
     include_expired?: boolean;
     nowMs?: number;
@@ -1068,6 +1194,18 @@ export class DisasterStore {
     if (options.admin_level) {
       clauses.push("a.admin_level = ?");
       params.push(options.admin_level);
+    }
+    if (options.district_pcode) {
+      clauses.push("a.district_pcode = ?");
+      params.push(options.district_pcode);
+    }
+    if (options.province_pcode) {
+      clauses.push("a.province_pcode = ?");
+      params.push(options.province_pcode);
+    }
+    if (options.p_code) {
+      clauses.push("(a.ds_pcode = ? OR a.district_pcode = ? OR a.province_pcode = ?)");
+      params.push(options.p_code, options.p_code, options.p_code);
     }
     if (options.verification_status) {
       clauses.push("a.verification_status = ?");
@@ -1118,27 +1256,35 @@ export class DisasterStore {
       ) {
         continue;
       }
+      if (options.sinceMs !== undefined && Number.isFinite(options.sinceMs)) {
+        const issuedMs = parseUtcTimestampMs(joined.issued_at);
+        if (!Number.isFinite(issuedMs) || issuedMs < options.sinceMs) {
+          continue;
+        }
+      }
       results.push(joined);
     }
     return results;
   }
 
   private getActiveDocumentsInScope(
-    sourceSystem: string,
+    sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null
   ): DocumentRecord[] {
+    const sources = Array.isArray(sourceSystem) ? sourceSystem : [sourceSystem];
+    const sourcePlaceholders = sources.map(() => "?").join(", ");
     const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
-    const placeholders = types.map(() => "?").join(", ");
+    const typePlaceholders = types.map(() => "?").join(", ");
     const docs = this.db
       .prepare(
         `
         SELECT * FROM documents
-        WHERE source_system = ? AND bulletin_type IN (${placeholders}) AND is_superseded = 0
+        WHERE source_system IN (${sourcePlaceholders}) AND bulletin_type IN (${typePlaceholders}) AND is_superseded = 0
         ORDER BY issued_at DESC, id DESC
       `
       )
-      .all(sourceSystem, ...types)
+      .all(...sources, ...types)
       .map((r) => toPlainObject<DocumentRecord>(r));
 
     if (!scopeKeys || scopeKeys.length === 0) {
@@ -1159,7 +1305,7 @@ export class DisasterStore {
   }
 
   snapshotActiveAlerts(
-    sourceSystem: string,
+    sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null,
     asOfMs = Date.now()
@@ -1210,7 +1356,7 @@ export class DisasterStore {
   }
 
   getLatestActiveDocument(
-    sourceSystem: string,
+    sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null
   ): DocumentRecord | undefined {
@@ -1218,7 +1364,7 @@ export class DisasterStore {
   }
 
   supersedeDocuments(
-    sourceSystem: string,
+    sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null
   ): void {

@@ -52,6 +52,7 @@ import {
 } from "./types.js";
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
+const FALLBACK_GEMINI_MODEL = "gemini-4-hydrogen";
 const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
@@ -155,17 +156,21 @@ export function enforceFeedSeverity(
     return item.severity;
   }
 
-  if (sourceSystem === "irrigation_hydrology" || bulletinType === "water_level_report") {
-    if (level.includes("major flood") || level.includes("minor flood") || /\bred\b/.test(level)) return "high";
-    if (level.includes("alert") || /\bamber\b/.test(level) || /\byellow\b/.test(level)) return "low";
-    return item.severity;
-  }
-
-  if (sourceSystem === "irrigation_flood" || bulletinType === "river_flood_warning") {
+  if (
+    bulletinType === "river_flood_warning" ||
+    bulletinType === "river_flood_withdrawal" ||
+    sourceSystem === "irrigation_flood"
+  ) {
     if (/\bred\b/.test(level) || level.includes("major") || level.includes("critical")) return "high";
     if (/\bamber\b/.test(level) || level.includes("minor") || level.includes("alert") || /\byellow\b/.test(level)) {
       return "low";
     }
+    return item.severity;
+  }
+
+  if (sourceSystem === "irrigation_hydrology" || bulletinType === "water_level_report") {
+    if (level.includes("major flood") || level.includes("minor flood") || /\bred\b/.test(level)) return "high";
+    if (level.includes("alert") || /\bamber\b/.test(level) || /\byellow\b/.test(level)) return "low";
     return item.severity;
   }
 
@@ -958,6 +963,24 @@ export function isGeminiModelUnavailableError(err: unknown): boolean {
   );
 }
 
+export function isGeminiOverloadedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const status = (err as { status?: number; code?: number }).status ?? (err as { code?: number }).code;
+  if (status === 503 || status === 504) return true;
+  const msg = String((err as { message?: string }).message || "").toLowerCase();
+  return (
+    /\b(?:503|504)\b/.test(msg) ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("timed out")
+  );
+}
+
+export function getGeminiFallbackModel(primaryModel: string): string {
+  return primaryModel === DEFAULT_GEMINI_MODEL ? FALLBACK_GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
+}
+
 async function generateGeminiJsonWithFallback(
   ai: GoogleGenAI,
   contents: Parameters<GoogleGenAI["models"]["generateContent"]>[0]["contents"],
@@ -997,11 +1020,15 @@ async function generateGeminiJsonWithFallback(
   try {
     response = await callModel(primaryModel);
   } catch (err) {
-    if (primaryModel !== DEFAULT_GEMINI_MODEL && isGeminiModelUnavailableError(err)) {
+    const fallbackModel = getGeminiFallbackModel(primaryModel);
+    const shouldFallback =
+      fallbackModel !== primaryModel &&
+      (isGeminiModelUnavailableError(err) || isGeminiOverloadedError(err));
+    if (shouldFallback) {
       console.warn(
-        `[extractor] Gemini model '${primaryModel}' unavailable (${err instanceof Error ? err.message : String(err)}); falling back to '${DEFAULT_GEMINI_MODEL}'.`
+        `[extractor] Gemini model '${primaryModel}' failed (${err instanceof Error ? err.message : String(err)}); falling back to '${fallbackModel}'.`
       );
-      response = await callModel(DEFAULT_GEMINI_MODEL);
+      response = await callModel(fallbackModel);
     } else {
       throw err;
     }
@@ -1031,7 +1058,12 @@ export async function extractReportFromPdf(
   sourceUrl = ""
 ): Promise<ExtractedReport> {
   if (rawText.trim().length >= 50) {
-    if (sourceSystem === "irrigation_hydrology" || bulletinType === "water_level_report") {
+    if (
+      bulletinType === "water_level_report" ||
+      (sourceSystem === "irrigation_hydrology" &&
+        bulletinType !== "river_flood_warning" &&
+        bulletinType !== "river_flood_withdrawal")
+    ) {
       const deterministic = parseWaterLevelReport(rawText);
       if (deterministic) return deterministic;
     }
@@ -1039,7 +1071,11 @@ export async function extractReportFromPdf(
       const deterministic = parseNoTsunamiBulletin(rawText);
       if (deterministic) return deterministic;
     }
-    if (sourceSystem === "irrigation_flood" || bulletinType === "river_flood_withdrawal" || bulletinType === "river_flood_warning") {
+    if (
+      sourceSystem === "irrigation_flood" ||
+      bulletinType === "river_flood_withdrawal" ||
+      bulletinType === "river_flood_warning"
+    ) {
       const withdrawal = parseFloodWithdrawalBulletin(rawText, sourceUrl);
       if (withdrawal) return withdrawal;
       const subBasin = parseSubBasinFloodNotice(rawText);
@@ -1099,23 +1135,47 @@ export async function extractReportFromPdf(
 }
 
 function isPrivateOrBlockedIp(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const parts = ip.split(".").map(Number);
-    if (parts[0] === 10) return true;
-    if (parts[0] === 127) return true;
+  const cleanIp = ip.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (net.isIPv4(cleanIp)) {
+    const parts = cleanIp.split(".").map(Number);
     if (parts[0] === 0) return true;
+    if (parts[0] === 10) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    if (parts[0] === 127) return true;
     if (parts[0] === 169 && parts[1] === 254) return true;
     if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 0 && (parts[2] === 0 || parts[2] === 2)) return true;
     if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
+    if (parts[0] === 198 && parts[1] === 51 && parts[2] === 100) return true;
+    if (parts[0] === 203 && parts[1] === 0 && parts[2] === 113) return true;
+    if (parts[0] >= 224) return true;
     return false;
   }
-  const lower = ip.toLowerCase();
-  if (lower === "::1" || lower === "::" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
+  if (
+    cleanIp === "::1" ||
+    cleanIp === "::" ||
+    /^fe[89ab][0-9a-f]:/.test(cleanIp) ||
+    cleanIp.startsWith("fc") ||
+    cleanIp.startsWith("fd") ||
+    cleanIp.startsWith("ff") ||
+    cleanIp.startsWith("2001:db8:")
+  ) {
     return true;
   }
-  if (lower.startsWith("::ffff:")) {
-    return isPrivateOrBlockedIp(lower.slice(7));
+  if (cleanIp.startsWith("::ffff:")) {
+    const mapped = cleanIp.slice(7);
+    if (net.isIPv4(mapped)) {
+      return isPrivateOrBlockedIp(mapped);
+    }
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+    if (hexMatch) {
+      const hi = Number.parseInt(hexMatch[1], 16);
+      const lo = Number.parseInt(hexMatch[2], 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrBlockedIp(ipv4);
+    }
+    return true;
   }
   return false;
 }
@@ -1125,7 +1185,7 @@ export async function validatePublicWebhookUrl(rawUrl: string): Promise<URL> {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("Webhook URL must use http or https.");
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
     throw new Error("Webhook host is not allowed.");
   }
@@ -1159,6 +1219,7 @@ export async function dispatchWebhook(events: AlertEventRecord[]): Promise<void>
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ events: important }),
+        redirect: "manual",
         signal: controller.signal,
       });
     } finally {
@@ -1371,7 +1432,8 @@ export async function ingestReport(
   // Deterministic computer-generated template classification takes priority over LLM guess,
   // while a deterministic flood withdrawal overrides a title-guessed river_flood_warning.
   const resolvedBulletinType =
-    sourceSystem === "irrigation_flood" && report.bulletin_type === "river_flood_withdrawal"
+    (sourceSystem === "irrigation_flood" || sourceSystem === "irrigation_hydrology") &&
+    report.bulletin_type === "river_flood_withdrawal"
       ? "river_flood_withdrawal"
       : explicitType ||
         (deterministicBulletinType !== "advisory"
@@ -1545,10 +1607,12 @@ export async function ingestReport(
     );
   }
 
-  const scopeKeys =
-    sourceSystem === "irrigation_flood"
-      ? deriveIrrigationFloodScopeKeys(stagedAlerts, rawText, sourceUrl, report.headline_summary)
-      : null;
+  const isRiverFloodBulletin =
+    resolvedBulletinType === "river_flood_warning" ||
+    resolvedBulletinType === "river_flood_withdrawal";
+  const scopeKeys = isRiverFloodBulletin
+    ? deriveIrrigationFloodScopeKeys(stagedAlerts, rawText, sourceUrl, report.headline_summary)
+    : null;
   const scopeKeyStr = scopeKeys ? scopeKeys.join(",") : null;
 
   const { doc, status, insertedCount, rejected, events } = await store.withWriteLock(() => {
@@ -1566,16 +1630,21 @@ export async function ingestReport(
       };
     }
 
-    // Flood warnings and withdrawals share one supersession family scoped independently per river basin
-    const supersessionScope =
-      sourceSystem === "irrigation_flood" &&
-      (resolvedBulletinType === "river_flood_warning" ||
-        resolvedBulletinType === "river_flood_withdrawal")
-        ? ["river_flood_warning", "river_flood_withdrawal"]
-        : resolvedBulletinType;
+    // Flood warnings and withdrawals share one supersession family scoped independently per river basin,
+    // even when DMC staff occasionally post a river flood warning under the hydrology feed.
+    const supersessionSources: string | string[] = isRiverFloodBulletin
+      ? ["irrigation_flood", "irrigation_hydrology"]
+      : sourceSystem;
+    const supersessionScope = isRiverFloodBulletin
+      ? ["river_flood_warning", "river_flood_withdrawal"]
+      : resolvedBulletinType;
 
     // Chronological guard: never let an older delayed report supersede a newer active bulletin
-    const latestActive = store.getLatestActiveDocument(sourceSystem, supersessionScope, scopeKeys);
+    const latestActive = store.getLatestActiveDocument(
+      supersessionSources,
+      supersessionScope,
+      scopeKeys
+    );
     const newIssuedMs = Date.parse(issuedUtc.replace(" ", "T") + (issuedUtc.endsWith("Z") ? "" : "Z"));
     const activeIssuedMs = latestActive
       ? Date.parse(
@@ -1616,12 +1685,12 @@ export async function ingestReport(
 
     const snapshotAsOfMs = Number.isFinite(newIssuedMs) ? newIssuedMs : Date.now();
     const previousAlerts = store.snapshotActiveAlerts(
-      sourceSystem,
+      supersessionSources,
       supersessionScope,
       scopeKeys,
       snapshotAsOfMs
     );
-    store.supersedeDocuments(sourceSystem, supersessionScope, scopeKeys);
+    store.supersedeDocuments(supersessionSources, supersessionScope, scopeKeys);
 
     const newDoc = store.insertDocument({
       source_system: sourceSystem,

@@ -263,6 +263,12 @@ export function computeSitrepSeverity(metrics: {
     : "low";
 }
 
+function isPlaceholderSitrepNativeLevel(nativeLevel: string | null | undefined): boolean {
+  const cleaned = (nativeLevel || "").trim();
+  if (!cleaned) return true;
+  return /^\/?\s*(?:district|province|grand)\s+total\b/i.test(cleaned);
+}
+
 export function reconcileSitrepAlerts(
   stagedAlerts: ReconcilableStagedAlert[],
   rawText: string,
@@ -289,12 +295,12 @@ export function reconcileSitrepAlerts(
   let reconciledCount = 0;
   for (const [districtPcode, metrics] of districtTotals.entries()) {
     const deterministicSeverity = computeSitrepSeverity(metrics);
+    const inferred = inferSitrepHazardFromBlock(metrics.blockLines, rawText);
     const entries = byDistrict.get(districtPcode);
     if (!entries || entries.length === 0) {
       // Deterministically create a district alert from the District Total table even if the LLM omitted it
       const place = districtPlaceByPcode.get(districtPcode);
       if (!place) continue;
-      const inferred = inferSitrepHazardFromBlock(metrics.blockLines, rawText);
       stagedAlerts.push({
         place,
         verificationStatus: "verified",
@@ -327,6 +333,9 @@ export function reconcileSitrepAlerts(
     target.item = {
       ...target.item,
       severity: deterministicSeverity,
+      native_level: isPlaceholderSitrepNativeLevel(target.item.native_level)
+        ? inferred.nativeLevel
+        : target.item.native_level,
       affected_families: metrics.affected_families,
       affected_persons: metrics.affected_persons,
       deaths: metrics.deaths,
@@ -344,6 +353,9 @@ export function reconcileSitrepAlerts(
       entries[i].item = {
         ...entries[i].item,
         severity: deterministicSeverity,
+        native_level: isPlaceholderSitrepNativeLevel(entries[i].item.native_level)
+          ? inferred.nativeLevel
+          : entries[i].item.native_level,
         affected_families: null,
         affected_persons: null,
         deaths: null,

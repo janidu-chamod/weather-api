@@ -1,3 +1,4 @@
+import { detectRiverFloodBulletinInHydrology } from "../places.js";
 import type { SourceSystem } from "../types.js";
 
 export type FeedProfileId =
@@ -189,13 +190,21 @@ export function resolveFeedProfile(
   bulletinType?: string | null,
   rawText = ""
 ): FeedProfileId {
+  const btype = (bulletinType || "").trim().toLowerCase();
+  if (btype === "river_flood_warning" || btype === "river_flood_withdrawal") {
+    return "irrigation_flood";
+  }
   if (sourceSystem === "dmc_sitrep") return "dmc_sitrep";
   if (sourceSystem === "nbro_landslide") return "nbro_landslide";
-  if (sourceSystem === "irrigation_hydrology") return "irrigation_hydrology";
+  if (sourceSystem === "irrigation_hydrology") {
+    if (detectRiverFloodBulletinInHydrology(null, "", rawText)) {
+      return "irrigation_flood";
+    }
+    return "irrigation_hydrology";
+  }
   if (sourceSystem === "irrigation_flood") return "irrigation_flood";
   if (sourceSystem === "meteo_tsunami") return "meteo_tsunami";
 
-  const btype = (bulletinType || "").trim().toLowerCase();
   if (btype === "general_forecast") return "meteo_general_forecast";
   if (btype === "marine_advisory") return "meteo_marine";
   if (btype === "heavy_rain_advisory" || btype === "thunderstorm_advisory") return "meteo_warning";

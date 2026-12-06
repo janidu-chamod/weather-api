@@ -1528,3 +1528,211 @@ test("API localizes clean SI/TA headlines on /v1/alerts, /v1/summary, and /v1/st
   });
 });
 
+test("API validates query enums, supports pagination/district/since filters, /v1/alerts/:id, /v1/documents, ETag 304, security headers, scoped poll, 422 guards, and JSON 400/404", async () => {
+  const store = buildTestStore();
+  store.insertAlert({
+    document_id: 1,
+    source_system: "nbro_landslide",
+    admin_level: "ds_division",
+    province_pcode: "LK1",
+    province_name: "Western",
+    district_pcode: "LK11",
+    district_name: "Colombo",
+    ds_pcode: "LK1101",
+    ds_name: "Colombo",
+    hazard: "landslide",
+    severity: "low",
+    native_level: "Level 1 (Yellow)",
+    affected_families: null,
+    affected_persons: null,
+    deaths: null,
+    injured: null,
+    missing: null,
+    houses_fully_damaged: null,
+    houses_partially_damaged: null,
+    safety_centers: null,
+    rainfall_mm: null,
+    water_level_m: null,
+    reason: "Watch advisory for Colombo DS division.",
+    source_snippet: "Colombo | Level 1 (Yellow)",
+    verification_status: "verified",
+  });
+  const prevToken = process.env.INGEST_API_TOKEN;
+  process.env.INGEST_API_TOKEN = "api-v2-test-token";
+
+  let receivedPollOpts: { sources?: string[]; maxNewPerFeed?: number } | undefined;
+  const app = createApp(store, {
+    pollRunner: async (_s, opts) => {
+      receivedPollOpts = { sources: opts?.sources, maxNewPerFeed: opts?.maxNewPerFeed };
+      return [];
+    },
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Security headers (without X-Frame-Options) and disabled x-powered-by
+    const healthRes = await fetch(`${base}/health`);
+    assert.equal(healthRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(healthRes.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(healthRes.headers.get("x-powered-by"), null);
+    assert.equal(healthRes.headers.get("x-frame-options"), null);
+
+    // 2. Strict enum / range / timestamp validation returns 400 with helpful detail
+    for (const badPath of [
+      "/v1/alerts?hazard=earthquake",
+      "/v1/alerts?severity=extreme",
+      "/v1/alerts?source_system=unknown_feed",
+      "/v1/alerts?admin_level=village",
+      "/v1/alerts?lang=fr",
+      "/v1/alerts?limit=0",
+      "/v1/alerts?limit=abc",
+      "/v1/alerts?offset=-1",
+      "/v1/alerts?since=not-a-date",
+      "/v1/alerts?district=Atlantis",
+      "/v1/alerts/geojson?hazard=invalid",
+      "/v1/alerts/cap?source_system=invalid",
+      "/v1/places/search?q=Colombo&level=invalid",
+      "/v1/documents?source_system=invalid",
+    ]) {
+      const badRes = await fetch(`${base}${badPath}`);
+      assert.equal(badRes.status, 400, `Expected 400 for ${badPath}`);
+      const errBody = await badRes.json();
+      assert.ok(typeof errBody.detail === "string" && errBody.detail.length > 0);
+    }
+
+    // Empty query parameters remain allowed for frontend filter compatibility
+    const emptyFilterRes = await fetch(`${base}/v1/alerts?hazard=&severity=&source_system=`);
+    assert.equal(emptyFilterRes.status, 200);
+
+    // 3. Filtering by district, province, p_code, since + pagination metadata
+    const distFiltered = await fetch(`${base}/v1/alerts?district=Colombo&limit=1&offset=0`).then((r) =>
+      r.json()
+    );
+    assert.equal(distFiltered.alert_count, 1);
+    assert.equal(distFiltered.total_count, 2);
+    assert.equal(distFiltered.has_more, true);
+
+    const page2 = await fetch(`${base}/v1/alerts?district=LK11&limit=1&offset=1`).then((r) => r.json());
+    assert.equal(page2.alert_count, 1);
+    assert.equal(page2.total_count, 2);
+    assert.equal(page2.has_more, false);
+    assert.notEqual(page2.alerts[0].id, distFiltered.alerts[0].id);
+
+    const pcodeFiltered = await fetch(`${base}/v1/alerts?p_code=LK1127`).then((r) => r.json());
+    assert.equal(pcodeFiltered.alert_count, 1);
+    assert.equal(pcodeFiltered.alerts[0].ds_division, "Thimbirigasyaya");
+
+    const futureSince = await fetch(`${base}/v1/alerts?since=2099-01-01T00:00:00Z`).then((r) => r.json());
+    assert.equal(futureSince.alert_count, 0);
+
+    // 4. Single alert endpoint GET /v1/alerts/:id
+    const singleOk = await fetch(`${base}/v1/alerts/1?include_geo=true`);
+    assert.equal(singleOk.status, 200);
+    const singleBody = await singleOk.json();
+    assert.equal(singleBody.alert.id, 1);
+    assert.ok(singleBody.alert.geometry);
+    assert.equal((await fetch(`${base}/v1/alerts/not-a-number`)).status, 400);
+    assert.equal((await fetch(`${base}/v1/alerts/99999`)).status, 404);
+
+    // 5. Documents endpoint GET /v1/documents
+    const docsRes = await fetch(`${base}/v1/documents?source_system=nbro_landslide`);
+    assert.equal(docsRes.status, 200);
+    const docsBody = await docsRes.json();
+    assert.equal(docsBody.document_count, 1);
+    assert.equal(docsBody.documents[0].alert_count, 2);
+    assert.equal(docsBody.documents[0].high_severity_count, 1);
+
+    // 6. CAP endpoint filters by hazard and source_system
+    const capFiltered = await fetch(`${base}/v1/alerts/cap?hazard=flood&source_system=nbro_landslide`).then(
+      (r) => r.text()
+    );
+    assert.equal(capFiltered.includes("<info>"), false);
+
+    // 7. Conditional GET ETag + 304 Not Modified
+    const alertsRes1 = await fetch(`${base}/v1/alerts`);
+    const etag = alertsRes1.headers.get("etag");
+    assert.ok(etag && etag.length > 0);
+    const alertsRes304 = await fetch(`${base}/v1/alerts`, {
+      headers: { "If-None-Match": etag! },
+    });
+    assert.equal(alertsRes304.status, 304);
+
+    // 8. Unknown /v1/* route returns JSON 404; malformed JSON returns JSON 400
+    const unknownRes = await fetch(`${base}/v1/does-not-exist`);
+    assert.equal(unknownRes.status, 404);
+    assert.match(unknownRes.headers.get("content-type") || "", /application\/json/);
+    assert.equal((await unknownRes.json()).detail, "Endpoint not found.");
+
+    const malformedJsonRes = await fetch(`${base}/v1/ingest/report`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer api-v2-test-token",
+        "Content-Type": "application/json",
+      },
+      body: "{bad json",
+    });
+    assert.equal(malformedJsonRes.status, 400);
+    assert.match((await malformedJsonRes.json()).detail, /Malformed JSON/);
+
+    // 9. POST /v1/ingest/poll supports scoped source_system and max_new_per_feed
+    const badPollRes = await fetch(`${base}/v1/ingest/poll?source_system=invalid_feed`, {
+      method: "POST",
+      headers: { Authorization: "Bearer api-v2-test-token" },
+    });
+    assert.equal(badPollRes.status, 400);
+
+    const scopedPollRes = await fetch(
+      `${base}/v1/ingest/poll?source_system=dmc_sitrep,nbro_landslide&max_new_per_feed=2`,
+      {
+        method: "POST",
+        headers: { Authorization: "Bearer api-v2-test-token" },
+      }
+    );
+    assert.equal(scopedPollRes.status, 200);
+    assert.deepEqual(receivedPollOpts, {
+      sources: ["dmc_sitrep", "nbro_landslide"],
+      maxNewPerFeed: 2,
+    });
+
+    // 10. POST /v1/ingest/report rejects unsafe source_url with 400 and unparseable timestamp with 422
+    const badUrlRes = await fetch(`${base}/v1/ingest/report`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer api-v2-test-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        source_system: "nbro_landslide",
+        source_url: "javascript:alert(1)",
+        report: { issued_at: "2026-12-01 10:00", headline_summary: "Bad URL", alerts: [] },
+      }),
+    });
+    assert.equal(badUrlRes.status, 400);
+
+    const badTsRes = await fetch(`${base}/v1/ingest/report`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer api-v2-test-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        source_system: "nbro_landslide",
+        raw_text: "No valid date anywhere",
+        report: { issued_at: "not-a-timestamp", headline_summary: "Bad timestamp", alerts: [] },
+      }),
+    });
+    assert.equal(badTsRes.status, 422);
+
+    // 11. OpenAPI spec documents new routes
+    const openApi = await fetch(`${base}/openapi.json`).then((r) => r.json());
+    assert.ok("/v1/alerts/{id}" in openApi.paths);
+    assert.ok("/v1/documents" in openApi.paths);
+  } finally {
+    if (prevToken === undefined) delete process.env.INGEST_API_TOKEN;
+    else process.env.INGEST_API_TOKEN = prevToken;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

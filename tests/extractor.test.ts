@@ -9,10 +9,12 @@ import {
   buildFeedPromptConfig,
   enforceFeedSeverity,
   getGeminiApiKey,
+  getGeminiFallbackModel,
   getGeminiModel,
   getThinkingConfigForModel,
   ingestReport,
   isGeminiModelUnavailableError,
+  isGeminiOverloadedError,
   isRetryableLlmError,
   preparePromptText,
   pruneCache,
@@ -43,9 +45,10 @@ import {
   validityPeriodFromText,
 } from "../src/places.js";
 import { extractSitrepDistrictTotals, reconcileSitrepAlerts } from "../src/sitrep.js";
-import { DisasterStore, isDocActive } from "../src/store.js";
+import { DisasterStore, getDefaultTtlHours, isDocActive } from "../src/store.js";
 import {
   ExtractedReportSchema,
+  IngestReportRequestSchema,
   type ExtractedAlertItem,
   type PlaceRecord,
   type SeedDataset,
@@ -3394,6 +3397,277 @@ test("Sri Lankan phonetic matcher, island-wide DS town aliases, zero gazetteer c
   assert.equal(store.alerts.length, 1);
   assert.equal(store.alerts[0].ds_name, "Padaviya");
   assert.equal(store.alerts[0].verification_status, "verified");
+});
+
+test("misfiled river flood warning in irrigation_hydrology preserves water_level_report and cross-supersedes with irrigation_flood", async () => {
+  const hydroFloodText =
+    "Date 2026.12.01 Time :- 9.00 AM\n" +
+    "Flood Warning Message : Number - 01 Colour – Red\n" +
+    "Nilwala Ganga River Basin — Colombo and surrounding low-lying areas may experience flooding.";
+  const hydroFloodUrl =
+    "https://www.dmc.gov.lk/images/dmcreports/Flood_warning_for_Nilwala_River_Basin_2026__1796100001.pdf";
+
+  assert.equal(
+    inferBulletinType("irrigation_hydrology", null, hydroFloodUrl, hydroFloodText),
+    "river_flood_warning"
+  );
+  assert.equal(
+    buildFeedPromptConfig(hydroFloodText, "irrigation_hydrology", "river_flood_warning").feedProfile,
+    "irrigation_flood"
+  );
+  assert.equal(getDefaultTtlHours("irrigation_hydrology", "river_flood_warning"), 48);
+  assert.equal(
+    enforceFeedSeverity("irrigation_hydrology", "river_flood_warning", {
+      location_name: "Colombo",
+      parent_district: null,
+      admin_level: "district",
+      hazard: "flood",
+      severity: "low",
+      native_level: "Colour – Red",
+      reason: "Major flood warning",
+      source_snippet: "Colombo",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+    }),
+    "high"
+  );
+
+  const store = new DisasterStore(
+    {
+      places: makeSeedPlaces(),
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+  const nowSlst = new Date(Date.now() + 5.5 * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  const laterSlst = new Date(Date.now() + (5.5 + 1) * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  const withdrawSlst = new Date(Date.now() + (5.5 + 2) * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+
+  // 1. Ingest a genuine national water level report under irrigation_hydrology
+  const wlRes = await ingestReport(store, {
+    sourceSystem: "irrigation_hydrology",
+    bulletinType: "water_level_report",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Water_Level_Report_2026__1796100000.pdf",
+    rawText: "Water Level & Rainfall Report\nDate 2026.12.01 Time 06:30 AM\nColombo station Alert",
+    report: {
+      issued_at: nowSlst,
+      expires_at: null,
+      bulletin_type: "water_level_report",
+      headline_summary: "Water Level Report",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Colombo",
+          parent_district: null,
+          admin_level: "district",
+          hazard: "flood",
+          severity: "low",
+          native_level: "Alert",
+          reason: "Station at Alert level",
+          source_snippet: "Colombo station Alert",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: 3.2,
+        },
+      ],
+    },
+  });
+  assert.equal(wlRes.status, "ingested");
+  const wlDocId = wlRes.document_id;
+
+  // 2. Ingest a misfiled Nilwala flood warning posted under irrigation_hydrology
+  const misfiledRes = await ingestReport(store, {
+    sourceSystem: "irrigation_hydrology",
+    bulletinType: "river_flood_warning",
+    sourceUrl: hydroFloodUrl,
+    rawText: hydroFloodText,
+    report: {
+      issued_at: laterSlst,
+      expires_at: null,
+      bulletin_type: "river_flood_warning",
+      headline_summary: "Flood Warning for Nilwala River Basin",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Colombo",
+          parent_district: null,
+          admin_level: "district",
+          hazard: "flood",
+          severity: "low",
+          native_level: "Colour – Red",
+          reason: "Nilwala Ganga flood warning",
+          source_snippet: "Nilwala Ganga River Basin — Colombo",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(misfiledRes.status, "ingested");
+  const misfiledDocId = misfiledRes.document_id;
+
+  // Water level report must remain active (NOT superseded by the misfiled flood warning)
+  assert.equal(store.documents.find((d) => d.id === wlDocId)?.is_superseded, 0);
+  assert.equal(store.documents.find((d) => d.id === misfiledDocId)?.is_superseded, 0);
+  // Severity must be enforced to high ("Colour – Red")
+  const misfiledAlert = store.alerts.find((a) => a.document_id === misfiledDocId);
+  assert.equal(misfiledAlert?.severity, "high");
+
+  // 3. Ingest a Nilwala flood withdrawal under irrigation_flood -> cross-supersedes misfiledDocId, keeps wlDocId active
+  const withdrawRes = await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    bulletinType: "river_flood_withdrawal",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Withdrawal_of_Nilwala_Flood_warning_2026__1796100002.pdf",
+    rawText: "Date 2026.12.01 Time :- 4.00 PM\nWithdrawal of Flood Warning for Nilwala Ganga River Basin",
+    report: {
+      issued_at: withdrawSlst,
+      expires_at: null,
+      bulletin_type: "river_flood_withdrawal",
+      headline_summary: "Withdrawal of Flood Warning for Nilwala Ganga River Basin",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [],
+    },
+  });
+  assert.equal(withdrawRes.status, "ingested");
+  assert.equal(store.documents.find((d) => d.id === misfiledDocId)?.is_superseded, 1);
+  assert.equal(store.documents.find((d) => d.id === wlDocId)?.is_superseded, 0);
+});
+
+test("reconcileSitrepAlerts replaces placeholder District Total native_level with inferred hazard label", () => {
+  const places = makeSeedPlaces();
+  const sitrepRawText = [
+    "10 12 DS Division 2026.11.01-19 106 402 3 90",
+    "Colombo High Wind / Tree fallen",
+    "දිස්ත්‍රි ක් එකතුව/ /District Total 106 402 0 3 0 0 90 0 0 0 0 0",
+  ].join("\n");
+  const colombo = places.find((p) => p.p_code === "LK11")!;
+  const staged = [
+    {
+      place: colombo,
+      verificationStatus: "verified" as const,
+      item: {
+        location_name: "Colombo",
+        parent_district: null,
+        admin_level: "district" as const,
+        hazard: "strong_wind" as const,
+        severity: "low" as const,
+        native_level: "District Total",
+        reason: "High wind impact",
+        source_snippet: "Colombo High Wind / Tree fallen",
+        affected_families: 106,
+        affected_persons: 402,
+        deaths: 0,
+        injured: 3,
+        missing: 0,
+        houses_fully_damaged: 0,
+        houses_partially_damaged: 90,
+        safety_centers: 0,
+        rainfall_mm: null,
+        water_level_m: null,
+      },
+    },
+  ];
+  const reconciled = reconcileSitrepAlerts(staged, sitrepRawText, places);
+  assert.equal(reconciled, 1);
+  assert.notEqual(staged[0].item.native_level.toLowerCase(), "district total");
+  assert.match(staged[0].item.native_level, /Wind/i);
+});
+
+test("Gemini overload failover helpers, hardened webhook IP validation, and safe ingest source_url schema", async () => {
+  assert.equal(isGeminiOverloadedError(new Error('{"error":{"code":503,"status":"UNAVAILABLE"}}')), true);
+  assert.equal(isGeminiOverloadedError(new Error("This model is currently experiencing high demand")), true);
+  assert.equal(isGeminiOverloadedError(new Error("Request timed out after 30000ms")), true);
+  assert.equal(isGeminiOverloadedError(new Error("400 Invalid argument")), false);
+
+  assert.equal(getGeminiFallbackModel("gemini-3.1-flash-lite"), "gemini-4-hydrogen");
+  assert.equal(getGeminiFallbackModel("gemini-4-hydrogen"), "gemini-3.1-flash-lite");
+
+  // Hardened webhook URL validation (bracketed IPv6, IPv4-mapped decimal/hex, link-local, benchmark, multicast)
+  for (const blocked of [
+    "http://[::1]/hook",
+    "http://[::ffff:127.0.0.1]/hook",
+    "http://[::ffff:7f00:1]/hook",
+    "http://[::ffff:169.254.169.254]/hook",
+    "http://[fe80::1]/hook",
+    "http://[fc00::1]/hook",
+    "http://198.18.0.1/hook",
+    "http://224.0.0.1/hook",
+  ]) {
+    await assert.rejects(() => validatePublicWebhookUrl(blocked), `Expected ${blocked} to be rejected`);
+  }
+
+  // IngestReportRequestSchema restricts non-empty source_url to http(s)
+  const sampleReport = {
+    issued_at: "2026-12-01 10:00",
+    headline_summary: "Sample summary",
+    alerts: [],
+  };
+  assert.equal(
+    IngestReportRequestSchema.safeParse({
+      source_system: "dmc_sitrep",
+      raw_text: "Sample situation report text",
+      source_url: "javascript:alert(1)",
+      report: sampleReport,
+    }).success,
+    false
+  );
+  assert.equal(
+    IngestReportRequestSchema.safeParse({
+      source_system: "dmc_sitrep",
+      raw_text: "Sample situation report text",
+      source_url: "file:///etc/passwd",
+      report: sampleReport,
+    }).success,
+    false
+  );
+  assert.equal(
+    IngestReportRequestSchema.safeParse({
+      source_system: "dmc_sitrep",
+      raw_text: "Sample situation report text",
+      source_url: "https://www.dmc.gov.lk/images/dmcreports/report.pdf",
+      report: sampleReport,
+    }).success,
+    true
+  );
+  assert.equal(
+    IngestReportRequestSchema.safeParse({
+      source_system: "dmc_sitrep",
+      raw_text: "Sample situation report text",
+      source_url: "",
+      report: sampleReport,
+    }).success,
+    true
+  );
 });
 
 

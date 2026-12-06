@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkFeeds, pollOnce } from "./scraper.js";
 import { DisasterStore } from "./store.js";
+import { SourceSystemSchema, type SourceSystem } from "./types.js";
 
 if (fs.existsSync(".env") && typeof process.loadEnvFile === "function") {
   try {
@@ -20,13 +21,17 @@ const LEGACY_SEED_FILE = process.env.DISASTER_DATA_PATH
 
 const CACHE_DIR = path.resolve(process.cwd(), "data", "cache");
 
-async function runLoop(store: DisasterStore, intervalMinutes = 20): Promise<void> {
+async function runLoop(
+  store: DisasterStore,
+  intervalMinutes = 20,
+  sources?: SourceSystem[]
+): Promise<void> {
   console.info(`[scraper] Starting gentle DMC poller (interval: ${intervalMinutes} min)...`);
   while (true) {
     const startedAt = Date.now();
     const retentionDays = Number(process.env.DATA_RETENTION_DAYS) || 30;
     try {
-      const results = await pollOnce(store, { cacheDir: CACHE_DIR });
+      const results = await pollOnce(store, { cacheDir: CACHE_DIR, sources });
       await store.withWriteLock(() => {
         store.pruneOldData(retentionDays);
       });
@@ -41,8 +46,38 @@ async function runLoop(store: DisasterStore, intervalMinutes = 20): Promise<void
   }
 }
 
+function parseSourceArgs(argv: string[]): SourceSystem[] | undefined {
+  const rawSources: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === "--source" && argv[i + 1]) {
+      rawSources.push(...argv[i + 1].split(","));
+      i += 1;
+    } else if (token.startsWith("--source=")) {
+      rawSources.push(...token.slice("--source=".length).split(","));
+    }
+  }
+  const cleaned = rawSources.map((s) => s.trim()).filter(Boolean);
+  if (!cleaned.length) return undefined;
+  const validated: SourceSystem[] = [];
+  for (const s of cleaned) {
+    const parsed = SourceSystemSchema.safeParse(s);
+    if (!parsed.success) {
+      throw new Error(
+        `Invalid --source '${s}'. Expected one of: ${SourceSystemSchema.options.join(", ")}`
+      );
+    }
+    if (!validated.includes(parsed.data)) {
+      validated.push(parsed.data);
+    }
+  }
+  return validated;
+}
+
 async function main() {
-  const args = new Set(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const args = new Set(argv);
+  const sources = parseSourceArgs(argv);
   const store = DisasterStore.fromFile(DB_FILE, LEGACY_SEED_FILE);
   const cleanup = () => {
     try {
@@ -63,7 +98,7 @@ async function main() {
 
   try {
     if (args.has("--check")) {
-      const summary = await checkFeeds(store);
+      const summary = await checkFeeds(store, { sources });
       for (const [source, info] of Object.entries(summary)) {
         if (info.error) {
           console.log(`[${source}] ERROR ${info.error}`);
@@ -80,7 +115,7 @@ async function main() {
     }
 
     if (args.has("--loop")) {
-      await runLoop(store, 20);
+      await runLoop(store, 20, sources);
       return;
     }
 
@@ -108,7 +143,7 @@ async function main() {
           .sort((a, b) => a.source_system.localeCompare(b.source_system))
       );
     const prevStatus = statusFingerprint();
-    const results = await pollOnce(store, { cacheDir: CACHE_DIR });
+    const results = await pollOnce(store, { cacheDir: CACHE_DIR, sources });
     const pruned = await store.withWriteLock(() => store.pruneOldData(retentionDays));
     if (args.has("--export-seed")) {
       const hasDataChanges =

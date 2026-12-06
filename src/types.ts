@@ -94,9 +94,26 @@ export const ExtractedReportSchema = z.object({
   alerts: z.array(ExtractedAlertItemSchema),
 });
 
+const SafeHttpUrlSchema = z
+  .string()
+  .max(1024)
+  .refine(
+    (val) => {
+      const trimmed = val.trim();
+      if (!trimmed) return true;
+      try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        return false;
+      }
+    },
+    { message: "source_url must be a valid http or https URL." }
+  );
+
 export const IngestReportRequestSchema = z.object({
   source_system: SourceSystemSchema,
-  source_url: z.string().max(1024).nullable().optional(),
+  source_url: SafeHttpUrlSchema.nullable().optional(),
   bulletin_type: z.string().max(64).nullable().optional(),
   raw_text: z.string().max(500_000).optional(),
   report: ExtractedReportSchema,

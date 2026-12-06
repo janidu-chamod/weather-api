@@ -872,6 +872,35 @@ export function extractIssuedFromText(rawText: string): string | null {
   return tableIssued;
 }
 
+export function detectRiverFloodBulletinInHydrology(
+  sourceUrl: string | null = null,
+  headline = "",
+  rawText = ""
+): "river_flood_warning" | "river_flood_withdrawal" | null {
+  const meta = `${sourceUrl || ""} ${headline}`.toLowerCase().replace(/[_-]+/g, " ");
+  const bodyHead = rawText.slice(0, 2000).toLowerCase().replace(/[_-]+/g, " ");
+  const combined = `${meta} ${bodyHead}`;
+  const isWaterLevelTable =
+    meta.includes("water level") ||
+    meta.includes("rainfall report") ||
+    (bodyHead.includes("gauging station") &&
+      (bodyHead.includes("alert level") ||
+        bodyHead.includes("minor flood level") ||
+        bodyHead.includes("major flood level") ||
+        bodyHead.includes("water level")));
+  if (isWaterLevelTable) return null;
+  if (/\bwithdraw(?:al|ing|n)?\b/.test(combined) && combined.includes("flood")) {
+    return "river_flood_withdrawal";
+  }
+  if (
+    /\bflood\s+(?:warning|message|notice|advisory|bulletin|alert)\b/.test(combined) ||
+    /\bearly\s+flood\b/.test(combined)
+  ) {
+    return "river_flood_warning";
+  }
+  return null;
+}
+
 export function inferBulletinType(
   sourceSystem: string,
   sourceUrl: string | null = null,
@@ -883,7 +912,9 @@ export function inferBulletinType(
     return h.includes("drought") ? "drought_sitrep" : "sitrep";
   }
   if (sourceSystem === "nbro_landslide") return "landslide_ew";
-  if (sourceSystem === "irrigation_hydrology") return "water_level_report";
+  if (sourceSystem === "irrigation_hydrology") {
+    return detectRiverFloodBulletinInHydrology(sourceUrl, headline, rawText) ?? "water_level_report";
+  }
   if (sourceSystem === "meteo_tsunami") return "tsunami_advisory";
   if (sourceSystem === "irrigation_flood") {
     const h = `${sourceUrl || ""} ${headline} ${rawText.slice(0, 2000)}`.toLowerCase();

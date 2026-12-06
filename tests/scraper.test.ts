@@ -337,3 +337,64 @@ test("failed_urls backoff skips repeatedly failing PDFs and isGlobalQuotaOrKeyEr
   assert.equal(store2.failedUrls.length, 0);
 });
 
+test("irrigation_hydrology classifies misfiled river flood bulletins and selectUnseenBatch keeps 1 water_level plus misfiled flood warnings", async () => {
+  const nilwalaUrl =
+    "https://www.dmc.gov.lk/images/dmcreports/Flood_warning_for_Nilwala_River_Basin_-_NO_01_(2026__1796565030.pdf";
+  assert.equal(
+    resolveBulletinType("irrigation_hydrology", "Flood warning for Nilwala River Basin", nilwalaUrl),
+    "river_flood_warning"
+  );
+  assert.equal(
+    resolveBulletinType("irrigation_hydrology", "Withdrawal of Flood warning for Nilwala River"),
+    "river_flood_withdrawal"
+  );
+  assert.equal(
+    resolveBulletinType("irrigation_hydrology", "Water Level & Rainfall Report"),
+    "water_level_report"
+  );
+
+  const mixedHydro = [
+    {
+      title: "Water Level Report 12:30",
+      published_at: "2026-12-01T12:30:00",
+      url: "https://www.dmc.gov.lk/wl_2.pdf",
+    },
+    {
+      title: "Flood warning for Nilwala River Basin",
+      published_at: "2026-12-01T10:00:00",
+      url: nilwalaUrl,
+    },
+    {
+      title: "Water Level Report 06:30",
+      published_at: "2026-12-01T06:30:00",
+      url: "https://www.dmc.gov.lk/wl_1.pdf",
+    },
+  ];
+  const selected = selectUnseenBatch("irrigation_hydrology", mixedHydro, 5);
+  assert.deepEqual(
+    selected.map((s) => s.url),
+    ["https://www.dmc.gov.lk/wl_2.pdf", nilwalaUrl]
+  );
+
+  // Scoped sources option restricts checkFeeds and pollOnce to requested feeds only
+  const store = makeEmptyStore();
+  const checkedUrls: string[] = [];
+  const dry = await checkFeeds(store, {
+    delayMs: 0,
+    sources: ["dmc_sitrep"],
+    fetcher: async (url) => {
+      checkedUrls.push(url);
+      return { status: 200, text: SAMPLE_HTML, buffer: Buffer.from(SAMPLE_HTML) };
+    },
+  });
+  assert.deepEqual(Object.keys(dry), ["dmc_sitrep"]);
+  assert.equal(checkedUrls.length, 1);
+
+  const polled = await pollOnce(store, {
+    delayMs: 0,
+    sources: ["nbro_landslide"],
+    fetcher: async () => ({ status: 200, text: "<html><body></body></html>", buffer: Buffer.from("") }),
+  });
+  assert.equal(polled.length, 1);
+  assert.equal(polled[0].source_system, "nbro_landslide");
+});

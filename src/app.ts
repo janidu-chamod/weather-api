@@ -21,7 +21,13 @@ import {
 } from "./places.js";
 import { pollOnce } from "./scraper.js";
 import { DisasterStore, toIsoSlst } from "./store.js";
-import { IngestReportRequestSchema, type Lang, type PlaceRecord } from "./types.js";
+import {
+  IngestReportRequestSchema,
+  SourceSystemSchema,
+  type Lang,
+  type PlaceRecord,
+  type SourceSystem,
+} from "./types.js";
 
 const LEVEL_RANK: Record<string, number> = {
   ds_division: 0,
@@ -31,9 +37,111 @@ const LEVEL_RANK: Record<string, number> = {
   province: 4,
 };
 
-function parseLang(raw: unknown): Lang {
-  if (raw === "si" || raw === "ta") return raw;
-  return "en";
+const VALID_HAZARDS = new Set([
+  "flood",
+  "landslide",
+  "heavy_rain",
+  "strong_wind",
+  "lightning",
+  "heat",
+  "tsunami",
+  "general_disaster",
+]);
+const VALID_SEVERITIES = new Set(["high", "low"]);
+const VALID_SOURCES = new Set<SourceSystem>(SourceSystemSchema.options);
+const VALID_ADMIN_LEVELS = new Set([
+  "province",
+  "district",
+  "ds_division",
+  "marine_zone",
+  "river_basin",
+]);
+const VALID_VERIFICATION_STATUSES = new Set(["verified", "unverified_snippet"]);
+const VALID_LANGS = new Set<Lang>(["en", "si", "ta"]);
+
+function parseOptionalEnum<T extends string>(
+  raw: unknown,
+  allowed: Set<T>,
+  paramName: string
+): { value?: T; error?: string } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { value: undefined };
+  }
+  if (typeof raw !== "string") {
+    return { error: `Query parameter '${paramName}' must be a string.` };
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) {
+    return { value: undefined };
+  }
+  if (!allowed.has(normalized as T)) {
+    return {
+      error: `Invalid '${paramName}' value '${raw}'. Allowed values: ${[...allowed].join(", ")}.`,
+    };
+  }
+  return { value: normalized as T };
+}
+
+function parseLangStrict(raw: unknown): { value: Lang; error?: string } {
+  const res = parseOptionalEnum<Lang>(raw, VALID_LANGS, "lang");
+  if (res.error) return { value: "en", error: res.error };
+  return { value: res.value ?? "en" };
+}
+
+function parseOptionalIntRange(
+  raw: unknown,
+  paramName: string,
+  min: number,
+  max: number
+): { value?: number; error?: string } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { value: undefined };
+  }
+  const str = typeof raw === "string" ? raw.trim() : String(raw);
+  if (!/^-?\d+$/.test(str)) {
+    return { error: `Query parameter '${paramName}' must be an integer between ${min} and ${max}.` };
+  }
+  const n = Number.parseInt(str, 10);
+  if (!Number.isFinite(n) || n < min || n > max) {
+    return { error: `Query parameter '${paramName}' must be an integer between ${min} and ${max}.` };
+  }
+  return { value: n };
+}
+
+function parseOptionalSince(raw: unknown): { ms?: number; iso?: string; error?: string } {
+  if (raw === undefined || raw === null || raw === "") {
+    return {};
+  }
+  if (typeof raw !== "string") {
+    return { error: "Query parameter 'since' must be an ISO-8601 date-time string." };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    return { error: `Invalid 'since' timestamp '${raw}'; expected an ISO-8601 date-time string.` };
+  }
+  return { ms, iso: new Date(ms).toISOString() };
+}
+
+function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const bare = etag.replace(/^W\//, "");
+  return ifNoneMatch
+    .split(",")
+    .map((part) => part.trim())
+    .some((tag) => tag === "*" || tag === etag || tag.replace(/^W\//, "") === bare);
+}
+
+function sendJsonWithEtag(req: Request, res: Response, payload: unknown): Response {
+  const body = JSON.stringify(payload);
+  const etag = `W/"${crypto.createHash("sha256").update(body, "utf-8").digest("hex").slice(0, 16)}"`;
+  res.setHeader("ETag", etag);
+  if (etagMatches(req.header("if-none-match"), etag)) {
+    return res.sendStatus(304);
+  }
+  res.type("application/json");
+  return res.send(body);
 }
 
 function resolveLocalizedHeadline(
@@ -214,9 +322,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   const runPoll = options.pollRunner ?? pollOnce;
   const pollLock: PollLock = options.pollLock ?? { inFlight: false };
   const app = express();
+  app.disable("x-powered-by");
 
   // Wildcard CORS and CDN edge caching for public read-only endpoints; restricted/no-store on protected ingestion routes
   app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
     if (!req.path.startsWith("/v1/ingest")) {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -307,7 +418,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       },
       tags: [
         { name: "Health", description: "Liveness and dataset summary" },
-        { name: "Alerts", description: "Spatial, filtered, GeoJSON, and CAP 1.2 alert feeds" },
+        { name: "Alerts", description: "Spatial, filtered, single-alert, GeoJSON, and CAP 1.2 alert feeds" },
+        { name: "Documents", description: "Ingested bulletin metadata and per-document alert counts" },
         { name: "Summary & Events", description: "National impact KPIs and alert state transitions" },
         { name: "Places", description: "Sri Lanka Province, District, DS Division, River Basin, and Marine Zone lookup & geometries" },
         { name: "Diagnostics", description: "Scraper health and audit rejection logs" },
@@ -455,7 +567,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         "/v1/alerts": {
           get: {
             tags: ["Alerts"],
-            summary: "Filter active or historical disaster alerts",
+            summary: "Filter active or historical disaster alerts with optional pagination",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
@@ -463,9 +575,45 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               { name: "bulletin_type", in: "query", schema: { type: "string" } },
               { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               {
+                name: "district",
+                in: "query",
+                schema: { type: "string", example: "Badulla" },
+                description: "Filter by Sri Lankan District name or p_code.",
+              },
+              {
+                name: "province",
+                in: "query",
+                schema: { type: "string", example: "Western" },
+                description: "Filter by Sri Lankan Province name or p_code.",
+              },
+              {
+                name: "p_code",
+                in: "query",
+                schema: { type: "string", example: "LK81" },
+                description: "Filter by exact place p_code (matches DS division, river basin, marine zone, district, or province).",
+              },
+              {
+                name: "since",
+                in: "query",
+                schema: { type: "string", format: "date-time", example: "2026-12-01T00:00:00Z" },
+                description: "Return alerts from bulletins issued at or after this ISO-8601 timestamp.",
+              },
+              {
                 name: "verification_status",
                 in: "query",
                 schema: { type: "string", enum: ["verified", "unverified_snippet"] },
+              },
+              {
+                name: "limit",
+                in: "query",
+                schema: { type: "integer", minimum: 1, maximum: 500 },
+                description: "Optional page size (omit to return all matching alerts).",
+              },
+              {
+                name: "offset",
+                in: "query",
+                schema: { type: "integer", minimum: 0, default: 0 },
+                description: "Optional zero-based pagination offset.",
               },
               includeExpiredParam,
               includeUnverifiedParam,
@@ -473,7 +621,31 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               langParam,
             ],
             responses: {
-              "200": { description: "Filtered alerts payload" },
+              "200": { description: "Filtered alerts payload with total_count and pagination metadata" },
+              "304": { description: "Not Modified (ETag matched)" },
+              "400": { description: "Invalid query parameter value" },
+            },
+          },
+        },
+        "/v1/alerts/{id}": {
+          get: {
+            tags: ["Alerts"],
+            summary: "Retrieve a single alert by numeric ID",
+            parameters: [
+              {
+                name: "id",
+                in: "path",
+                required: true,
+                schema: { type: "integer", minimum: 1 },
+              },
+              includeGeoParam,
+              langParam,
+            ],
+            responses: {
+              "200": { description: "Single formatted alert record" },
+              "304": { description: "Not Modified (ETag matched)" },
+              "400": { description: "Invalid alert ID or query parameter" },
+              "404": { description: "Alert not found" },
             },
           },
         },
@@ -585,7 +757,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "Unofficial OASIS CAP 1.2 XML alert document of active alerts",
             parameters: [
+              { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
+              { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
               includeUnverifiedParam,
             ],
             responses: {
@@ -593,6 +767,35 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: "OASIS CAP 1.2 XML <alert> document",
                 content: { "application/xml": { schema: { type: "string" } } },
               },
+              "400": { description: "Invalid query parameter value" },
+            },
+          },
+        },
+        "/v1/documents": {
+          get: {
+            tags: ["Documents"],
+            summary: "List active or historical ingested disaster bulletins",
+            parameters: [
+              { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
+              { name: "bulletin_type", in: "query", schema: { type: "string" } },
+              includeExpiredParam,
+              {
+                name: "include_superseded",
+                in: "query",
+                schema: { type: "boolean", default: false },
+                description: "Include bulletins superseded by newer issues.",
+              },
+              {
+                name: "limit",
+                in: "query",
+                schema: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+              },
+              langParam,
+            ],
+            responses: {
+              "200": { description: "Ingested bulletins with per-document alert counts" },
+              "304": { description: "Not Modified (ETag matched)" },
+              "400": { description: "Invalid query parameter value" },
             },
           },
         },
@@ -600,8 +803,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Summary & Events"],
             summary: "Aggregate national KPIs, hazard counts, and district breakdown",
+            parameters: [includeUnverifiedParam, langParam],
             responses: {
               "200": { description: "National impact totals, hazard counts, source counts, and active documents" },
+              "304": { description: "Not Modified (ETag matched)" },
             },
           },
         },
@@ -656,8 +861,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Diagnostics"],
             summary: "Feed scraper health & audit rejection diagnostics",
+            parameters: [langParam],
             responses: {
               "200": { description: "Source status metadata, active documents, and recent audit rejections" },
+              "304": { description: "Not Modified (ETag matched)" },
             },
           },
         },
@@ -680,11 +887,27 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         "/v1/ingest/poll": {
           post: {
             tags: ["Ingestion"],
-            summary: "Trigger a protected DMC/NBRO/Meteo feed poll cycle",
+            summary: "Trigger a protected DMC/NBRO/Meteo feed poll cycle (all feeds or targeted sources)",
             security: [{ bearerAuth: [] }],
+            parameters: [
+              {
+                name: "source_system",
+                in: "query",
+                schema: { type: "string", enum: sourceEnum },
+                description: "Optional feed source to poll (or comma-separated list).",
+              },
+              {
+                name: "max_new_per_feed",
+                in: "query",
+                schema: { type: "integer", minimum: 1, maximum: 10 },
+                description: "Optional cap on new PDFs processed per feed in this invocation.",
+              },
+            ],
             responses: {
               "200": { description: "Feed poll results" },
+              "400": { description: "Invalid source_system or max_new_per_feed parameter" },
               "401": { description: "Missing or invalid Bearer token" },
+              "409": { description: "A feed poll is already in progress" },
               "503": { description: "INGEST_API_TOKEN is not configured on the server" },
             },
           },
@@ -704,8 +927,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             },
             responses: {
               "200": { description: "Ingestion status and inserted alert counts" },
-              "400": { description: "Invalid report payload" },
+              "400": { description: "Invalid report payload or malformed JSON" },
               "401": { description: "Missing or invalid Bearer token" },
+              "422": { description: "Report rejected by timestamp or extraction quality guard" },
               "503": { description: "INGEST_API_TOKEN is not configured on the server" },
             },
           },
@@ -748,7 +972,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/v1/alerts/point", (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
     const lon = Number(req.query.lon);
-    const lang = parseLang(req.query.lang);
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const lang = langRes.value;
     const includeUnverified = parseBool(req.query.include_unverified);
 
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
@@ -946,7 +1172,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
   app.get("/v1/alerts/place", (req: Request, res: Response) => {
     const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
-    const lang = parseLang(req.query.lang);
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const lang = langRes.value;
     const includeUnverified = parseBool(req.query.include_unverified);
     if (name.length < 2) {
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
@@ -1037,14 +1265,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/v1/alerts/all", (req: Request, res: Response) => {
     const includeGeo = parseBool(req.query.include_geo);
     const includeUnverified = parseBool(req.query.include_unverified);
-    const lang = parseLang(req.query.lang);
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const lang = langRes.value;
     const rows = store.queryFilteredAlerts({
       severity: "high",
       include_expired: false,
       include_unverified: includeUnverified,
     });
     const alerts = store.formatAlerts(rows, includeGeo, lang);
-    res.json({
+    return sendJsonWithEtag(req, res, {
       query: { type: "all", severity_filter: "high" },
       alert_count: alerts.length,
       alerts,
@@ -1056,7 +1286,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
     const includeGeo = parseBool(req.query.include_geo);
     const includeUnverified = parseBool(req.query.include_unverified);
-    const lang = parseLang(req.query.lang);
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const lang = langRes.value;
     if (name.length < 2) {
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
     }
@@ -1097,36 +1329,35 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/v1/alerts/geojson", (req: Request, res: Response) => {
-    const hazard = typeof req.query.hazard === "string" && req.query.hazard ? req.query.hazard : undefined;
-    const severity =
-      typeof req.query.severity === "string" && req.query.severity ? req.query.severity : undefined;
-    const sourceSystem =
-      typeof req.query.source_system === "string" && req.query.source_system
-        ? req.query.source_system
-        : undefined;
+    const hazardRes = parseOptionalEnum(req.query.hazard, VALID_HAZARDS, "hazard");
+    if (hazardRes.error) return res.status(400).json({ detail: hazardRes.error });
+    const severityRes = parseOptionalEnum(req.query.severity, VALID_SEVERITIES, "severity");
+    if (severityRes.error) return res.status(400).json({ detail: severityRes.error });
+    const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
+    if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
+    const adminRes = parseOptionalEnum(req.query.admin_level, VALID_ADMIN_LEVELS, "admin_level");
+    if (adminRes.error) return res.status(400).json({ detail: adminRes.error });
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+
     const bulletinType =
-      typeof req.query.bulletin_type === "string" && req.query.bulletin_type
-        ? req.query.bulletin_type
-        : undefined;
-    const adminLevel =
-      typeof req.query.admin_level === "string" && req.query.admin_level
-        ? req.query.admin_level
+      typeof req.query.bulletin_type === "string" && req.query.bulletin_type.trim()
+        ? req.query.bulletin_type.trim()
         : undefined;
     const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
-    const lang = parseLang(req.query.lang);
 
     const rows = store.queryFilteredAlerts({
-      hazard,
-      severity,
-      source_system: sourceSystem,
+      hazard: hazardRes.value,
+      severity: severityRes.value,
+      source_system: sourceRes.value,
       bulletin_type: bulletinType,
-      admin_level: adminLevel,
+      admin_level: adminRes.value,
       include_expired: includeExpired,
       include_unverified: includeUnverified,
     });
 
-    const alerts = store.formatAlerts(rows, true, lang);
+    const alerts = store.formatAlerts(rows, true, langRes.value);
     const features = [];
     for (const item of alerts) {
       const geom = item.geometry;
@@ -1140,7 +1371,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       });
     }
 
-    res.json({
+    return sendJsonWithEtag(req, res, {
       type: "FeatureCollection",
       features,
       meta: store.getMeta(),
@@ -1148,11 +1379,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/v1/alerts/cap", (req: Request, res: Response) => {
-    const severity =
-      typeof req.query.severity === "string" && req.query.severity ? req.query.severity : undefined;
+    const hazardRes = parseOptionalEnum(req.query.hazard, VALID_HAZARDS, "hazard");
+    if (hazardRes.error) return res.status(400).json({ detail: hazardRes.error });
+    const severityRes = parseOptionalEnum(req.query.severity, VALID_SEVERITIES, "severity");
+    if (severityRes.error) return res.status(400).json({ detail: severityRes.error });
+    const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
+    if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
     const includeUnverified = parseBool(req.query.include_unverified);
     const rows = store.queryFilteredAlerts({
-      severity,
+      hazard: hazardRes.value,
+      severity: severityRes.value,
+      source_system: sourceRes.value,
       include_expired: false,
       include_unverified: includeUnverified,
     });
@@ -1230,64 +1467,210 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     res.type("application/xml").send(xml);
   });
 
+  app.get("/v1/alerts/:id", (req: Request, res: Response) => {
+    const rawId = String(req.params.id || "").trim();
+    if (!/^\d+$/.test(rawId)) {
+      return res.status(400).json({ detail: "Alert id must be a positive integer." });
+    }
+    const alertId = Number.parseInt(rawId, 10);
+    if (!Number.isSafeInteger(alertId) || alertId <= 0) {
+      return res.status(400).json({ detail: "Alert id must be a positive integer." });
+    }
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const includeGeo = parseBool(req.query.include_geo);
+
+    const row = store.getAlertById(alertId);
+    if (!row) {
+      return res.status(404).json({ detail: `Alert '${alertId}' not found.` });
+    }
+    const [alert] = store.formatAlerts([row], includeGeo, langRes.value);
+    return sendJsonWithEtag(req, res, {
+      alert,
+      meta: store.getMeta(),
+    });
+  });
+
   app.get("/v1/alerts", (req: Request, res: Response) => {
-    const hazard = typeof req.query.hazard === "string" && req.query.hazard ? req.query.hazard : undefined;
-    const severity =
-      typeof req.query.severity === "string" && req.query.severity ? req.query.severity : undefined;
-    const sourceSystem =
-      typeof req.query.source_system === "string" && req.query.source_system
-        ? req.query.source_system
-        : undefined;
+    const hazardRes = parseOptionalEnum(req.query.hazard, VALID_HAZARDS, "hazard");
+    if (hazardRes.error) return res.status(400).json({ detail: hazardRes.error });
+    const severityRes = parseOptionalEnum(req.query.severity, VALID_SEVERITIES, "severity");
+    if (severityRes.error) return res.status(400).json({ detail: severityRes.error });
+    const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
+    if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
+    const adminRes = parseOptionalEnum(req.query.admin_level, VALID_ADMIN_LEVELS, "admin_level");
+    if (adminRes.error) return res.status(400).json({ detail: adminRes.error });
+    const verRes = parseOptionalEnum(
+      req.query.verification_status,
+      VALID_VERIFICATION_STATUSES,
+      "verification_status"
+    );
+    if (verRes.error) return res.status(400).json({ detail: verRes.error });
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const limitRes = parseOptionalIntRange(req.query.limit, "limit", 1, 500);
+    if (limitRes.error) return res.status(400).json({ detail: limitRes.error });
+    const offsetRes = parseOptionalIntRange(req.query.offset, "offset", 0, 100_000);
+    if (offsetRes.error) return res.status(400).json({ detail: offsetRes.error });
+    const sinceRes = parseOptionalSince(req.query.since);
+    if (sinceRes.error) return res.status(400).json({ detail: sinceRes.error });
+
     const bulletinType =
-      typeof req.query.bulletin_type === "string" && req.query.bulletin_type
-        ? req.query.bulletin_type
+      typeof req.query.bulletin_type === "string" && req.query.bulletin_type.trim()
+        ? req.query.bulletin_type.trim()
         : undefined;
-    const adminLevel =
-      typeof req.query.admin_level === "string" && req.query.admin_level
-        ? req.query.admin_level
+    const districtRaw =
+      typeof req.query.district === "string" && req.query.district.trim()
+        ? req.query.district.trim()
         : undefined;
-    const verificationStatus =
-      typeof req.query.verification_status === "string" && req.query.verification_status
-        ? req.query.verification_status
+    const provinceRaw =
+      typeof req.query.province === "string" && req.query.province.trim()
+        ? req.query.province.trim()
         : undefined;
+    const pCodeRaw =
+      typeof req.query.p_code === "string" && req.query.p_code.trim()
+        ? req.query.p_code.trim().toUpperCase()
+        : undefined;
+
+    let districtPcode: string | undefined;
+    if (districtRaw) {
+      const byCode = store.getPlaceByPcode(districtRaw.toUpperCase());
+      if (byCode?.admin_level === "district") {
+        districtPcode = byCode.p_code;
+      } else {
+        const [matched] = resolvePlacesByName(store.allPlaces, districtRaw, ["district"]);
+        if (!matched) {
+          return res.status(400).json({
+            detail: `Could not match district '${districtRaw}' to a Sri Lankan District.`,
+          });
+        }
+        districtPcode = matched.p_code;
+      }
+    }
+
+    let provincePcode: string | undefined;
+    if (provinceRaw) {
+      const byCode = store.getPlaceByPcode(provinceRaw.toUpperCase());
+      if (byCode?.admin_level === "province") {
+        provincePcode = byCode.p_code;
+      } else {
+        const [matched] = resolvePlacesByName(store.allPlaces, provinceRaw, ["province"]);
+        if (!matched) {
+          return res.status(400).json({
+            detail: `Could not match province '${provinceRaw}' to a Sri Lankan Province.`,
+          });
+        }
+        provincePcode = matched.p_code;
+      }
+    }
+
     const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
     const includeGeo = parseBool(req.query.include_geo);
-    const lang = parseLang(req.query.lang);
 
     const rows = store.queryFilteredAlerts({
-      hazard,
-      severity,
-      source_system: sourceSystem,
+      hazard: hazardRes.value,
+      severity: severityRes.value,
+      source_system: sourceRes.value,
       bulletin_type: bulletinType,
-      admin_level: adminLevel,
-      verification_status: verificationStatus,
+      admin_level: adminRes.value,
+      verification_status: verRes.value,
+      district_pcode: districtPcode,
+      province_pcode: provincePcode,
+      p_code: pCodeRaw,
+      sinceMs: sinceRes.ms,
       include_expired: includeExpired,
       include_unverified: includeUnverified,
     });
 
-    const alerts = store.formatAlerts(rows, includeGeo, lang);
-    res.json({
+    const formatted = store.formatAlerts(rows, includeGeo, langRes.value);
+    const totalCount = formatted.length;
+    const offset = offsetRes.value ?? 0;
+    const limit = limitRes.value;
+    const alerts =
+      limit !== undefined ? formatted.slice(offset, offset + limit) : offset > 0 ? formatted.slice(offset) : formatted;
+
+    return sendJsonWithEtag(req, res, {
       query: {
         type: "filtered",
-        hazard: hazard ?? null,
-        severity: severity ?? null,
-        source_system: sourceSystem ?? null,
+        hazard: hazardRes.value ?? null,
+        severity: severityRes.value ?? null,
+        source_system: sourceRes.value ?? null,
         bulletin_type: bulletinType ?? null,
-        admin_level: adminLevel ?? null,
-        verification_status: verificationStatus ?? null,
+        admin_level: adminRes.value ?? null,
+        district: districtRaw ?? null,
+        province: provinceRaw ?? null,
+        p_code: pCodeRaw ?? null,
+        since: sinceRes.iso ?? null,
+        verification_status: verRes.value ?? null,
         include_expired: includeExpired,
         include_unverified: includeUnverified,
+        limit: limit ?? null,
+        offset,
       },
       alert_count: alerts.length,
+      total_count: totalCount,
+      has_more: offset + alerts.length < totalCount,
       alerts,
+      meta: store.getMeta(),
+    });
+  });
+
+  app.get("/v1/documents", (req: Request, res: Response) => {
+    const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
+    if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const limitRes = parseOptionalIntRange(req.query.limit, "limit", 1, 200);
+    if (limitRes.error) return res.status(400).json({ detail: limitRes.error });
+
+    const bulletinType =
+      typeof req.query.bulletin_type === "string" && req.query.bulletin_type.trim()
+        ? req.query.bulletin_type.trim()
+        : undefined;
+    const includeExpired = parseBool(req.query.include_expired);
+    const includeSuperseded = parseBool(req.query.include_superseded);
+    const limit = limitRes.value ?? 50;
+
+    const docs = store
+      .queryDocuments({
+        source_system: sourceRes.value,
+        bulletin_type: bulletinType,
+        include_expired: includeExpired,
+        include_superseded: includeSuperseded,
+        limit,
+      })
+      .map((d) => {
+        const headlines = resolveLocalizedHeadline(d, langRes.value);
+        return {
+          id: d.id,
+          source_system: d.source_system,
+          bulletin_type: d.bulletin_type,
+          scope_key: d.scope_key ?? null,
+          source_url: d.source_url,
+          issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
+          expires_at: toIsoSlst(d.expires_at),
+          is_superseded: Boolean(d.is_superseded),
+          alert_count: d.alert_count,
+          high_severity_count: d.high_severity_count,
+          headline_summary: headlines.headline_summary,
+          headline_summary_si: headlines.headline_summary_si,
+          headline_summary_ta: headlines.headline_summary_ta,
+        };
+      });
+
+    return sendJsonWithEtag(req, res, {
+      document_count: docs.length,
+      documents: docs,
       meta: store.getMeta(),
     });
   });
 
   app.get("/v1/summary", (req: Request, res: Response) => {
     const includeUnverified = parseBool(req.query.include_unverified);
-    const lang = parseLang(req.query.lang);
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const lang = langRes.value;
     const activeDocs = store.getActiveDocuments(false).map((d) => {
       const headlines = resolveLocalizedHeadline(d, lang);
       return {
@@ -1383,7 +1766,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         b.alert_count - a.alert_count
     );
 
-    res.json({
+    return sendJsonWithEtag(req, res, {
       total_alerts: activeAlerts.length,
       high_severity_count: highSeverityCount,
       totals,
@@ -1397,7 +1780,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
   app.get("/v1/places/search", (req: Request, res: Response) => {
     const q = typeof req.query.q === "string" ? req.query.q : "";
-    const level = typeof req.query.level === "string" && req.query.level ? req.query.level : null;
+    const levelRes = parseOptionalEnum(req.query.level, VALID_ADMIN_LEVELS, "level");
+    if (levelRes.error) return res.status(400).json({ detail: levelRes.error });
+    const level = levelRes.value ?? null;
     const limitRaw = Number(req.query.limit ?? 10);
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(50, Math.floor(limitRaw))) : 10;
 
@@ -1511,7 +1896,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/v1/status", (req: Request, res: Response) => {
-    const lang = parseLang(req.query.lang);
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const lang = langRes.value;
     const activeDocs = store.getActiveDocuments(false).map((d) => {
       const headlines = resolveLocalizedHeadline(d, lang);
       return {
@@ -1538,7 +1925,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       source_snippet: r.source_snippet,
     }));
 
-    res.json({
+    return sendJsonWithEtag(req, res, {
       meta: {
         ...store.getMeta(),
         llm_providers: {
@@ -1567,13 +1954,59 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   // Protected ingestion mutation routes
-  app.post("/v1/ingest/poll", verifyIngestAuth, async (_req: Request, res: Response) => {
+  app.post("/v1/ingest/poll", verifyIngestAuth, async (req: Request, res: Response) => {
+    const rawSourceParam =
+      req.query.source_system ??
+      (req.body && typeof req.body === "object"
+        ? (req.body as { source_system?: unknown }).source_system
+        : undefined);
+    let sources: SourceSystem[] | undefined;
+    if (rawSourceParam !== undefined && rawSourceParam !== null && rawSourceParam !== "") {
+      const rawList = Array.isArray(rawSourceParam)
+        ? rawSourceParam
+        : typeof rawSourceParam === "string"
+          ? rawSourceParam.split(",")
+          : null;
+      if (!rawList) {
+        return res.status(400).json({ detail: "Invalid 'source_system' parameter." });
+      }
+      const validated: SourceSystem[] = [];
+      for (const entry of rawList) {
+        const cleaned = typeof entry === "string" ? entry.trim().toLowerCase() : "";
+        if (!cleaned) continue;
+        if (!VALID_SOURCES.has(cleaned as SourceSystem)) {
+          return res.status(400).json({
+            detail: `Invalid 'source_system' value '${String(entry)}'. Allowed values: ${[...VALID_SOURCES].join(", ")}.`,
+          });
+        }
+        if (!validated.includes(cleaned as SourceSystem)) {
+          validated.push(cleaned as SourceSystem);
+        }
+      }
+      if (validated.length > 0) {
+        sources = validated;
+      }
+    }
+
+    const rawMaxNew =
+      req.query.max_new_per_feed ??
+      (req.body && typeof req.body === "object"
+        ? (req.body as { max_new_per_feed?: unknown }).max_new_per_feed
+        : undefined);
+    const maxNewRes = parseOptionalIntRange(rawMaxNew, "max_new_per_feed", 1, 10);
+    if (maxNewRes.error) {
+      return res.status(400).json({ detail: maxNewRes.error });
+    }
+
     if (pollLock.inFlight) {
       return res.status(409).json({ detail: "A feed poll is already in progress." });
     }
     pollLock.inFlight = true;
     try {
-      const results = await runPoll(store, { cacheDir });
+      const pollOpts: Parameters<typeof pollOnce>[1] = { cacheDir };
+      if (sources) pollOpts.sources = sources;
+      if (maxNewRes.value !== undefined) pollOpts.maxNewPerFeed = maxNewRes.value;
+      const results = await runPoll(store, pollOpts);
       res.json({ status: "ok", feeds: results });
     } catch (err) {
       res.status(500).json({ detail: err instanceof Error ? err.message : String(err) });
@@ -1601,8 +2034,37 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       });
       res.json(result);
     } catch (err) {
-      res.status(500).json({ detail: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.startsWith("Extraction timestamp guard:") ||
+        msg.startsWith("Extraction quality guard:")
+      ) {
+        return res.status(422).json({ detail: msg });
+      }
+      res.status(500).json({ detail: msg });
     }
+  });
+
+  app.use("/v1", (_req: Request, res: Response) => {
+    return res.status(404).json({ detail: "Endpoint not found." });
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    if (
+      err instanceof SyntaxError &&
+      (err as { status?: unknown }).status === 400 &&
+      "body" in err
+    ) {
+      return res.status(400).json({ detail: "Malformed JSON request body." });
+    }
+    if ((err as { type?: string } | null)?.type === "entity.too.large") {
+      return res.status(413).json({ detail: "Request body exceeds maximum allowed size." });
+    }
+    console.error("[api] Unhandled server error:", err);
+    return res.status(500).json({ detail: "Internal server error." });
   });
 
   return app;

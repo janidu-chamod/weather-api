@@ -2,7 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import { load as loadHtml } from "cheerio";
 import { ingestReport, type IngestResult } from "./extractor.js";
-import { parseReportTimestamp } from "./places.js";
+import { detectRiverFloodBulletinInHydrology, parseReportTimestamp } from "./places.js";
 import type { DisasterStore } from "./store.js";
 import type { SourceSystem } from "./types.js";
 
@@ -107,7 +107,7 @@ export function resolveBulletinType(sourceSystem: SourceSystem, title: string, u
     return "drought_sitrep";
   }
   if (sourceSystem === "irrigation_hydrology") {
-    return "water_level_report";
+    return detectRiverFloodBulletinInHydrology(url, title) ?? "water_level_report";
   }
   if (sourceSystem === "meteo_tsunami") {
     return "tsunami_advisory";
@@ -141,10 +141,27 @@ export function selectUnseenBatch(
   unseen: FeedItem[],
   maxNew: number
 ): FeedItem[] {
-  const effectiveMax =
-    sourceSystem === "irrigation_hydrology" || sourceSystem === "meteo_tsunami"
-      ? Math.min(maxNew, 1)
-      : maxNew;
+  if (maxNew <= 0) {
+    return [];
+  }
+
+  if (sourceSystem === "irrigation_hydrology") {
+    const ordered = [...unseen].sort((a, b) => b.published_at.localeCompare(a.published_at));
+    const selected: FeedItem[] = [];
+    let waterLevelCount = 0;
+    for (const item of ordered) {
+      const typeKey = resolveBulletinType(sourceSystem, item.title, item.url) || "water_level_report";
+      if (typeKey === "water_level_report") {
+        if (waterLevelCount >= 1) continue;
+        waterLevelCount += 1;
+      }
+      selected.push(item);
+      if (selected.length >= maxNew) break;
+    }
+    return selected;
+  }
+
+  const effectiveMax = sourceSystem === "meteo_tsunami" ? Math.min(maxNew, 1) : maxNew;
 
   if (effectiveMax <= 0 || unseen.length <= effectiveMax) {
     return unseen;
@@ -236,6 +253,12 @@ function requestOnce(
           return reject(new FetchStatusError(status, targetUrl.toString()));
         }
 
+        const contentLength = Number(res.headers["content-length"]);
+        if (Number.isFinite(contentLength) && contentLength > MAX_PAYLOAD_BYTES) {
+          res.resume();
+          return reject(new Error(`Payload exceeds ${MAX_PAYLOAD_BYTES} bytes limit`));
+        }
+
         const chunks: Buffer[] = [];
         let totalBytes = 0;
         res.on("data", (chunk: Buffer) => {
@@ -289,7 +312,9 @@ export async function fetchDmcUrl(
         }
       } else if (
         err instanceof Error &&
-        (err.message.startsWith("Disallowed ") || err.message === "Too many redirects")
+        (err.message.startsWith("Disallowed ") ||
+          err.message === "Too many redirects" ||
+          err.message.startsWith("Payload exceeds "))
       ) {
         throw err;
       }
@@ -425,16 +450,21 @@ export async function checkFeeds(
     fetcher?: (url: string) => Promise<HttpResponsePayload>;
     sleepFn?: (ms: number) => Promise<void>;
     delayMs?: number;
+    sources?: SourceSystem[];
   } = {}
 ): Promise<Record<string, CheckFeedSummary>> {
   const fetcher = options.fetcher ?? ((url) => fetchDmcUrl(url, options.sleepFn));
   const sleepFn = options.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const delayMs = options.delayMs ?? REQUEST_DELAY_MS;
+  const targetFeeds =
+    options.sources && options.sources.length > 0
+      ? DMC_FEEDS.filter((f) => options.sources!.includes(f.source_system))
+      : DMC_FEEDS;
 
   const summary: Record<string, CheckFeedSummary> = {};
-  for (let idx = 0; idx < DMC_FEEDS.length; idx++) {
+  for (let idx = 0; idx < targetFeeds.length; idx++) {
     if (idx > 0 && delayMs > 0) await sleepFn(delayMs);
-    const feed = DMC_FEEDS[idx];
+    const feed = targetFeeds[idx];
     const info: CheckFeedSummary = { found: 0, new: [], error: null };
 
     try {
@@ -488,12 +518,17 @@ export async function pollOnce(
     delayMs?: number;
     maxNewPerFeed?: number;
     cacheDir?: string | null;
+    sources?: SourceSystem[];
   } = {}
 ): Promise<PollSourceReport[]> {
   const fetcher = options.fetcher ?? ((url) => fetchDmcUrl(url, options.sleepFn));
   const sleepFn = options.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const delayMs = options.delayMs ?? REQUEST_DELAY_MS;
   const maxNew = options.maxNewPerFeed ?? MAX_NEW_PER_FEED;
+  const targetFeeds =
+    options.sources && options.sources.length > 0
+      ? DMC_FEEDS.filter((f) => options.sources!.includes(f.source_system))
+      : DMC_FEEDS;
   const ingester =
     options.ingester ??
     ((s, opts) =>
@@ -508,8 +543,8 @@ export async function pollOnce(
   const reports: PollSourceReport[] = [];
   let globalAbortReason: string | null = null;
 
-  for (let idx = 0; idx < DMC_FEEDS.length; idx++) {
-    const feed = DMC_FEEDS[idx];
+  for (let idx = 0; idx < targetFeeds.length; idx++) {
+    const feed = targetFeeds[idx];
     const sourceSystem = feed.source_system;
 
     if (globalAbortReason) {
