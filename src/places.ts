@@ -101,9 +101,82 @@ export const PLACE_ALIASES: Record<string, string[]> = {
   nedunkerni: ["vavuniyanorth"],
   nedunkeny: ["vavuniyanorth"],
   nedunkenny: ["vavuniyanorth"],
+  nedunkerny: ["vavuniyanorth"],
   karaithuraipattu: ["maritimepattu"],
   maritimepaththu: ["maritimepattu"],
   muhudubadupattuwa: ["maritimepattu"],
+  // Island-wide DS office / town-name & official multi-word variants
+  avissawella: ["seethawaka"],
+  awissawella: ["seethawaka"],
+  hanwella: ["seethawaka"],
+  suriyawewa: ["sooriyawewa"],
+  kotte: ["srijayawardanapurakotte"],
+  jayawardenepurakotte: ["srijayawardanapurakotte"],
+  jayawardanapurakotte: ["srijayawardanapurakotte"],
+  srijayawardenepurakotte: ["srijayawardanapurakotte"],
+  baduraliya: ["palindanuwara"],
+  meegahatenna: ["walallawita"],
+  meegahathenna: ["walallawita"],
+  gampola: ["udapalatha"],
+  nawalapitiya: ["pasbagekorale"],
+  pasbage: ["pasbagekorale"],
+  galagedara: ["tumpane"],
+  katugastota: ["harispattuwa"],
+  pilimatalawa: ["yatinuwara"],
+  pilimathalawa: ["yatinuwara"],
+  teldeniya: ["medadumbara"],
+  theldeniya: ["medadumbara"],
+  menikhinna: ["pathadumbara"],
+  manikhinna: ["pathadumbara"],
+  kurunduwatta: ["gangaihalakorale"],
+  kurunduwatte: ["gangaihalakorale"],
+  gangawata: ["gangawatakorale"],
+  ambagamuwa: ["ambagamuwakorale"],
+  ginigathhena: ["ambagamuwakorale"],
+  ginigathena: ["ambagamuwakorale"],
+  rikillagaskada: ["hanguranketa"],
+  laggalapallegama: ["laggala"],
+  pallegama: ["laggala"],
+  ambangangakorale: ["ambanganga"],
+  gallegravets: ["galle4gravets"],
+  fourgravets: ["galle4gravets"],
+  welivitiya: ["welivitiyadivitura"],
+  divitura: ["welivitiyadivitura"],
+  divithura: ["welivitiyadivitura"],
+  bope: ["bopepoddala"],
+  poddala: ["bopepoddala"],
+  hiniduma: ["thawalama"],
+  kamburupitiya: ["kaburupitiya"],
+  deniyaya: ["kotapola"],
+  urubokka: ["pasgoda"],
+  matara4gravets: ["matarafourgravets"],
+  kuliyapitiya: ["kuliyapitiyaeast", "kuliyapitiyawest"],
+  hettipola: ["panduwasnuwarawest"],
+  mundalama: ["mundel"],
+  mundelama: ["mundel"],
+  meegahakivula: ["meegahakiula"],
+  dambagalla: ["madulla"],
+  anuradhapuraeast: ["nuwaragampalathaeast"],
+  anuradhapuracentral: ["nuwaragampalathacentral"],
+  hingurakgoda: ["higurakgoda"],
+  bakamuna: ["elahera"],
+  bakamoona: ["elahera"],
+  kaduruwela: ["thamankaduwa"],
+  aralaganwila: ["dimbulagala"],
+  kalmunaimuslim: ["kalmunai"],
+  kalmunaitamil: ["kalmunai"],
+  kalmunaikudy: ["kalmunai"],
+  eruvilpattu: ["manmunaisoutheruvilpattu"],
+  manmunaisouthanderuvilpattu: ["manmunaisoutheruvilpattu"],
+  sripura: ["padavisripura"],
+  tampalakamam: ["thambalagamuwa"],
+  thampalakamam: ["thambalagamuwa"],
+  serunuwara: ["seruvila"],
+  vavuniyasouthsinhala: ["vavuniyasouth"],
+  adampan: ["manthaiwest"],
+  pandiyankulam: ["manthaieast"],
+  mallavi: ["thunukkai"],
+  manalaru: ["welioya"],
 };
 
 // DS-only aliases whose target normalized_name collides with a district name
@@ -520,6 +593,23 @@ export function normalizeName(name: string): string {
   return withoutTrailingDigits.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+/**
+ * Collapses interchangeable Sri Lankan Sinhala/Tamil Romanization variants
+ * (oo/u, ee/i, aa/a, aspirated th/dh/kh/gh/ph/bh, w/v, and doubled consonants)
+ * so spellings like Suriyawewa/Sooriyawewa or Padawiya/Padaviya match cleanly.
+ */
+export function canonicalizeSlSpelling(norm: string): string {
+  return norm
+    .replace(/oo/g, "u")
+    .replace(/ee/g, "i")
+    .replace(/aa/g, "a")
+    .replace(/ii/g, "i")
+    .replace(/uu/g, "u")
+    .replace(/([tdkgpb])h/g, "$1")
+    .replace(/w/g, "v")
+    .replace(/([a-z])\1+/g, "$1");
+}
+
 export function extractParenNorms(name: string): string[] {
   const results: string[] = [];
   for (const match of name.matchAll(/\(([^)]+)\)/g)) {
@@ -920,10 +1010,13 @@ export function resolvePlacesByName(
 
   if (allowedLevels.length === 1 && allowedLevels[0] === "ds_division" && parentDistrict) {
     const normParent = normalizeName(parentDistrict);
+    const canonParent = canonicalizeSlSpelling(normParent);
     const parentTargets = new Set<string>([normParent, ...(PLACE_ALIASES[normParent] || [])]);
-    const scoped = candidates.filter(
-      (p) => p.district_name && parentTargets.has(normalizeName(p.district_name))
-    );
+    const scoped = candidates.filter((p) => {
+      if (!p.district_name) return false;
+      const distNorm = normalizeName(p.district_name);
+      return parentTargets.has(distNorm) || canonicalizeSlSpelling(distNorm) === canonParent;
+    });
     if (scoped.length > 0) {
       candidates = scoped;
     }
@@ -994,6 +1087,22 @@ export function resolvePlacesByName(
           (p) => p.admin_level === "ds_division" && capitalTargets.includes(p.normalized_name)
         );
         if (matched.length > 0) return matched;
+      }
+    }
+  }
+
+  // Sri Lankan phonetic spelling match (oo/u, ee/i, th/t, w/v, double letters)
+  const canonTarget = canonicalizeSlSpelling(normTarget);
+  if (canonTarget.length >= 4) {
+    for (const level of allowedLevels) {
+      for (const p of candidates) {
+        if (p.admin_level !== level) continue;
+        if (
+          canonicalizeSlSpelling(p.normalized_name) === canonTarget ||
+          extractParenNorms(p.name_en).some((pn) => canonicalizeSlSpelling(pn) === canonTarget)
+        ) {
+          return [p];
+        }
       }
     }
   }

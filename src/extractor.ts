@@ -11,6 +11,7 @@ import {
 } from "./feeds/prompts.js";
 import { extractPdfText } from "./pdf.js";
 import {
+  canonicalizeSlSpelling,
   DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
   expandRiverBasinTargets,
@@ -598,9 +599,16 @@ function snippetMatchesLocation(
     }
   }
 
+  const canonSnip = canonicalizeSlSpelling(normSnip);
   for (const cand of candidates) {
     if (cleanSnip.includes(cand) || normSnip.includes(cand)) {
       return true;
+    }
+    if (cand.length >= 4) {
+      const canonCand = canonicalizeSlSpelling(normalizeName(cand));
+      if (canonCand.length >= 4 && canonSnip.includes(canonCand)) {
+        return true;
+      }
     }
   }
   return false;

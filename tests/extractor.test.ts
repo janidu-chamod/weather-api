@@ -29,6 +29,7 @@ import {
   stripLegacyFontNoise,
 } from "../src/pdf.js";
 import {
+  canonicalizeSlSpelling,
   DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
   extractIssuedFromText,
@@ -3279,6 +3280,120 @@ test("deterministic hydrology/tsunami/flood parsers emit clean localized SI/TA h
     store.documents[0].headline_summary_ta,
     "இடி மின்னலுடன் கூடிய மழை மற்றும் மின்னல் எச்சரிக்கை."
   );
+});
+
+test("Sri Lankan phonetic matcher, island-wide DS town aliases, zero gazetteer collisions, and Padaw iya snippet verification", async () => {
+  const seedRaw = fs.readFileSync(path.resolve("data/disaster-data.json"), "utf-8");
+  const seed = JSON.parse(seedRaw) as SeedDataset;
+  const places = seed.places;
+
+  // 1. Zero canonicalizeSlSpelling collisions across the entire real Sri Lanka gazetteer (same admin_level)
+  const seen = new Map<string, string>();
+  for (const p of places) {
+    const key = `${p.admin_level}:${canonicalizeSlSpelling(p.normalized_name)}`;
+    assert.equal(
+      seen.has(key),
+      false,
+      `Unexpected canonicalizeSlSpelling collision: ${seen.get(key)} vs ${p.name_en} (${key})`
+    );
+    seen.set(key, p.name_en);
+  }
+
+  // 2. Doc #104 rejects (Avissawella, Suriyawewa) + island-wide DS town-name & phonetic variants
+  const dsCases: Array<[string, string | null, string[]]> = [
+    ["Avissawella", "Colombo", ["seethawaka"]],
+    ["Hanwella", "Colombo", ["seethawaka"]],
+    ["Suriyawewa", "Hambantota", ["sooriyawewa"]],
+    ["Wiraketiya", "Hambantota", ["weeraketiya"]],
+    ["Kotte", "Colombo", ["srijayawardanapurakotte"]],
+    ["Baduraliya", "Kalutara", ["palindanuwara"]],
+    ["Gampola", "Kandy", ["udapalatha"]],
+    ["Nawalapitiya", "Kandy", ["pasbagekorale"]],
+    ["Ambagamuwa", "Nuwara Eliya", ["ambagamuwakorale"]],
+    ["Ginigathhena", "Nuwara Eliya", ["ambagamuwakorale"]],
+    ["Laggala-Pallegama", "Matale", ["laggala"]],
+    ["Ambanganga Korale", "Matale", ["ambanganga"]],
+    ["Kamburupitiya", "Matara", ["kaburupitiya"]],
+    ["Deniyaya", "Matara", ["kotapola"]],
+    ["Kuliyapitiya", "Kurunegala", ["kuliyapitiyaeast", "kuliyapitiyawest"]],
+    ["Hingurakgoda", "Polonnaruwa", ["higurakgoda"]],
+    ["Bakamuna", "Polonnaruwa", ["elahera"]],
+    ["Kalmunai Muslim", "Ampara", ["kalmunai"]],
+    // Phonetic variants without explicit alias entries
+    ["Ridimaliyadda", "Badulla", ["rideemaliyadda"]],
+    ["Akmimana", "Galle", ["akmeemana"]],
+    ["Tambuttegama", "Anuradhapura", ["thambuththegama"]],
+    ["Wanathawilluwa", "Puttalam", ["vanathavilluwa"]],
+    ["Sewanagala", "Monaragala", ["sevanagala"]],
+    ["Sithawaka", "Colombo", ["seethawaka"]],
+    ["Padawiya", "Anuradhapura", ["padaviya"]],
+  ];
+  for (const [rawName, district, expectedNorms] of dsCases) {
+    const matched = resolvePlacesByName(places, rawName, ["ds_division"], district, 85);
+    assert.deepEqual(
+      matched.map((p) => p.normalized_name).sort(),
+      [...expectedNorms].sort(),
+      `Failed DS resolution for '${rawName}' (${district})`
+    );
+  }
+
+  // 3. Line-wrapped + Romanized snippet ('Anuradhapura | Padaw iya') verifies Padaviya as 'verified'
+  const store = new DisasterStore(
+    {
+      places: places.filter(
+        (p) =>
+          p.normalized_name === "northcentral" ||
+          p.normalized_name === "anuradhapura" ||
+          p.normalized_name === "padaviya"
+      ),
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+  const nowSlst = new Date(Date.now() + 5.5 * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "heavy_rain_advisory",
+    sourceUrl: "https://www.dmc.gov.lk/padawiya-wrap-test.pdf",
+    rawText: "Anuradhapura | Padaw iya",
+    report: {
+      issued_at: nowSlst,
+      expires_at: null,
+      bulletin_type: "heavy_rain_advisory",
+      headline_summary: "Heavy rain warning issued for Anuradhapura district.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Padaviya",
+          parent_district: "Anuradhapura",
+          admin_level: "ds_division",
+          hazard: "heavy_rain",
+          severity: "low",
+          native_level: "Amber",
+          reason: "Heavy rainfall expected.",
+          source_snippet: "Anuradhapura | Padaw iya",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(store.alerts.length, 1);
+  assert.equal(store.alerts[0].ds_name, "Padaviya");
+  assert.equal(store.alerts[0].verification_status, "verified");
 });
 
 
