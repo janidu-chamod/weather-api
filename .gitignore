@@ -21,6 +21,9 @@ data/cache/
 data/*.geojson
 !data/disaster-data.json
 
+# Private architecture notes (local only)
+architecture/
+
 # Tooling, logs & OS files
 .aistudio/
 public/assets/aistudio/
