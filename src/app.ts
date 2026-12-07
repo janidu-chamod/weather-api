@@ -360,6 +360,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (!fs.existsSync(indexFile)) {
       return res.json({ service: "Sri Lanka Disaster & Weather Alerts API", docs: "/docs" });
     }
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     return res.sendFile(indexFile);
   });
 

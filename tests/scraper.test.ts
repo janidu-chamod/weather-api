@@ -6,6 +6,8 @@ import {
   extractPdfLinks,
   fetchDmcUrl,
   isGlobalQuotaOrKeyError,
+  isImagePayload,
+  isNonPdfAssetUrl,
   pollOnce,
   resolveBulletinType,
   selectUnseenBatch,
@@ -398,3 +400,66 @@ test("irrigation_hydrology classifies misfiled river flood bulletins and selectU
   assert.equal(polled.length, 1);
   assert.equal(polled[0].source_system, "nbro_landslide");
 });
+
+test("extractPdfLinks skips image uploads and pollOnce handles extensionless image payloads without degrading feed", async () => {
+  assert.equal(isNonPdfAssetUrl("/images/dmcreports/Water_level_&_Rainfall_2026__1796660687.jpg"), true);
+  assert.equal(isNonPdfAssetUrl("/images/dmcreports/report.PNG?v=1"), true);
+  assert.equal(isNonPdfAssetUrl("/images/dmcreports/Water_level_&_Rainfall_2026__1796671515.pdf"), false);
+  assert.equal(isNonPdfAssetUrl("/index.php?option=com_dmcreports&task=download&id=99"), false);
+
+  const jpegBuf = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  assert.equal(isImagePayload(jpegBuf), true);
+  assert.equal(isImagePayload(pngBuf), true);
+  assert.equal(isImagePayload(Buffer.from("<html>error</html>")), false);
+
+  const htmlWithJpg = `
+    <table class="mtable">
+      <tr class="mhead"><th>Title</th><th>Date</th><th>Time</th><th>Download</th></tr>
+      <tr>
+        <td>water level</td>
+        <td>2026-12-07</td>
+        <td>21:30</td>
+        <td><a href="/images/dmcreports/Water_level_&_Rainfall_2026__1796660687.jpg">Download</a></td>
+      </tr>
+      <tr>
+        <td>Water Level</td>
+        <td>2026-12-07</td>
+        <td>18:30</td>
+        <td><a href="/images/dmcreports/Water_level_&_Rainfall_2026__1796649049.pdf">Download</a></td>
+      </tr>
+    </table>
+  `;
+  const items = extractPdfLinks(htmlWithJpg);
+  assert.equal(items.length, 1);
+  assert.match(items[0].url, /1796649049\.pdf$/);
+
+  const store = makeEmptyStore();
+  const extensionlessImageFeed = `
+    <table class="mtable">
+      <tr class="mhead"><th>Title</th><th>Date</th><th>Time</th><th>Download</th></tr>
+      <tr>
+        <td>water level</td>
+        <td>2026-12-07</td>
+        <td>21:30</td>
+        <td><a href="/index.php?option=com_dmcreports&task=download&id=404">Download</a></td>
+      </tr>
+    </table>
+  `;
+  const results = await pollOnce(store, {
+    delayMs: 0,
+    sources: ["irrigation_hydrology"],
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=6")) {
+        return { status: 200, text: extensionlessImageFeed, buffer: Buffer.from(extensionlessImageFeed) };
+      }
+      return { status: 200, text: "", buffer: jpegBuf };
+    },
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].status, "live");
+  assert.equal(results[0].skipped, 1);
+  assert.equal(results[0].error, null);
+  assert.equal(store.isUrlInBackoff("https://www.dmc.gov.lk/index.php?option=com_dmcreports&task=download&id=404"), true);
+});
+

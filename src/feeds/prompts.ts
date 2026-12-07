@@ -227,9 +227,26 @@ function stripTablesBlock(page: string): string {
   return page.split("[STRUCTURED TABLES]")[0].trim();
 }
 
+function stripNonEnglishLinesWhenBilingual(text: string): string {
+  const enChars = (text.match(/[A-Za-z]/g) || []).length;
+  const nonEnChars = (text.match(/[\u0D80-\u0DFF\u0B80-\u0BFF]/g) || []).length;
+  if (enChars < 120 || nonEnChars < 20) return text;
+  const filtered = text
+    .split("\n")
+    .filter((line) => {
+      const lineNonEn = (line.match(/[\u0D80-\u0DFF\u0B80-\u0BFF]/g) || []).length;
+      const lineEn = (line.match(/[A-Za-z]/g) || []).length;
+      return !(lineNonEn >= 10 && lineEn < 8);
+    })
+    .join("\n")
+    .trim();
+  return filtered || text;
+}
+
 function prepareMeteoPages(rawText: string, stripAllTables: boolean): string {
   if (!rawText.includes("--- PAGE BREAK ---")) {
-    return stripAllTables ? stripTablesBlock(rawText) : rawText;
+    const single = stripAllTables ? stripTablesBlock(rawText) : rawText;
+    return stripNonEnglishLinesWhenBilingual(single);
   }
 
   const pages = rawText.split(/\n?--- PAGE BREAK ---\n?/);
@@ -239,6 +256,7 @@ function prepareMeteoPages(rawText: string, stripAllTables: boolean): string {
     const plain = stripTablesBlock(page);
     const siChars = (plain.match(/[\u0D80-\u0DFF]/g) || []).length;
     const taChars = (plain.match(/[\u0B80-\u0BFF]/g) || []).length;
+    const enChars = (plain.match(/[A-Za-z]/g) || []).length;
     const hasEnglishHeader =
       /(?:Department of Meteorology|Natural Hazards Early Warning Centre|GENERAL WEATHER FORECAST|SPECIAL WEATHER BULLETIN|WEATHER FORECAST FOR|Areas likely affected|Issued at|Weather Forecast for Main Cities|District\s+DS\s+Division|All DSs|Divisional Secretariat)/i.test(
         plain
@@ -252,14 +270,18 @@ function prepareMeteoPages(rawText: string, stripAllTables: boolean): string {
       );
 
     // Keep English forecast/warning pages including multi-page District/DS Division continuations;
-    // omit non-English pages whenever English pages exist so broken PDF glyphs never bias SI/TA translations.
-    const isNonEnglishOnlyPage = (siChars >= 40 || taChars >= 40) && !hasEnglishHeader;
+    // omit non-English pages (including Sinhala/Tamil pages that only repeat the English letterhead)
+    // so broken PDF glyphs never bloat tokens or bias SI/TA translations.
+    const isNonEnglishOnlyPage =
+      (siChars >= 40 || taChars >= 40) &&
+      (!hasEnglishHeader || (siChars + taChars > enChars * 2 && enChars < 300));
     if (isBoilerplateOnly || isNonEnglishOnlyPage) {
       continue;
     }
 
     if (hasEnglishHeader || /[A-Za-z]{4,}/.test(plain)) {
-      keptPages.push(stripAllTables ? plain : page.trim());
+      const content = stripAllTables ? plain : page.trim();
+      keptPages.push(stripNonEnglishLinesWhenBilingual(content));
     }
   }
 

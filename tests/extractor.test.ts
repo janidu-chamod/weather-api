@@ -11,6 +11,7 @@ import {
   getGeminiApiKey,
   getGeminiFallbackModel,
   getGeminiModel,
+  getGeminiRequestTimeoutMs,
   getThinkingConfigForModel,
   ingestReport,
   isGeminiModelUnavailableError,
@@ -3668,7 +3669,63 @@ test("Gemini overload failover helpers, hardened webhook IP validation, and safe
     }).success,
     true
   );
+
+  // AbortError / deadline exceeded detection and adaptive timeout config
+  const abortErr = new Error("The operation was aborted");
+  abortErr.name = "AbortError";
+  assert.equal(isGeminiOverloadedError(abortErr), true);
+  assert.equal(isGeminiOverloadedError(new Error("504 Deadline Exceeded")), true);
+
+  const prevTimeout = process.env.GEMINI_REQUEST_TIMEOUT_MS;
+  const prevVercel = process.env.VERCEL;
+  try {
+    delete process.env.GEMINI_REQUEST_TIMEOUT_MS;
+    delete process.env.VERCEL;
+    assert.equal(getGeminiRequestTimeoutMs(false), 75_000);
+    assert.equal(getGeminiRequestTimeoutMs(true), 90_000);
+
+    process.env.VERCEL = "1";
+    assert.equal(getGeminiRequestTimeoutMs(false), 25_000);
+
+    process.env.GEMINI_REQUEST_TIMEOUT_MS = "42000";
+    assert.equal(getGeminiRequestTimeoutMs(false), 42_000);
+  } finally {
+    if (prevTimeout === undefined) delete process.env.GEMINI_REQUEST_TIMEOUT_MS;
+    else process.env.GEMINI_REQUEST_TIMEOUT_MS = prevTimeout;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+  }
+
+  // Bilingual Weather Report prompt trimming strips Sinhala-only pages repeating the English letterhead
+  const bilingualWeatherReport = [
+    [
+      "ශ්‍රී ලංකාව සඳහා සාමාන්‍යය කාලගුණ අන්‍ාවැකිය",
+      "GENERAL WEATHER FORECAST FOR SRI LANKA",
+      "Issued by Forecasting Division, National Meteorological Centre",
+      "දමම පද්ධතිය ඉදිරි පැය 24 තුළ තවදුරටත් වර්ධන්‍ය දවමින් වැසි තත්ත්වය බලාදපාදරාත්තු දේ.",
+      "Issued at 4.00 p.m. on 07 December 2026",
+      "Heavy falls above 100 mm are likely at some places in Eastern, Central, Uva and Southern provinces during the next 36 hours.",
+    ].join("\n"),
+    [
+      "ශ්‍රී ලංකාව සඳහා සාමාන්‍යය කාලගුණ අන්‍ාවැකිය",
+      "GENERAL WEATHER FORECAST FOR SRI LANKA",
+      "Issued by Forecasting Division, National Meteorological Centre",
+      "ඉදිරි පැය 24 ට දිවයින්‍ වටා වන්‍ මුහුදු ප්‍රදද්ශ සඳහා කාලගුණ අන්‍ාවැකිය ".repeat(12),
+    ].join("\n"),
+    [
+      "GENERAL WEATHER FORECAST FOR SRI LANKA",
+      "WEATHER FORECAST FOR SEA AREAS AROUND THE ISLAND DURING NEXT 24 HOURS",
+      "The low-pressure area intensified into a Depression about 300km southeast of Hambantota.",
+    ].join("\n"),
+  ].join("\n--- PAGE BREAK ---\n");
+
+  const trimmed = preparePromptText(bilingualWeatherReport, "meteo_advisory", "general_forecast");
+  assert.equal(trimmed.includes("Heavy falls above 100 mm"), true);
+  assert.equal(trimmed.includes("WEATHER FORECAST FOR SEA AREAS"), true);
+  assert.equal(trimmed.includes("මුහුදු ප්‍රදද්ශ සඳහා"), false);
+  assert.equal(trimmed.includes("දමම පද්ධතිය"), false);
 });
+
 
 
 

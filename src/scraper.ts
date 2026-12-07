@@ -335,7 +335,73 @@ function isNonEnglish(title: string, href: string): boolean {
   return NON_ENGLISH_MARKERS.some((marker) => haystack.includes(marker));
 }
 
+const NON_PDF_EXTENSIONS = new Set([
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".svg",
+  ".tif",
+  ".tiff",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".ppt",
+  ".pptx",
+  ".zip",
+  ".rar",
+  ".7z",
+  ".mp4",
+  ".mp3",
+  ".csv",
+  ".txt",
+  ".html",
+  ".htm",
+]);
+
+export function isNonPdfAssetUrl(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  try {
+    const pathname = new URL(trimmed, BASE_URL).pathname.toLowerCase();
+    const lastSegment = pathname.split("/").pop() || "";
+    const dotIdx = lastSegment.lastIndexOf(".");
+    if (dotIdx === -1) return false;
+    const ext = lastSegment.slice(dotIdx);
+    return NON_PDF_EXTENSIONS.has(ext);
+  } catch {
+    const clean = trimmed.split(/[?#]/)[0].toLowerCase();
+    for (const ext of NON_PDF_EXTENSIONS) {
+      if (clean.endsWith(ext)) return true;
+    }
+    return false;
+  }
+}
+
+export function isImagePayload(buffer: Buffer): boolean {
+  if (buffer.length < 4) return false;
+  // JPEG (FF D8 FF)
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true;
+  // PNG (89 50 4E 47)
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return true;
+  // GIF (47 49 46 38)
+  if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38) return true;
+  // WEBP (RIFF....WEBP)
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isValidDownloadLink(href: string, anchorText: string): boolean {
+  if (isNonPdfAssetUrl(href)) return false;
   const lowerHref = href.trim().toLowerCase();
   const lowerText = anchorText.trim().toLowerCase();
   return (
@@ -636,6 +702,16 @@ export async function pollOnce(
           const pdfResp = await fetcher(item.url);
           const trimmedHead = pdfResp.buffer.subarray(0, 16).toString("utf-8").trimStart();
           if (!trimmedHead.startsWith("%PDF")) {
+            if (isImagePayload(pdfResp.buffer)) {
+              console.info(
+                `[scraper] [${sourceSystem}] Skipping non-PDF image upload '${item.title}' (${item.url})`
+              );
+              await store.withWriteLock(() => {
+                store.recordFailedUrl(item.url, "Skipped non-PDF image upload");
+              });
+              report.skipped += 1;
+              continue;
+            }
             throw new Error("Downloaded payload is not a valid PDF");
           }
           const bulletinType = resolveBulletinType(sourceSystem, item.title, item.url);

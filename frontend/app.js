@@ -55,10 +55,63 @@ function initMap() {
     return;
   }
   state.map = L.map("map").setView([7.8731, 80.7718], 8);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 18,
-    attribution: "&copy; OpenStreetMap contributors",
-  }).addTo(state.map);
+  const labelsPane = state.map.createPane("labels");
+  labelsPane.style.zIndex = "450";
+  labelsPane.style.pointerEvents = "none";
+  const tileProviders = [
+    {
+      layers: [
+        {
+          url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+          options: {
+            maxZoom: 16,
+            attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors",
+          },
+        },
+        {
+          url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+          options: {
+            maxZoom: 16,
+            pane: "labels",
+          },
+        },
+      ],
+    },
+    {
+      layers: [
+        {
+          url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+          options: {
+            maxZoom: 18,
+            attribution: "Tiles &copy; Esri",
+          },
+        },
+      ],
+    },
+  ];
+  let providerIdx = 0;
+  let activeTileLayers = [];
+  const mountTileProvider = (idx) => {
+    activeTileLayers.forEach((layer) => state.map.removeLayer(layer));
+    activeTileLayers = [];
+    const provider = tileProviders[idx];
+    let errorCount = 0;
+    provider.layers.forEach((cfg, layerIdx) => {
+      const layer = L.tileLayer(cfg.url, cfg.options);
+      if (layerIdx === 0) {
+        layer.on("tileerror", () => {
+          errorCount += 1;
+          if (errorCount >= 3 && providerIdx + 1 < tileProviders.length) {
+            providerIdx += 1;
+            mountTileProvider(providerIdx);
+          }
+        });
+      }
+      layer.addTo(state.map);
+      activeTileLayers.push(layer);
+    });
+  };
+  mountTileProvider(providerIdx);
 
   state.geoLayer = L.geoJSON([], {
     style: (feature) => {

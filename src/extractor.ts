@@ -68,8 +68,21 @@ const LLM_MAX_ATTEMPTS = 3;
 const LLM_RETRY_BACKOFF_MS = 2000;
 const LLM_RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 const MAX_OPENROUTER_MODELS_PER_CALL = 6;
-const GEMINI_REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_GEMINI_PRIMARY_TIMEOUT_MS = 75_000;
+const DEFAULT_GEMINI_FALLBACK_TIMEOUT_MS = 90_000;
+const VERCEL_GEMINI_TIMEOUT_MS = 25_000;
 export { DEFAULT_ALERT_TTL_HOURS };
+
+export function getGeminiRequestTimeoutMs(isFallback = false): number {
+  const configured = Number((process.env.GEMINI_REQUEST_TIMEOUT_MS || "").trim());
+  if (Number.isFinite(configured) && configured >= 5_000) {
+    return Math.floor(configured);
+  }
+  if (process.env.VERCEL === "1") {
+    return VERCEL_GEMINI_TIMEOUT_MS;
+  }
+  return isFallback ? DEFAULT_GEMINI_FALLBACK_TIMEOUT_MS : DEFAULT_GEMINI_PRIMARY_TIMEOUT_MS;
+}
 
 function addHoursUtc(utcTimestamp: string, hours: number): string | null {
   const ms = Date.parse(utcTimestamp.replace(" ", "T") + (utcTimestamp.endsWith("Z") ? "" : "Z"));
@@ -967,13 +980,17 @@ export function isGeminiOverloadedError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const status = (err as { status?: number; code?: number }).status ?? (err as { code?: number }).code;
   if (status === 503 || status === 504) return true;
+  const name = String((err as { name?: string }).name || "").toLowerCase();
+  if (name === "aborterror") return true;
   const msg = String((err as { message?: string }).message || "").toLowerCase();
   return (
     /\b(?:503|504)\b/.test(msg) ||
     msg.includes("unavailable") ||
     msg.includes("high demand") ||
     msg.includes("overloaded") ||
-    msg.includes("timed out")
+    msg.includes("timed out") ||
+    msg.includes("deadline exceeded") ||
+    msg.includes("aborted")
   );
 }
 
@@ -987,27 +1004,39 @@ async function generateGeminiJsonWithFallback(
   systemInstruction: string
 ): Promise<ExtractedReport> {
   const primaryModel = getGeminiModel();
-  const callModel = async (modelName: string) => {
+  const callModel = async (modelName: string, isFallback: boolean) => {
     const thinkingConfig = getThinkingConfigForModel(modelName);
+    const timeoutMs = getGeminiRequestTimeoutMs(isFallback);
     return await callWithRetry(async () => {
+      const controller = new AbortController();
+      let timedOut = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
-          ai.models.generateContent({
-            model: modelName,
-            contents,
-            config: {
-              systemInstruction,
-              responseMimeType: "application/json",
-              responseSchema: GEMINI_RESPONSE_SCHEMA,
-              ...(thinkingConfig ? { thinkingConfig } : {}),
-            },
-          }),
+          ai.models
+            .generateContent({
+              model: modelName,
+              contents,
+              config: {
+                systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema: GEMINI_RESPONSE_SCHEMA,
+                abortSignal: controller.signal,
+                ...(thinkingConfig ? { thinkingConfig } : {}),
+              },
+            })
+            .catch((err) => {
+              if (timedOut) {
+                throw new Error(`Gemini request timed out after ${timeoutMs}ms`);
+              }
+              throw err;
+            }),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error(`Gemini request timed out after ${GEMINI_REQUEST_TIMEOUT_MS}ms`)),
-              GEMINI_REQUEST_TIMEOUT_MS
-            );
+            timer = setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+              reject(new Error(`Gemini request timed out after ${timeoutMs}ms`));
+            }, timeoutMs);
           }),
         ]);
       } finally {
@@ -1018,7 +1047,7 @@ async function generateGeminiJsonWithFallback(
 
   let response;
   try {
-    response = await callModel(primaryModel);
+    response = await callModel(primaryModel, false);
   } catch (err) {
     const fallbackModel = getGeminiFallbackModel(primaryModel);
     const shouldFallback =
@@ -1028,7 +1057,7 @@ async function generateGeminiJsonWithFallback(
       console.warn(
         `[extractor] Gemini model '${primaryModel}' failed (${err instanceof Error ? err.message : String(err)}); falling back to '${fallbackModel}'.`
       );
-      response = await callModel(fallbackModel);
+      response = await callModel(fallbackModel, true);
     } else {
       throw err;
     }
@@ -1103,7 +1132,10 @@ export async function extractReportFromPdf(
     try {
       return await extractWithGemini(promptConfig.preparedText, sourceSystem, llmOpts);
     } catch (err) {
-      if (configured === "auto" && getOpenrouterApiKey()) {
+      const canFallbackToOpenRouter =
+        Boolean(getOpenrouterApiKey()) &&
+        (configured === "auto" || isGeminiOverloadedError(err) || isRetryableLlmError(err));
+      if (canFallbackToOpenRouter) {
         console.warn("[extractor] Gemini extraction failed; falling back to OpenRouter", err);
         return await extractWithOpenRouter(promptConfig.preparedText, sourceSystem, llmOpts);
       }
