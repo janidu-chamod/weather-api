@@ -345,18 +345,32 @@ test("Vercel serverless entrypoint api/index.ts serves dashboard, static assets,
 
       const indexResp = await fetch(`${base}/`);
       assert.equal(indexResp.status, 200);
-      assert.match(await indexResp.text(), /Sri Lanka Disaster/);
+      const indexHtml = await indexResp.text();
+      assert.match(indexHtml, /Sri Lanka Disaster/);
+      assert.match(indexHtml, /href="\/static\/images\/sri-lanka\.png"/);
 
       const mapResp = await fetch(`${base}/map`);
       assert.equal(mapResp.status, 200);
-      assert.match(await mapResp.text(), /Live Situation Map/);
+      const mapHtml = await mapResp.text();
+      assert.match(mapHtml, /Live Situation Map/);
+      assert.match(mapHtml, /href="\/static\/images\/sri-lanka\.png"/);
 
       const docsResp = await fetch(`${base}/docs`);
       assert.equal(docsResp.status, 200);
-      assert.match(await docsResp.text(), /@scalar\/api-reference/);
+      const docsHtml = await docsResp.text();
+      assert.match(docsHtml, /@scalar\/api-reference/);
+      assert.match(docsHtml, /href="\/static\/images\/sri-lanka\.png"/);
 
       const staticResp = await fetch(`${base}/static/styles.css`);
       assert.equal(staticResp.status, 200);
+
+      const iconStaticResp = await fetch(`${base}/static/images/sri-lanka.png`);
+      assert.equal(iconStaticResp.status, 200);
+      assert.match(iconStaticResp.headers.get("content-type") || "", /^image\/png/);
+
+      const faviconResp = await fetch(`${base}/favicon.ico`);
+      assert.equal(faviconResp.status, 200);
+      assert.match(faviconResp.headers.get("content-type") || "", /^image\/png/);
 
       const health = await fetch(`${base}/health`).then((r) => r.json());
       assert.equal(health.status, "ok");
