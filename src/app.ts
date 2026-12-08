@@ -512,7 +512,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           DatasetMeta: {
             type: "object",
             properties: {
-              data_status: { type: "string", enum: ["live", "degraded", "empty"], example: "live" },
+              data_status: { type: "string", enum: ["live", "degraded", "seeded_or_local"], example: "live" },
               sources: {
                 type: "object",
                 additionalProperties: {
@@ -530,10 +530,44 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           AlertsListResponse: {
             type: "object",
             properties: {
+              query: {
+                type: "object",
+                properties: {
+                  type: { type: "string", example: "filtered" },
+                  hazard: { type: "string", nullable: true },
+                  severity: { type: "string", nullable: true },
+                  source_system: { type: "string", nullable: true },
+                  bulletin_type: { type: "string", nullable: true },
+                  admin_level: { type: "string", nullable: true },
+                  district: { type: "string", nullable: true },
+                  province: { type: "string", nullable: true },
+                  p_code: { type: "string", nullable: true },
+                  since: { type: "string", format: "date-time", nullable: true },
+                  verification_status: { type: "string", nullable: true },
+                  include_expired: { type: "boolean", example: false },
+                  include_unverified: { type: "boolean", example: false },
+                  limit: { type: "integer", nullable: true, example: 20 },
+                  offset: { type: "integer", example: 0 },
+                },
+              },
+              alert_count: { type: "integer", example: 20 },
               total_count: { type: "integer", example: 72 },
-              returned_count: { type: "integer", example: 20 },
-              limit: { type: "integer", nullable: true, example: 20 },
-              offset: { type: "integer", example: 0 },
+              has_more: { type: "boolean", example: true },
+              alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          AllHighAlertsResponse: {
+            type: "object",
+            properties: {
+              query: {
+                type: "object",
+                properties: {
+                  type: { type: "string", example: "all" },
+                  severity_filter: { type: "string", example: "high" },
+                },
+              },
+              alert_count: { type: "integer", example: 14 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
             },
@@ -564,7 +598,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                     items: {
                       type: "object",
                       properties: {
-                        p_code: { type: "string", example: "RB_KELANI" },
+                        p_code: { type: "string", example: "LK-RIV-KELANI" },
                         name: { type: "string", example: "Kelani Ganga" },
                       },
                     },
@@ -574,6 +608,32 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               has_active_warning: { type: "boolean", example: true },
               alert_count: { type: "integer", example: 2 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          DocumentItem: {
+            type: "object",
+            properties: {
+              id: { type: "integer", example: 42 },
+              source_system: { type: "string", enum: sourceEnum, example: "nbro_landslide" },
+              bulletin_type: { type: "string", example: "landslide_ew" },
+              scope_key: { type: "string", nullable: true, example: null },
+              source_url: { type: "string", nullable: true },
+              issued_at: { type: "string", format: "date-time" },
+              expires_at: { type: "string", format: "date-time", nullable: true },
+              is_superseded: { type: "boolean", example: false },
+              alert_count: { type: "integer", example: 12 },
+              high_severity_count: { type: "integer", example: 4 },
+              headline_summary: { type: "string", nullable: true },
+              headline_summary_si: { type: "string", nullable: true },
+              headline_summary_ta: { type: "string", nullable: true },
+            },
+          },
+          DocumentsResponse: {
+            type: "object",
+            properties: {
+              document_count: { type: "integer", example: 6 },
+              documents: { type: "array", items: { $ref: "#/components/schemas/DocumentItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
             },
           },
@@ -605,6 +665,20 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   },
                 },
               },
+              by_district: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    district: { type: "string", example: "Badulla" },
+                    province: { type: "string", example: "Uva" },
+                    alert_count: { type: "integer", example: 8 },
+                    high_count: { type: "integer", example: 3 },
+                    affected_families: { type: "integer", example: 42 },
+                    deaths: { type: "integer", example: 0 },
+                  },
+                },
+              },
               totals: {
                 type: "object",
                 properties: {
@@ -618,6 +692,113 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   safety_centers: { type: "integer", example: 1 },
                 },
               },
+              active_documents: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "integer" },
+                    source_system: { type: "string", enum: sourceEnum },
+                    bulletin_type: { type: "string" },
+                    issued_at: { type: "string", format: "date-time" },
+                    expires_at: { type: "string", format: "date-time", nullable: true },
+                    headline_summary: { type: "string", nullable: true },
+                    headline_summary_si: { type: "string", nullable: true },
+                    headline_summary_ta: { type: "string", nullable: true },
+                    source_url: { type: "string", nullable: true },
+                  },
+                },
+              },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          StatusResponse: {
+            type: "object",
+            properties: {
+              meta: {
+                allOf: [
+                  { $ref: "#/components/schemas/DatasetMeta" },
+                  {
+                    type: "object",
+                    properties: {
+                      llm_providers: {
+                        type: "object",
+                        properties: {
+                          mode: { type: "string", example: "auto" },
+                          gemini: { type: "boolean", example: true },
+                          gemini_model: { type: "string", example: "gemini-3.1-flash-lite" },
+                          groq: { type: "boolean", example: true },
+                          groq_models: {
+                            type: "array",
+                            items: { type: "string" },
+                            example: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3-32b"],
+                          },
+                          openrouter: { type: "boolean", example: true },
+                          openrouter_model: { type: "string", example: "openrouter/free" },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+              active_documents: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "integer" },
+                    source_system: { type: "string", enum: sourceEnum },
+                    bulletin_type: { type: "string" },
+                    source_url: { type: "string", nullable: true },
+                    issued_at: { type: "string", format: "date-time" },
+                    expires_at: { type: "string", format: "date-time", nullable: true },
+                    headline_summary: { type: "string", nullable: true },
+                    headline_summary_si: { type: "string", nullable: true },
+                    headline_summary_ta: { type: "string", nullable: true },
+                  },
+                },
+              },
+              audit_rejected_count: { type: "integer", example: 0 },
+              audit_rejected_total: { type: "integer", example: 0 },
+              audit_rejected_recent: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "integer" },
+                    document_id: { type: "integer" },
+                    source_system: { type: "string", enum: sourceEnum },
+                    raw_location_name: { type: "string" },
+                    admin_level: { type: "string" },
+                    rejection_reason: { type: "string" },
+                    source_snippet: { type: "string", nullable: true },
+                  },
+                },
+              },
+            },
+          },
+          AlertEventItem: {
+            type: "object",
+            properties: {
+              id: { type: "integer", example: 105 },
+              document_id: { type: "integer", example: 42 },
+              source_system: { type: "string", enum: sourceEnum },
+              bulletin_type: { type: "string" },
+              event_type: { type: "string", enum: ["new", "escalated", "deescalated", "cleared"] },
+              admin_level: { type: "string", enum: adminLevelEnum },
+              p_code: { type: "string", example: "LK8103" },
+              place_name: { type: "string", example: "Meegahakiula" },
+              hazard: { type: "string", enum: hazardEnum },
+              previous_severity: { type: "string", nullable: true },
+              new_severity: { type: "string", nullable: true },
+              created_at: { type: "string", format: "date-time" },
+            },
+          },
+          EventsResponse: {
+            type: "object",
+            properties: {
+              event_count: { type: "integer", example: 12 },
+              events: { type: "array", items: { $ref: "#/components/schemas/AlertEventItem" } },
             },
           },
           GeoJsonFeatureCollection: {
@@ -826,7 +1007,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "Active high-severity alerts",
-                content: { "application/json": { schema: { $ref: "#/components/schemas/AlertsListResponse" } } },
+                content: { "application/json": { schema: { $ref: "#/components/schemas/AllHighAlertsResponse" } } },
               },
             },
           },
@@ -986,7 +1167,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               langParam,
             ],
             responses: {
-              "200": { description: "Ingested bulletins with per-document alert counts" },
+              "200": {
+                description: "Ingested bulletins with per-document alert counts",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/DocumentsResponse" } } },
+              },
               "304": { description: "Not Modified (ETag matched)" },
               "400": { description: "Invalid query parameter value" },
             },
@@ -1056,10 +1240,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         "/v1/status": {
           get: {
             tags: ["Diagnostics"],
-            summary: "Feed scraper health & audit rejection diagnostics",
+            summary: "Feed scraper health, configured LLM providers & audit rejection diagnostics",
             parameters: [langParam],
             responses: {
-              "200": { description: "Source status metadata, active documents, and recent audit rejections" },
+              "200": {
+                description: "Source status metadata, configured LLM providers, active documents, and recent audit rejections",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/StatusResponse" } } },
+              },
               "304": { description: "Not Modified (ETag matched)" },
             },
           },
@@ -1076,7 +1263,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
             ],
             responses: {
-              "200": { description: "Recent alert state transition events" },
+              "200": {
+                description: "Recent alert state transition events",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/EventsResponse" } } },
+              },
             },
           },
         },
