@@ -58,7 +58,6 @@ For live PDF extraction with full failover, you only need the three provider key
 | `DATA_RETENTION_DAYS` | `30` | Retention window in days for pruning old superseded documents, alerts, events, and extraction cache |
 | `INGEST_API_TOKEN` | unset | Bearer token protecting `POST /v1/ingest/*` (returns `503` if unset) |
 | `ALERT_WEBHOOK_URL` | – | Optional HTTP/HTTPS POST webhook notified on `new` and `escalated` high-severity alert transitions (SSRF-protected) |
-| `CAP_SENDER` | `unofficial@weather-api.local` | Sender identifier embedded in `/v1/alerts/cap` OASIS CAP 1.2 XML |
 | `DMC_INSECURE_TLS` | unset | Set to `1` only if you must bypass TLS verification for `dmc.gov.lk` |
 | `SCRAPE_INTERVAL_MINUTES` | `20` (if any LLM key set, else `0`) | Background DMC poll cadence in `server.ts` (`0` disables background polling) |
 
