@@ -8,14 +8,19 @@ import {
   PlaceResolver,
   buildFeedPromptConfig,
   enforceFeedSeverity,
+  extractTextWithProviderChain,
+  extractWithGroq,
   getGeminiApiKey,
   getGeminiFallbackModel,
   getGeminiModel,
   getGeminiRequestTimeoutMs,
+  getGroqModels,
+  getLlmProviderOrder,
   getThinkingConfigForModel,
   ingestReport,
   isGeminiModelUnavailableError,
   isGeminiOverloadedError,
+  isGeminiQuotaError,
   isRetryableLlmError,
   preparePromptText,
   pruneCache,
@@ -3612,8 +3617,8 @@ test("Gemini overload failover helpers, hardened webhook IP validation, and safe
   assert.equal(isGeminiOverloadedError(new Error("Request timed out after 30000ms")), true);
   assert.equal(isGeminiOverloadedError(new Error("400 Invalid argument")), false);
 
-  assert.equal(getGeminiFallbackModel("gemini-3.1-flash-lite"), "gemini-4-hydrogen");
-  assert.equal(getGeminiFallbackModel("gemini-4-hydrogen"), "gemini-3.1-flash-lite");
+  assert.equal(getGeminiFallbackModel("gemini-3.1-flash-lite"), "gemini-2.5-flash-lite");
+  assert.equal(getGeminiFallbackModel("gemini-2.5-flash-lite"), "gemini-3.1-flash-lite");
 
   // Hardened webhook URL validation (bracketed IPv6, IPv4-mapped decimal/hex, link-local, benchmark, multicast)
   for (const blocked of [
@@ -3929,6 +3934,158 @@ test("district-scoped phonetic fuzzy DS matching and canonical gazetteer prompt 
   assert.equal(marinePrompt.systemInstruction.includes("Districts (25):"), true);
   assert.equal(marinePrompt.systemInstruction.includes("Kankesanthurai to Mannar"), true);
   assert.equal(marinePrompt.systemInstruction.includes("Other areas of the island"), true);
+});
+
+test("LLM provider order defaults to gemini -> groq -> openrouter and cascades on quota/failure", async () => {
+  const prevEnv = {
+    LLM_PROVIDER: process.env.LLM_PROVIDER,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GOOGLE_AI_API_KEY: process.env.GOOGLE_AI_API_KEY,
+    GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+    GEMINI_FREE_KEY: process.env.GEMINI_FREE_KEY,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+  };
+
+  try {
+    delete process.env.LLM_PROVIDER;
+    delete process.env.GOOGLE_AI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+    delete process.env.GEMINI_FREE_KEY;
+    process.env.GEMINI_API_KEY = "gem-key";
+    process.env.GROQ_API_KEY = "groq-key";
+    process.env.OPENROUTER_API_KEY = "or-key";
+
+    assert.deepEqual(getLlmProviderOrder(), ["gemini", "groq", "openrouter"]);
+
+    process.env.LLM_PROVIDER = "gemini";
+    assert.deepEqual(getLlmProviderOrder(), ["gemini", "groq", "openrouter"]);
+
+    process.env.LLM_PROVIDER = "groq";
+    assert.deepEqual(getLlmProviderOrder(), ["groq", "gemini", "openrouter"]);
+
+    process.env.LLM_PROVIDER = "auto";
+    assert.equal(isGeminiQuotaError({ status: 429, message: "RESOURCE_EXHAUSTED" }), true);
+    assert.equal(isGeminiQuotaError(new Error("Quota exceeded for model")), true);
+    assert.equal(isGeminiQuotaError(new Error("HTTP 400 Invalid JSON")), false);
+
+    // Full cascade: Gemini quota -> Groq quota -> OpenRouter succeeds
+    const calls: string[] = [];
+    const expectedReport = {
+      issued_at: "2026-12-08 10:00",
+      expires_at: null,
+      bulletin_type: "advisory" as const,
+      headline_summary: "Heavy rain expected in Western Province.",
+      headline_summary_si: "බස්නාහිර පළාතේ තද වැසි අපේක්ෂා කෙරේ.",
+      headline_summary_ta: "மேல் மாகாணத்தில் கனமழை எதிர்பார்க்கப்படுகிறது.",
+      alerts: [],
+    };
+    const res = await extractTextWithProviderChain(
+      "Short advisory text for Western Province.",
+      "meteo_advisory",
+      {},
+      {
+        gemini: async () => {
+          calls.push("gemini");
+          throw new Error("429 RESOURCE_EXHAUSTED: quota exceeded");
+        },
+        groq: async () => {
+          calls.push("groq");
+          throw new Error("HTTP 429: rate_limit_exceeded");
+        },
+        openrouter: async () => {
+          calls.push("openrouter");
+          return expectedReport;
+        },
+      }
+    );
+    assert.deepEqual(calls, ["gemini", "groq", "openrouter"]);
+    assert.equal(res.headline_summary, expectedReport.headline_summary);
+
+    // Oversized prompt (> 20,000 chars) skips Groq TPM cap and goes Gemini -> OpenRouter
+    const largeCalls: string[] = [];
+    const largeRes = await extractTextWithProviderChain(
+      "A".repeat(21_000),
+      "dmc_sitrep",
+      {},
+      {
+        gemini: async () => {
+          largeCalls.push("gemini");
+          throw new Error("429 RESOURCE_EXHAUSTED");
+        },
+        groq: async () => {
+          largeCalls.push("groq");
+          return expectedReport;
+        },
+        openrouter: async () => {
+          largeCalls.push("openrouter");
+          return expectedReport;
+        },
+      }
+    );
+    assert.deepEqual(largeCalls, ["gemini", "openrouter"]);
+    assert.equal(largeRes.headline_summary, expectedReport.headline_summary);
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("extractWithGroq fails over across Groq models on 429 and aborts immediately on 401", async () => {
+  const prevGroq = process.env.GROQ_API_KEY;
+  try {
+    process.env.GROQ_API_KEY = "groq-test-key";
+    const modelsTried: string[] = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body || "{}")) as { model: string };
+      modelsTried.push(body.model);
+      if (modelsTried.length === 1) {
+        return new Response("rate limit exceeded", { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  issued_at: "2026-12-08 11:00",
+                  expires_at: null,
+                  bulletin_type: "advisory",
+                  headline_summary: "Strong winds expected.",
+                  headline_summary_si: null,
+                  headline_summary_ta: null,
+                  alerts: [],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const result = await extractWithGroq("Strong winds bulletin", "meteo_advisory", { fetchFn: mockFetch });
+    assert.deepEqual(modelsTried, getGroqModels().slice(0, 2));
+    assert.equal(result.headline_summary, "Strong winds expected.");
+
+    // 401 aborts immediately without trying remaining Groq models
+    const authTried: string[] = [];
+    const authFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body || "{}")) as { model: string };
+      authTried.push(body.model);
+      return new Response("invalid api key", { status: 401 });
+    };
+    await assert.rejects(
+      () => extractWithGroq("Strong winds bulletin", "meteo_advisory", { fetchFn: authFetch }),
+      /HTTP 401/
+    );
+    assert.equal(authTried.length, 1);
+  } finally {
+    if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = prevGroq;
+  }
 });
 
 

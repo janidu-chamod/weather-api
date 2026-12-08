@@ -53,21 +53,26 @@ import {
 } from "./types.js";
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
-const FALLBACK_GEMINI_MODEL = "gemini-4-hydrogen";
+const FALLBACK_GEMINI_MODEL = "gemini-2.5-flash-lite";
+const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_MODELS = [
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "qwen/qwen3-32b",
+];
+const GROQ_MAX_PROMPT_CHARS = 20_000;
 const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 const OPENROUTER_FREE_FALLBACKS = [
   "google/gemma-4-31b-it:free",
   "google/gemma-4-26b-a4b-it:free",
-  "nvidia/nemotron-3.5-super-vl:free",
-  "baidu/ernie-5.5-flash-preview:free",
   "openrouter/free",
 ];
 
-const LLM_MAX_ATTEMPTS = 3;
+const LLM_MAX_ATTEMPTS = 2;
 const LLM_RETRY_BACKOFF_MS = 2000;
-const LLM_RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+const LLM_RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
 const MAX_OPENROUTER_MODELS_PER_CALL = 6;
 const DEFAULT_GEMINI_PRIMARY_TIMEOUT_MS = 75_000;
 const DEFAULT_GEMINI_FALLBACK_TIMEOUT_MS = 90_000;
@@ -329,12 +334,22 @@ const GEMINI_RESPONSE_SCHEMA: Schema = {
   required: ["issued_at", "headline_summary", "alerts"],
 };
 
+export type LlmProviderName = "gemini" | "groq" | "openrouter";
+
 export function getOpenrouterApiKey(): string {
   return (process.env.OPENROUTER_API_KEY || "").trim();
 }
 
 export function getOpenrouterModel(): string {
   return (process.env.OPENROUTER_MODEL || "").trim() || DEFAULT_OPENROUTER_MODEL;
+}
+
+export function getGroqApiKey(): string {
+  return (process.env.GROQ_API_KEY || "").trim();
+}
+
+export function getGroqModels(): string[] {
+  return [...GROQ_MODELS];
 }
 
 export function getGeminiApiKey(): string {
@@ -361,16 +376,30 @@ export function getThinkingConfigForModel(model: string): { thinkingLevel: Think
   return undefined;
 }
 
-export function getLlmProvider(): "openrouter" | "gemini" {
+export function getLlmProviderOrder(): LlmProviderName[] {
   const configured = (process.env.LLM_PROVIDER || "auto").trim().toLowerCase();
-  if (configured === "openrouter" || configured === "gemini") {
-    return configured;
+  const hasKey: Record<LlmProviderName, boolean> = {
+    gemini: Boolean(getGeminiApiKey()),
+    groq: Boolean(getGroqApiKey()),
+    openrouter: Boolean(getOpenrouterApiKey()),
+  };
+  const baseOrder: LlmProviderName[] = ["gemini", "groq", "openrouter"];
+  const ordered: LlmProviderName[] =
+    configured === "gemini" || configured === "groq" || configured === "openrouter"
+      ? [configured, ...baseOrder.filter((p) => p !== configured)]
+      : baseOrder;
+
+  const available = ordered.filter((p) => hasKey[p]);
+  if (available.length === 0) {
+    throw new Error(
+      "No LLM API key configured. Set GEMINI_API_KEY, GOOGLE_AI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY as environment variables."
+    );
   }
-  if (getOpenrouterApiKey()) return "openrouter";
-  if (getGeminiApiKey()) return "gemini";
-  throw new Error(
-    "No LLM API key configured. Set OPENROUTER_API_KEY, GEMINI_API_KEY, or GOOGLE_AI_API_KEY as environment variables."
-  );
+  return available;
+}
+
+export function getLlmProvider(): LlmProviderName {
+  return getLlmProviderOrder()[0];
 }
 
 function getGenAiClient(): GoogleGenAI {
@@ -424,7 +453,7 @@ export function isRetryableLlmError(err: unknown): boolean {
     const status = (err as { status?: number; code?: number }).status ?? (err as { code?: number }).code;
     if (status === 401 || status === 402 || status === 403) return false;
     if (typeof status === "number" && LLM_RETRYABLE_STATUSES.has(status)) return true;
-    if (/\b(?:429|500|502|503|504)\b|UNAVAILABLE|ETIMEDOUT|ECONNRESET|FETCH FAILED/.test(upper)) {
+    if (/\b(?:500|502|503|504)\b|UNAVAILABLE|ETIMEDOUT|ECONNRESET|FETCH FAILED/.test(upper)) {
       return true;
     }
   }
@@ -864,10 +893,107 @@ async function getOpenrouterCandidateModels(): Promise<string[]> {
   return [...candidates];
 }
 
+function buildOpenAiCompatibleJsonSystemPrompt(baseInstruction: string): string {
+  return `${baseInstruction}\n\nReturn ONLY a single valid JSON object (no markdown fences, no commentary) with keys:
+- issued_at (string), expires_at (string|null)
+- bulletin_type: one of "sitrep" | "drought_sitrep" | "landslide_ew" | "general_forecast" | "heavy_rain_advisory" | "thunderstorm_advisory" | "marine_advisory" | "water_level_report" | "river_flood_warning" | "river_flood_withdrawal" | "tsunami_advisory" | "advisory"
+- headline_summary (string, concise English), headline_summary_si (string|null, clean Unicode Sinhala translation), headline_summary_ta (string|null, clean Unicode Tamil translation)
+- alerts: array of {location_name, parent_district, admin_level ("province"|"district"|"ds_division"|"marine_zone"|"river_basin"), hazard ("flood"|"landslide"|"heavy_rain"|"strong_wind"|"lightning"|"heat"|"tsunami"|"general_disaster"), severity ("high"|"low"), native_level, reason, source_snippet, affected_families, affected_persons, deaths, injured, missing, houses_fully_damaged, houses_partially_damaged, safety_centers, rainfall_mm, water_level_m}.`;
+}
+
+export async function extractWithGroq(
+  rawText: string,
+  sourceSystem: string,
+  options: { systemInstruction?: string; userPrompt?: string; fetchFn?: typeof fetch } = {}
+): Promise<ExtractedReport> {
+  const apiKey = getGroqApiKey();
+  if (!apiKey) {
+    throw new Error("GROQ_API_KEY is not set; set it as an environment variable.");
+  }
+
+  const baseInstruction =
+    options.systemInstruction || buildFeedPromptConfig(rawText, sourceSystem).systemInstruction;
+  const systemPrompt = buildOpenAiCompatibleJsonSystemPrompt(baseInstruction);
+  const userPrompt = options.userPrompt || `Extract disaster alert data from this ${sourceSystem} document:\n\n${rawText}`;
+  const fetchImpl = options.fetchFn ?? fetch;
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    "Content-Type": "application/json",
+  };
+
+  const post = async (payload: Record<string, unknown>) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45_000);
+    try {
+      const res = await fetchImpl(GROQ_API_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      if (!res.ok && !(res.status === 400 && text.toLowerCase().includes("response_format"))) {
+        throw new HttpStatusError(res.status, text);
+      }
+      return { status: res.status, text };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let lastErr: unknown = new Error("No Groq models succeeded.");
+
+  for (const model of GROQ_MODELS) {
+    const basePayload = {
+      model,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      temperature: 0.0,
+    };
+
+    try {
+      let resp = await post({ ...basePayload, response_format: { type: "json_object" } });
+      if (resp.status === 400 && resp.text.toLowerCase().includes("response_format")) {
+        resp = await post(basePayload);
+      }
+      if (resp.status >= 400) {
+        throw new HttpStatusError(resp.status, resp.text);
+      }
+
+      const data = JSON.parse(resp.text) as {
+        choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+      };
+      let content = data.choices?.[0]?.message?.content ?? "";
+      if (Array.isArray(content)) {
+        content = content.map((part) => part?.text || "").join("");
+      }
+      const parsed = JSON.parse(stripJsonFences(content));
+      const validated = ExtractedReportSchema.parse(parsed);
+      console.info(`[extractor] Groq succeeded using model '${model}'.`);
+      return validated;
+    } catch (err) {
+      lastErr = err;
+      if (
+        err instanceof HttpStatusError &&
+        (err.status === 401 || err.status === 402 || err.status === 403)
+      ) {
+        throw err;
+      }
+      console.warn(
+        `[extractor] Groq model '${model}' failed (${err instanceof Error ? err.message : String(err)}); trying next Groq model.`
+      );
+    }
+  }
+
+  throw lastErr;
+}
+
 export async function extractWithOpenRouter(
   rawText: string,
   sourceSystem: string,
-  options: { systemInstruction?: string; userPrompt?: string } = {}
+  options: { systemInstruction?: string; userPrompt?: string; fetchFn?: typeof fetch } = {}
 ): Promise<ExtractedReport> {
   const apiKey = getOpenrouterApiKey();
   if (!apiKey) {
@@ -876,12 +1002,9 @@ export async function extractWithOpenRouter(
 
   const baseInstruction =
     options.systemInstruction || buildFeedPromptConfig(rawText, sourceSystem).systemInstruction;
-  const systemPrompt = `${baseInstruction}\n\nReturn ONLY a single valid JSON object (no markdown fences, no commentary) with keys:
-- issued_at (string), expires_at (string|null)
-- bulletin_type: one of "sitrep" | "drought_sitrep" | "landslide_ew" | "general_forecast" | "heavy_rain_advisory" | "thunderstorm_advisory" | "marine_advisory" | "water_level_report" | "river_flood_warning" | "river_flood_withdrawal" | "tsunami_advisory" | "advisory"
-- headline_summary (string, concise English), headline_summary_si (string|null, clean Unicode Sinhala translation), headline_summary_ta (string|null, clean Unicode Tamil translation)
-- alerts: array of {location_name, parent_district, admin_level ("province"|"district"|"ds_division"|"marine_zone"|"river_basin"), hazard ("flood"|"landslide"|"heavy_rain"|"strong_wind"|"lightning"|"heat"|"tsunami"|"general_disaster"), severity ("high"|"low"), native_level, reason, source_snippet, affected_families, affected_persons, deaths, injured, missing, houses_fully_damaged, houses_partially_damaged, safety_centers, rainfall_mm, water_level_m}.`;
+  const systemPrompt = buildOpenAiCompatibleJsonSystemPrompt(baseInstruction);
   const userPrompt = options.userPrompt || `Extract disaster alert data from this ${sourceSystem} document:\n\n${rawText}`;
+  const fetchImpl = options.fetchFn ?? fetch;
   const headers = {
     Authorization: `Bearer ${apiKey}`,
     "Content-Type": "application/json",
@@ -893,7 +1016,7 @@ export async function extractWithOpenRouter(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 45_000);
     try {
-      const res = await fetch(OPENROUTER_API_URL, {
+      const res = await fetchImpl(OPENROUTER_API_URL, {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
@@ -995,6 +1118,20 @@ export function isGeminiOverloadedError(err: unknown): boolean {
   );
 }
 
+export function isGeminiQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const status = (err as { status?: number; code?: number }).status ?? (err as { code?: number }).code;
+  if (status === 429) return true;
+  const upper = String((err as { message?: string }).message || "").toUpperCase();
+  return (
+    /\b429\b/.test(upper) ||
+    upper.includes("RESOURCE_EXHAUSTED") ||
+    upper.includes("QUOTA") ||
+    upper.includes("RATE LIMIT") ||
+    upper.includes("TOO MANY REQUESTS")
+  );
+}
+
 export function getGeminiFallbackModel(primaryModel: string): string {
   return primaryModel === DEFAULT_GEMINI_MODEL ? FALLBACK_GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
 }
@@ -1053,7 +1190,7 @@ async function generateGeminiJsonWithFallback(
     const fallbackModel = getGeminiFallbackModel(primaryModel);
     const shouldFallback =
       fallbackModel !== primaryModel &&
-      (isGeminiModelUnavailableError(err) || isGeminiOverloadedError(err));
+      (isGeminiQuotaError(err) || isGeminiModelUnavailableError(err) || isGeminiOverloadedError(err));
     if (shouldFallback) {
       console.warn(
         `[extractor] Gemini model '${primaryModel}' failed (${err instanceof Error ? err.message : String(err)}); falling back to '${fallbackModel}'.`
@@ -1078,6 +1215,53 @@ export async function extractWithGemini(
     options.systemInstruction || buildFeedPromptConfig(rawText, sourceSystem).systemInstruction;
   const contents = options.userPrompt || `Extract disaster alert data from this ${sourceSystem} document:\n\n${rawText}`;
   return generateGeminiJsonWithFallback(ai, contents, systemInstruction);
+}
+
+export interface TextExtractionProviderOverrides {
+  gemini?: (rawText: string, sourceSystem: string, opts: { systemInstruction?: string; userPrompt?: string }) => Promise<ExtractedReport>;
+  groq?: (rawText: string, sourceSystem: string, opts: { systemInstruction?: string; userPrompt?: string }) => Promise<ExtractedReport>;
+  openrouter?: (rawText: string, sourceSystem: string, opts: { systemInstruction?: string; userPrompt?: string }) => Promise<ExtractedReport>;
+}
+
+export async function extractTextWithProviderChain(
+  preparedText: string,
+  sourceSystem: string,
+  llmOpts: { systemInstruction?: string; userPrompt?: string },
+  overrides: TextExtractionProviderOverrides = {}
+): Promise<ExtractedReport> {
+  const providers = getLlmProviderOrder();
+  let lastErr: unknown = new Error("No LLM provider succeeded.");
+
+  for (let i = 0; i < providers.length; i++) {
+    const provider = providers[i];
+    const hasMoreProviders = i < providers.length - 1;
+
+    if (provider === "groq" && preparedText.length > GROQ_MAX_PROMPT_CHARS && hasMoreProviders) {
+      console.info(
+        `[extractor] Skipping Groq (${preparedText.length} chars exceeds ${GROQ_MAX_PROMPT_CHARS}-char free TPM budget); trying next provider.`
+      );
+      continue;
+    }
+
+    try {
+      if (provider === "gemini") {
+        return await (overrides.gemini ?? extractWithGemini)(preparedText, sourceSystem, llmOpts);
+      }
+      if (provider === "groq") {
+        return await (overrides.groq ?? extractWithGroq)(preparedText, sourceSystem, llmOpts);
+      }
+      return await (overrides.openrouter ?? extractWithOpenRouter)(preparedText, sourceSystem, llmOpts);
+    } catch (err) {
+      lastErr = err;
+      if (hasMoreProviders) {
+        console.warn(
+          `[extractor] Provider '${provider}' failed (${err instanceof Error ? err.message : String(err)}); falling back to '${providers[i + 1]}'.`
+        );
+      }
+    }
+  }
+
+  throw lastErr;
 }
 
 export async function extractReportFromPdf(
@@ -1117,31 +1301,7 @@ export async function extractReportFromPdf(
       systemInstruction: promptConfig.systemInstruction,
       userPrompt: promptConfig.userPrompt,
     };
-    const configured = (process.env.LLM_PROVIDER || "auto").trim().toLowerCase();
-    const provider = getLlmProvider();
-    if (provider === "openrouter") {
-      try {
-        return await extractWithOpenRouter(promptConfig.preparedText, sourceSystem, llmOpts);
-      } catch (err) {
-        if (configured === "auto" && getGeminiApiKey()) {
-          console.warn("[extractor] OpenRouter extraction failed; falling back to Gemini", err);
-          return await extractWithGemini(promptConfig.preparedText, sourceSystem, llmOpts);
-        }
-        throw err;
-      }
-    }
-    try {
-      return await extractWithGemini(promptConfig.preparedText, sourceSystem, llmOpts);
-    } catch (err) {
-      const canFallbackToOpenRouter =
-        Boolean(getOpenrouterApiKey()) &&
-        (configured === "auto" || isGeminiOverloadedError(err) || isRetryableLlmError(err));
-      if (canFallbackToOpenRouter) {
-        console.warn("[extractor] Gemini extraction failed; falling back to OpenRouter", err);
-        return await extractWithOpenRouter(promptConfig.preparedText, sourceSystem, llmOpts);
-      }
-      throw err;
-    }
+    return extractTextWithProviderChain(promptConfig.preparedText, sourceSystem, llmOpts);
   }
 
   if (!getGeminiApiKey()) {

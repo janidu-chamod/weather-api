@@ -5,6 +5,8 @@ import express, { type NextFunction, type Request, type Response } from "express
 import {
   getGeminiApiKey,
   getGeminiModel,
+  getGroqApiKey,
+  getGroqModels,
   getOpenrouterApiKey,
   getOpenrouterModel,
   ingestReport,
@@ -2229,10 +2231,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         ...store.getMeta(),
         llm_providers: {
           mode: (process.env.LLM_PROVIDER || "auto").trim().toLowerCase() || "auto",
-          openrouter: Boolean(getOpenrouterApiKey()),
-          openrouter_model: getOpenrouterModel(),
           gemini: Boolean(getGeminiApiKey()),
           gemini_model: getGeminiModel(),
+          groq: Boolean(getGroqApiKey()),
+          groq_models: getGroqModels(),
+          openrouter: Boolean(getOpenrouterApiKey()),
+          openrouter_model: getOpenrouterModel(),
         },
       },
       active_documents: activeDocs,
