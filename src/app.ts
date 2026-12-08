@@ -373,6 +373,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return res.sendFile(mapFile);
   });
 
+  app.get("/favicon.ico", (_req: Request, res: Response) => {
+    const iconFile = path.join(frontendDir, "images", "sri-lanka.png");
+    if (!fs.existsSync(iconFile)) {
+      return res.sendStatus(204);
+    }
+    return res.type("image/png").sendFile(iconFile);
+  });
+
   app.get("/openapi.json", (_req: Request, res: Response) => {
     const langParam = {
       name: "lang",
@@ -1132,6 +1140,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>API Reference — Sri Lanka Disaster &amp; Weather Alerts API</title>
+  <link rel="icon" type="image/png" href="/static/images/sri-lanka.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
