@@ -19,6 +19,7 @@ data/*.db-wal
 data/*.db-shm
 data/cache/
 data/*.geojson
+!data/places.json
 !data/disaster-data.json
 
 # Private architecture notes (local only)

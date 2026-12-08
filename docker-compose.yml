@@ -8,15 +8,19 @@ services:
       - ./data:/app/data
     environment:
       - PORT=3000
+      - TURSO_DATABASE_URL=${TURSO_DATABASE_URL:-}
+      - TURSO_AUTH_TOKEN=${TURSO_AUTH_TOKEN:-}
+      - DISASTER_PLACES_PATH=/app/data/places.json
       - DISASTER_DB_PATH=/app/data/disaster.sqlite
       - DISASTER_DATA_PATH=/app/data/disaster-data.json
       - SCRAPE_INTERVAL_MINUTES=${SCRAPE_INTERVAL_MINUTES:-0}
       - LLM_PROVIDER=${LLM_PROVIDER:-auto}
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
-      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GOOGLE_AI_API_KEY=${GOOGLE_AI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - INGEST_API_TOKEN=${INGEST_API_TOKEN:-}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
       - DMC_INSECURE_TLS=${DMC_INSECURE_TLS:-}
@@ -31,13 +35,17 @@ services:
     volumes:
       - ./data:/app/data
     environment:
+      - TURSO_DATABASE_URL=${TURSO_DATABASE_URL:-}
+      - TURSO_AUTH_TOKEN=${TURSO_AUTH_TOKEN:-}
+      - DISASTER_PLACES_PATH=/app/data/places.json
       - DISASTER_DB_PATH=/app/data/disaster.sqlite
       - DISASTER_DATA_PATH=/app/data/disaster-data.json
       - LLM_PROVIDER=${LLM_PROVIDER:-auto}
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
-      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GOOGLE_AI_API_KEY=${GOOGLE_AI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
       - DMC_INSECURE_TLS=${DMC_INSECURE_TLS:-}

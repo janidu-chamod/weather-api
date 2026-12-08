@@ -9,6 +9,7 @@ COPY tsconfig.json server.ts ./
 COPY src ./src
 COPY api ./api
 COPY frontend ./frontend
+COPY data/places.json ./data/places.json
 COPY data/disaster-data.json ./data/disaster-data.json
 
 RUN npm run build && npm prune --omit=dev
