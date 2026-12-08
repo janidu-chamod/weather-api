@@ -364,12 +364,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return res.sendFile(indexFile);
   });
 
+  app.get("/map", (_req: Request, res: Response) => {
+    const mapFile = path.join(frontendDir, "map.html");
+    if (!fs.existsSync(mapFile)) {
+      return res.redirect("/");
+    }
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    return res.sendFile(mapFile);
+  });
+
   app.get("/openapi.json", (_req: Request, res: Response) => {
     const langParam = {
       name: "lang",
       in: "query",
       schema: { type: "string", enum: ["en", "si", "ta"], default: "en" },
-      description: "Response language for hazard labels, severity labels, and localized summaries.",
+      description: "Response language for hazard labels, severity labels, and localized summaries (English, Sinhala, Tamil).",
     };
     const includeGeoParam = {
       name: "include_geo",
@@ -415,16 +424,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         title: "Sri Lanka Disaster & Weather Alerts API",
         version: "2.0.0",
         description:
-          "Spatial REST API, OASIS CAP 1.2 XML feed, and automated DMC / NBRO / Meteorology Department ingestion pipeline backed by Node.js and SQLite.",
+          "Spatial REST API, GeoJSON layers, and OASIS CAP 1.2 XML feed aggregating official Sri Lanka DMC, NBRO, Department of Meteorology, and Irrigation Department advisories with trilingual (EN/SI/TA) support.",
       },
       tags: [
-        { name: "Health", description: "Liveness and dataset summary" },
-        { name: "Alerts", description: "Spatial, filtered, single-alert, GeoJSON, and CAP 1.2 alert feeds" },
-        { name: "Documents", description: "Ingested bulletin metadata and per-document alert counts" },
-        { name: "Summary & Events", description: "National impact KPIs and alert state transitions" },
-        { name: "Places", description: "Sri Lanka Province, District, DS Division, River Basin, and Marine Zone lookup & geometries" },
-        { name: "Diagnostics", description: "Scraper health and audit rejection logs" },
-        { name: "Ingestion", description: "Protected feed polling and report ingestion endpoints" },
+        { name: "Alerts", description: "Spatial point-in-polygon, place/province lookup, filtered lists, GeoJSON, and CAP 1.2 XML feeds" },
+        { name: "Summary & Events", description: "National impact KPIs, hazard breakdowns, and alert state transitions" },
+        { name: "Places", description: "Sri Lanka Province, District, DS Division, River Basin, and Marine Zone lookup & GeoJSON boundaries" },
+        { name: "Documents", description: "Ingested official PDF bulletin metadata and per-document alert counts" },
+        { name: "Diagnostics", description: "Feed scraper health, active documents, and audit rejection logs" },
+        { name: "Health", description: "Service liveness and dataset counters" },
+        { name: "Ingestion", description: "Bearer-protected feed polling and structured report ingestion endpoints" },
       ],
       components: {
         securitySchemes: {
@@ -439,55 +448,192 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             type: "object",
             additionalProperties: false,
             properties: {
-              affected_families: { type: "integer" },
-              affected_persons: { type: "integer" },
-              deaths: { type: "integer" },
-              injured: { type: "integer" },
-              missing: { type: "integer" },
-              houses_fully_damaged: { type: "integer" },
-              houses_partially_damaged: { type: "integer" },
-              safety_centers: { type: "integer" },
-              rainfall_mm: { type: "number" },
-              water_level_m: { type: "number" },
+              affected_families: { type: "integer", example: 42 },
+              affected_persons: { type: "integer", example: 168 },
+              deaths: { type: "integer", example: 0 },
+              injured: { type: "integer", example: 1 },
+              missing: { type: "integer", example: 0 },
+              houses_fully_damaged: { type: "integer", example: 2 },
+              houses_partially_damaged: { type: "integer", example: 11 },
+              safety_centers: { type: "integer", example: 1 },
+              rainfall_mm: { type: "number", example: 124.5 },
+              water_level_m: { type: "number", example: 5.4 },
             },
           },
           AlertItem: {
             type: "object",
             properties: {
-              id: { type: "integer" },
-              place: { type: "string" },
-              admin_level: { type: "string", enum: adminLevelEnum },
-              marine_zone: { type: "string", nullable: true },
-              river_basin: { type: "string", nullable: true },
-              ds_division: { type: "string", nullable: true },
-              district: { type: "string", nullable: true },
-              province: { type: "string" },
-              hazard: { type: "string", enum: hazardEnum },
-              hazard_label: { type: "string" },
-              severity: { type: "string", enum: ["high", "low"] },
-              severity_label: { type: "string" },
-              native_level: { type: "string", nullable: true },
-              reason: { type: "string" },
+              id: { type: "integer", example: 1042 },
+              place: { type: "string", example: "Meegahakiula" },
+              admin_level: { type: "string", enum: adminLevelEnum, example: "ds_division" },
+              marine_zone: { type: "string", nullable: true, example: null },
+              river_basin: { type: "string", nullable: true, example: null },
+              ds_division: { type: "string", nullable: true, example: "Meegahakiula" },
+              district: { type: "string", nullable: true, example: "Badulla" },
+              province: { type: "string", example: "Uva" },
+              hazard: { type: "string", enum: hazardEnum, example: "landslide" },
+              hazard_label: { type: "string", example: "Landslide" },
+              severity: { type: "string", enum: ["high", "low"], example: "high" },
+              severity_label: { type: "string", example: "High" },
+              native_level: { type: "string", nullable: true, example: "Level 2 (Amber)" },
+              reason: { type: "string", example: "Be ready to evacuate if rainfall continues." },
               metrics: { $ref: "#/components/schemas/AlertMetrics" },
-              source_system: { type: "string", enum: sourceEnum },
-              bulletin_type: { type: "string" },
-              headline_summary: { type: "string", nullable: true },
-              source_url: { type: "string", nullable: true },
-              source_snippet: { type: "string", nullable: true },
-              verification_status: { type: "string" },
+              source_system: { type: "string", enum: sourceEnum, example: "nbro_landslide" },
+              bulletin_type: { type: "string", example: "landslide_ew" },
+              headline_summary: { type: "string", nullable: true, example: "NBRO landslide early warning issued for Badulla and Kandy districts." },
+              source_url: { type: "string", nullable: true, example: "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf" },
+              source_snippet: { type: "string", nullable: true, example: "Badulla District - Meegahakiula DS Division - Level 2 (Amber)" },
+              verification_status: { type: "string", example: "verified" },
               issued_at: {
                 type: "string",
                 format: "date-time",
                 description: "ISO-8601 timestamp in Sri Lanka Standard Time (Asia/Colombo, +05:30).",
-                example: "2026-12-01T10:00:00+05:30",
+                example: "2026-12-07T12:00:00+05:30",
               },
               expires_at: {
                 type: "string",
                 format: "date-time",
                 nullable: true,
                 description: "ISO-8601 expiry timestamp in Sri Lanka Standard Time (Asia/Colombo, +05:30).",
-                example: "2026-12-03T10:00:00+05:30",
+                example: "2026-12-08T12:00:00+05:30",
               },
+            },
+          },
+          DatasetMeta: {
+            type: "object",
+            properties: {
+              data_status: { type: "string", enum: ["live", "degraded", "empty"], example: "live" },
+              sources: {
+                type: "object",
+                additionalProperties: {
+                  type: "object",
+                  properties: {
+                    status: { type: "string", example: "live" },
+                    last_checked_at: { type: "string", format: "date-time", nullable: true },
+                    last_success_at: { type: "string", format: "date-time", nullable: true },
+                    last_error: { type: "string", nullable: true },
+                  },
+                },
+              },
+            },
+          },
+          AlertsListResponse: {
+            type: "object",
+            properties: {
+              total_count: { type: "integer", example: 72 },
+              returned_count: { type: "integer", example: 20 },
+              limit: { type: "integer", nullable: true, example: 20 },
+              offset: { type: "integer", example: 0 },
+              alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          PointAlertsResponse: {
+            type: "object",
+            properties: {
+              query: {
+                type: "object",
+                properties: {
+                  type: { type: "string", example: "point" },
+                  lat: { type: "number", example: 6.9271 },
+                  lon: { type: "number", example: 79.8612 },
+                },
+              },
+              resolved_location: {
+                type: "object",
+                properties: {
+                  ds_division: { type: "string", nullable: true, example: "Colombo" },
+                  ds_pcode: { type: "string", nullable: true, example: "LK1103" },
+                  district: { type: "string", nullable: true, example: "Colombo" },
+                  district_pcode: { type: "string", nullable: true, example: "LK11" },
+                  province: { type: "string", example: "Western" },
+                  province_pcode: { type: "string", example: "LK1" },
+                  marine_zone: { type: "string", nullable: true },
+                  river_basins: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        p_code: { type: "string", example: "RB_KELANI" },
+                        name: { type: "string", example: "Kelani Ganga" },
+                      },
+                    },
+                  },
+                },
+              },
+              has_active_warning: { type: "boolean", example: true },
+              alert_count: { type: "integer", example: 2 },
+              alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          SummaryResponse: {
+            type: "object",
+            properties: {
+              total_alerts: { type: "integer", example: 72 },
+              high_severity_count: { type: "integer", example: 38 },
+              by_hazard: {
+                type: "object",
+                additionalProperties: {
+                  type: "object",
+                  properties: {
+                    high: { type: "integer" },
+                    low: { type: "integer" },
+                    total: { type: "integer" },
+                  },
+                },
+                example: { landslide: { high: 28, low: 16, total: 44 }, flood: { high: 2, low: 13, total: 15 } },
+              },
+              by_source: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    source_system: { type: "string", enum: sourceEnum },
+                    bulletin_type: { type: "string" },
+                    cnt: { type: "integer" },
+                  },
+                },
+              },
+              totals: {
+                type: "object",
+                properties: {
+                  affected_families: { type: "integer", example: 117 },
+                  affected_persons: { type: "integer", example: 334 },
+                  deaths: { type: "integer", example: 1 },
+                  injured: { type: "integer", example: 0 },
+                  missing: { type: "integer", example: 0 },
+                  houses_fully_damaged: { type: "integer", example: 0 },
+                  houses_partially_damaged: { type: "integer", example: 25 },
+                  safety_centers: { type: "integer", example: 1 },
+                },
+              },
+            },
+          },
+          GeoJsonFeatureCollection: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["FeatureCollection"], example: "FeatureCollection" },
+              features: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    type: { type: "string", enum: ["Feature"] },
+                    geometry: { type: "object" },
+                    properties: { $ref: "#/components/schemas/AlertItem" },
+                  },
+                },
+              },
+            },
+          },
+          HealthResponse: {
+            type: "object",
+            properties: {
+              status: { type: "string", example: "ok" },
+              alerts: { type: "integer", example: 72 },
+              active_alerts: { type: "integer", example: 72 },
+              audit_rejected: { type: "integer", example: 0 },
             },
           },
           ErrorDetail: {
@@ -561,7 +707,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Health"],
             summary: "Service & dataset health check",
             responses: {
-              "200": { description: "Service health and active alert counts" },
+              "200": {
+                description: "Service health and active alert counts",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/HealthResponse" } } },
+              },
             },
           },
         },
@@ -607,7 +756,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               {
                 name: "limit",
                 in: "query",
-                schema: { type: "integer", minimum: 1, maximum: 500 },
+                schema: { type: "integer", minimum: 1, maximum: 500, example: 20 },
                 description: "Optional page size (omit to return all matching alerts).",
               },
               {
@@ -622,9 +771,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               langParam,
             ],
             responses: {
-              "200": { description: "Filtered alerts payload with total_count and pagination metadata" },
+              "200": {
+                description: "Filtered alerts payload with total_count and pagination metadata",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/AlertsListResponse" } } },
+              },
               "304": { description: "Not Modified (ETag matched)" },
-              "400": { description: "Invalid query parameter value" },
+              "400": {
+                description: "Invalid query parameter value",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorDetail" } } },
+              },
             },
           },
         },
@@ -637,13 +792,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "id",
                 in: "path",
                 required: true,
-                schema: { type: "integer", minimum: 1 },
+                schema: { type: "integer", minimum: 1, example: 1 },
               },
               includeGeoParam,
               langParam,
             ],
             responses: {
-              "200": { description: "Single formatted alert record" },
+              "200": {
+                description: "Single formatted alert record",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/AlertItem" } } },
+              },
               "304": { description: "Not Modified (ETag matched)" },
               "400": { description: "Invalid alert ID or query parameter" },
               "404": { description: "Alert not found" },
@@ -656,7 +814,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             summary: "List all active high-severity warnings",
             parameters: [includeGeoParam, includeUnverifiedParam, langParam],
             responses: {
-              "200": { description: "Active high-severity alerts" },
+              "200": {
+                description: "Active high-severity alerts",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/AlertsListResponse" } } },
+              },
             },
           },
         },
@@ -670,20 +831,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 in: "query",
                 required: true,
                 schema: { type: "number", minimum: 2.0, maximum: 16.0, example: 6.9271 },
-                description: "Latitude inside Sri Lanka land and maritime region (2.0–16.0).",
+                description: "Latitude inside Sri Lanka land and maritime region (2.0–16.0). Example: Colombo 6.9271, Badulla 6.9934.",
               },
               {
                 name: "lon",
                 in: "query",
                 required: true,
                 schema: { type: "number", minimum: 70.0, maximum: 92.0, example: 79.8612 },
-                description: "Longitude inside Sri Lanka land and maritime region (70.0–92.0).",
+                description: "Longitude inside Sri Lanka land and maritime region (70.0–92.0). Example: Colombo 79.8612, Badulla 81.0550.",
               },
               includeUnverifiedParam,
               langParam,
             ],
             responses: {
-              "200": { description: "Resolved land DS division or marine zone and matching active alerts" },
+              "200": {
+                description: "Resolved land DS division or marine zone and matching active alerts",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/PointAlertsResponse" } } },
+              },
               "400": { description: "Missing or out-of-bounds coordinates" },
               "404": { description: "Point outside land and marine zone boundaries" },
             },
@@ -700,13 +864,28 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 required: true,
                 schema: { type: "string", minLength: 2, example: "Badulla" },
                 description:
-                  "District, DS Division, River Basin, or Marine Zone name/stretch (supports fuzzy matching and aliases).",
+                  "District, DS Division, River Basin, or Marine Zone name/stretch (supports fuzzy matching and aliases, e.g. 'Badulla', 'Kelani Ganga', 'Colombo').",
               },
               includeUnverifiedParam,
               langParam,
             ],
             responses: {
-              "200": { description: "Matched place(s) and active alerts" },
+              "200": {
+                description: "Matched place(s) and active alerts",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        has_active_warning: { type: "boolean" },
+                        alert_count: { type: "integer" },
+                        alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
+                        meta: { $ref: "#/components/schemas/DatasetMeta" },
+                      },
+                    },
+                  },
+                },
+              },
               "400": { description: "Name query too short" },
               "404": { description: "No matching place found" },
             },
@@ -721,7 +900,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "name",
                 in: "query",
                 required: true,
-                schema: { type: "string", minLength: 2, example: "Western" },
+                schema: { type: "string", minLength: 2, example: "Uva" },
               },
               includeGeoParam,
               includeUnverifiedParam,
@@ -749,7 +928,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               langParam,
             ],
             responses: {
-              "200": { description: "GeoJSON FeatureCollection" },
+              "200": {
+                description: "GeoJSON FeatureCollection",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/GeoJsonFeatureCollection" } } },
+              },
             },
           },
         },
@@ -806,7 +988,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             summary: "Aggregate national KPIs, hazard counts, and district breakdown",
             parameters: [includeUnverifiedParam, langParam],
             responses: {
-              "200": { description: "National impact totals, hazard counts, source counts, and active documents" },
+              "200": {
+                description: "National impact totals, hazard counts, source counts, and active documents",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/SummaryResponse" } } },
+              },
               "304": { description: "Not Modified (ETag matched)" },
             },
           },
@@ -940,22 +1125,135 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/docs", (_req: Request, res: Response) => {
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.type("html").send(`<!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
-  <title>Sri Lanka Disaster &amp; Weather Alerts API — Docs</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
-  <style>body { margin: 0; background: #fafafa; }</style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>API Reference — Sri Lanka Disaster &amp; Weather Alerts API</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --scalar-font: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+      --scalar-font-code: "JetBrains Mono", ui-monospace, monospace;
+      --scalar-background-1: #09090b;
+      --scalar-background-2: #111114;
+      --scalar-background-3: #18181b;
+      --scalar-border-color: rgba(255, 255, 255, 0.08);
+      --scalar-color-1: #fafafa;
+      --scalar-color-2: #a1a1aa;
+      --scalar-color-3: #71717a;
+      --scalar-color-accent: #38bdf8;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #09090b;
+      color: #fafafa;
+      font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    }
+    .docs-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      background: rgba(9, 9, 11, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .docs-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: #fafafa;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .docs-brand-mark {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: #fafafa;
+      color: #09090b;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .docs-nav {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      white-space: nowrap;
+    }
+    .docs-nav a {
+      color: #a1a1aa;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      transition: color 120ms ease;
+    }
+    .docs-nav a:hover, .docs-nav a.active {
+      color: #fafafa;
+    }
+    .docs-cta {
+      display: inline-flex;
+      align-items: center;
+      height: 32px;
+      padding: 0 14px;
+      border-radius: 7px;
+      background: #fafafa;
+      color: #09090b;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 120ms ease;
+    }
+    .docs-cta:hover {
+      background: #e4e4e7;
+    }
+    @media (max-width: 767px) {
+      .docs-topbar { padding: 0 14px; }
+      .docs-nav { display: none; }
+    }
+  </style>
 </head>
 <body>
-  <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
-  <script>
-    window.onload = () => {
-      SwaggerUIBundle({ url: "/openapi.json", dom_id: "#swagger-ui" });
-    };
-  </script>
+  <header class="docs-topbar">
+    <a href="/" class="docs-brand">
+      <span class="docs-brand-mark">LK</span>
+      <span>Sri Lanka Weather API</span>
+    </a>
+    <nav class="docs-nav" aria-label="Primary">
+      <a href="/">Overview</a>
+      <a href="/map">Live Map</a>
+      <a href="/docs" class="active">API Docs</a>
+      <a href="/openapi.json">OpenAPI</a>
+      <a href="/v1/alerts/cap">CAP XML</a>
+    </nav>
+    <a href="/map" class="docs-cta">Open Live Map</a>
+  </header>
+  <script
+    id="api-reference"
+    data-url="/openapi.json"
+    data-configuration='{"theme":"default","darkMode":true,"forceDarkModeState":"dark","hideDarkModeToggle":true,"hideClientButton":true,"withDefaultFonts":false,"layout":"modern","defaultHttpClient":{"targetKey":"shell","clientKey":"curl"}}'
+  ></script>
+  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.30"></script>
 </body>
 </html>`);
   });

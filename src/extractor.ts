@@ -18,6 +18,7 @@ import {
   extractIssuedFromText,
   extractParenNorms,
   inferBulletinType,
+  isIgnorableNonPlaceLocation,
   normalizeName,
   parseReportTimestamp,
   PLACE_ALIASES,
@@ -1511,6 +1512,7 @@ export async function ingestReport(
 
   const stagedAlerts: StagedAlert[] = [];
   const stagedRejected: StagedRejection[] = [];
+  let ignoredNonPlaceCount = 0;
 
   for (const item of report.alerts) {
     const boundsErr = validateMetricBounds(item);
@@ -1531,6 +1533,10 @@ export async function ingestReport(
       item.parent_district ?? null
     );
     if (!matchedPlaces.length) {
+      if (isIgnorableNonPlaceLocation(item.location_name)) {
+        ignoredNonPlaceCount += 1;
+        continue;
+      }
       stagedRejected.push({
         rawLocationName: item.location_name,
         adminLevel: item.admin_level,
@@ -1633,7 +1639,8 @@ export async function ingestReport(
 
   // Quality guard: never wipe active alerts if a structured table bulletin produced 0 valid alerts
   const expectsAlerts = hasStructuredLocationTable(rawText, resolvedBulletinType);
-  if (stagedAlerts.length === 0 && (report.alerts.length > 0 || expectsAlerts)) {
+  const nonIgnoredAlertCount = report.alerts.length - ignoredNonPlaceCount;
+  if (stagedAlerts.length === 0 && (nonIgnoredAlertCount > 0 || expectsAlerts)) {
     throw new Error(
       `Extraction quality guard: 0 valid alerts staged for ${resolvedBulletinType} (${stagedRejected.length} rejected); preserving existing active alerts.`
     );

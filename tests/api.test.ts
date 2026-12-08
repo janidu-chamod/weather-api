@@ -347,6 +347,14 @@ test("Vercel serverless entrypoint api/index.ts serves dashboard, static assets,
       assert.equal(indexResp.status, 200);
       assert.match(await indexResp.text(), /Sri Lanka Disaster/);
 
+      const mapResp = await fetch(`${base}/map`);
+      assert.equal(mapResp.status, 200);
+      assert.match(await mapResp.text(), /Live Situation Map/);
+
+      const docsResp = await fetch(`${base}/docs`);
+      assert.equal(docsResp.status, 200);
+      assert.match(await docsResp.text(), /@scalar\/api-reference/);
+
       const staticResp = await fetch(`${base}/static/styles.css`);
       assert.equal(staticResp.status, 200);
 

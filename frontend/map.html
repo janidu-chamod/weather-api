@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Situation Map — Sri Lanka Disaster &amp; Weather Alerts API</title>
+  <meta
+    name="description"
+    content="Interactive spatial disaster and weather alert map for Sri Lanka with point-in-polygon lookups, hazard filters, and live API response inspection."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="bg-[#09090b] text-[#fafafa] antialiased selection:bg-sky-400/25 selection:text-sky-200">
+  <!-- Strict 3-Zone Top Bar -->
+  <header class="sticky top-0 z-50 border-b border-white/[0.08] bg-[#09090b]/90 backdrop-blur-md">
+    <div class="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
+      <a href="/" class="inline-flex min-w-0 shrink-0 items-center gap-2 whitespace-nowrap text-sm font-bold tracking-tight text-white sm:gap-2.5">
+        <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white font-mono text-[11px] font-bold text-[#09090b]">LK</span>
+        <span class="truncate">Sri Lanka Weather API</span>
+      </a>
+
+      <nav class="hidden items-center gap-6 whitespace-nowrap text-[13px] font-medium text-zinc-400 md:flex" aria-label="Primary">
+        <a href="/" class="transition-colors hover:text-white">Overview</a>
+        <a href="/map" class="text-white" aria-current="page">Live Map</a>
+        <a href="/docs" class="transition-colors hover:text-white">API Docs</a>
+        <a href="/openapi.json" class="transition-colors hover:text-white">OpenAPI</a>
+        <a href="/v1/alerts/cap" class="transition-colors hover:text-white">CAP XML</a>
+      </nav>
+
+      <div class="flex shrink-0 items-center gap-2">
+        <a
+          href="/docs"
+          class="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-md bg-white px-3 text-xs font-semibold text-[#09090b] transition-colors hover:bg-zinc-200 sm:px-3.5 sm:text-[13px]"
+        >
+          <span class="sm:hidden">API Docs</span>
+          <span class="hidden sm:inline">Explore API Docs</span>
+        </a>
+        <button
+          id="mobileMenuBtn"
+          type="button"
+          aria-expanded="false"
+          aria-controls="mobileMenu"
+          aria-label="Toggle navigation menu"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.12] bg-[#111114] text-zinc-300 transition-colors hover:border-white/[0.24] hover:text-white md:hidden"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Navigation Drawer -->
+    <nav id="mobileMenu" class="hidden border-t border-white/[0.08] bg-[#0c0c0f] px-4 py-2.5 md:hidden" aria-label="Mobile navigation">
+      <div class="grid grid-cols-2 gap-1 text-xs font-medium">
+        <a href="/" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">Overview</a>
+        <a href="/map" class="rounded-md bg-white/[0.08] px-2.5 py-2 font-semibold text-white" aria-current="page">Live Map</a>
+        <a href="/docs" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">API Docs</a>
+        <a href="/openapi.json" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">OpenAPI JSON</a>
+        <a href="/v1/alerts/cap" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">CAP 1.2 XML</a>
+        <a href="https://github.com/janidu-chamod/weather-api" target="_blank" rel="noopener noreferrer" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">GitHub ↗</a>
+      </div>
+    </nav>
+  </header>
+
+  <!-- Compact Metrics & Filter Control Strip -->
+  <section class="border-b border-white/[0.08] bg-[#0c0c0f]">
+    <div class="mx-auto flex max-w-[1600px] flex-col gap-2 px-4 py-2.5 sm:px-6 xl:flex-row xl:items-center xl:justify-between">
+      <!-- Inline Unboxed KPI Strip -->
+      <dl class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+        <div class="flex items-baseline gap-1.5">
+          <dt class="text-zinc-500">Active</dt>
+          <dd id="kpiTotalAlerts" class="font-mono text-sm font-semibold text-white">—</dd>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <dt class="text-zinc-500">High</dt>
+          <dd id="kpiHighAlerts" class="font-mono text-sm font-semibold text-red-400">—</dd>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <dt class="text-zinc-500">Families</dt>
+          <dd id="kpiFamilies" class="font-mono text-sm font-semibold text-zinc-100">—</dd>
+        </div>
+        <div class="hidden items-baseline gap-1.5 sm:flex xl:hidden 2xl:flex">
+          <dt class="text-zinc-500">Houses</dt>
+          <dd id="kpiHouses" class="font-mono text-sm font-semibold text-zinc-100">—</dd>
+        </div>
+        <div class="flex items-baseline gap-1.5">
+          <dt class="text-zinc-500">Feeds</dt>
+          <dd id="kpiFeedStatus" class="font-mono text-sm font-semibold text-emerald-400">—</dd>
+        </div>
+      </dl>
+
+      <!-- Hazard Segmented Controls + Language & Options -->
+      <div class="flex min-w-0 flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:gap-1.5 xl:flex-nowrap">
+        <div
+          id="hazardFilterGroup"
+          class="no-scrollbar flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#09090b] p-0.5 xl:shrink-0"
+          role="group"
+          aria-label="Filter by hazard"
+        >
+          <button type="button" data-hazard="" class="hazard-btn shrink-0 whitespace-nowrap rounded-md bg-white px-2 py-1 text-[11.5px] font-semibold text-[#09090b]">All</button>
+          <button type="button" data-hazard="landslide" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Landslide</button>
+          <button type="button" data-hazard="flood" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Flood</button>
+          <button type="button" data-hazard="heavy_rain" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Heavy Rain</button>
+          <button type="button" data-hazard="strong_wind" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Wind</button>
+          <button type="button" data-hazard="lightning" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Lightning</button>
+          <button type="button" data-hazard="heat" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Extreme Heat</button>
+          <button type="button" data-hazard="tsunami" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Tsunami</button>
+          <button type="button" data-hazard="general_disaster" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Disaster</button>
+        </div>
+
+        <div class="flex shrink-0 flex-wrap items-center gap-1 sm:gap-1.5 xl:flex-nowrap">
+          <select
+            id="severityFilter"
+            aria-label="Filter by severity"
+            class="h-8 rounded-lg border border-white/[0.1] bg-[#111114] px-1.5 text-[11px] text-zinc-200 outline-none focus:border-sky-400/60 sm:px-2 sm:text-xs"
+          >
+            <option value="">All Severities</option>
+            <option value="high">High Severity</option>
+            <option value="low">Advisory / Low</option>
+          </select>
+
+          <label class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/[0.08] bg-[#111114] px-1.5 text-[11px] text-zinc-300 select-none sm:gap-1.5 sm:px-2 sm:text-xs">
+            <input id="includeExpiredToggle" type="checkbox" class="accent-sky-400" />
+            <span>Expired</span>
+          </label>
+
+          <div class="inline-flex h-8 shrink-0 items-center rounded-lg border border-white/[0.08] bg-[#09090b] p-0.5 text-xs font-medium" role="group" aria-label="Language">
+            <button type="button" data-lang="en" class="lang-btn rounded-md bg-white px-1.5 py-1 text-[11px] font-semibold text-[#09090b] sm:px-2">EN</button>
+            <button type="button" data-lang="si" class="lang-btn rounded-md px-1.5 py-1 text-[11px] text-zinc-400 hover:text-white sm:px-2">සිං</button>
+            <button type="button" data-lang="ta" class="lang-btn rounded-md px-1.5 py-1 text-[11px] text-zinc-400 hover:text-white sm:px-2">தமிழ்</button>
+          </div>
+
+          <button
+            id="resetViewBtn"
+            type="button"
+            class="ml-auto h-8 shrink-0 rounded-lg border border-white/[0.1] bg-[#111114] px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-white/[0.24] hover:text-white sm:px-2.5 sm:text-xs md:ml-0"
+          >
+            Reset
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Split Workspace -->
+  <main class="mx-auto max-w-[1600px] px-3 py-3 sm:px-6 sm:py-4">
+    <div class="grid grid-cols-1 gap-3.5 sm:gap-4 lg:h-[calc(100vh-11.25rem)] lg:min-h-[540px] lg:grid-cols-12 xl:h-[calc(100vh-9.25rem)] xl:min-h-[620px]">
+      <!-- Left: Interactive Situation Map -->
+      <section class="relative flex h-[50svh] min-h-[340px] max-h-[440px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d0f13] md:h-[460px] md:max-h-none lg:col-span-7 lg:h-full">
+        <!-- Floating Place Search Overlay -->
+        <div class="search-box pointer-events-auto absolute left-14 right-3 top-3 z-[1000] sm:right-auto sm:w-80">
+          <div class="relative">
+            <input
+              id="placeSearchInput"
+              type="text"
+              autocomplete="off"
+              placeholder="Search district, DS division, river, sea..."
+              class="h-9 w-full rounded-lg border border-white/[0.14] bg-[#09090b]/92 px-3 text-xs text-white shadow-lg backdrop-blur-md outline-none placeholder:text-zinc-500 focus:border-sky-400/70"
+            />
+            <ul
+              id="searchResults"
+              class="dark-scroll absolute left-0 right-0 top-10 hidden max-h-60 overflow-y-auto rounded-lg border border-white/[0.12] bg-[#111114]/98 p-1 shadow-2xl backdrop-blur-md"
+            ></ul>
+          </div>
+        </div>
+
+        <!-- Map Container -->
+        <div id="map" class="min-h-0 flex-1"></div>
+
+        <!-- Floating Severity Legend -->
+        <div class="pointer-events-none absolute bottom-16 left-2.5 z-[1000] flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.1] bg-[#09090b]/88 px-2.5 py-1 text-[10px] text-zinc-300 backdrop-blur-md sm:gap-3 sm:px-3 sm:py-1.5 sm:text-[11px] xl:bottom-11 xl:left-3">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="h-2 w-2 rounded-full bg-red-500"></span>
+            <span>Red / High</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="h-2 w-2 rounded-full bg-orange-500"></span>
+            <span>Amber / Level 2</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="h-2 w-2 rounded-full bg-yellow-400"></span>
+            <span>Yellow / Advisory</span>
+          </span>
+        </div>
+
+        <!-- Map Status Hint Bar -->
+        <div id="mapBanner" class="flex shrink-0 items-center justify-between gap-2 border-t border-white/[0.08] bg-[#0c0c0f] px-3 py-2 font-mono text-[10.5px] leading-snug text-zinc-400 sm:px-3.5 sm:text-[11px]">
+          <span>Tap or click anywhere on Sri Lanka land or coastal waters to run a live /v1/alerts/point query.</span>
+        </div>
+      </section>
+
+      <!-- Right: Alerts, Events, Sources & Live API Inspector -->
+      <aside class="flex min-h-[280px] max-h-[70vh] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#111114] md:max-h-[580px] lg:col-span-5 lg:h-full lg:max-h-none">
+        <!-- Panel Header: Tabs + Cards/JSON Toggle -->
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0c0c0f] px-3">
+          <div class="flex items-center gap-0.5 sm:gap-1" role="tablist" aria-label="Inspector sections">
+            <button
+              type="button"
+              data-tab="alerts"
+              class="tab-btn border-b-2 border-white px-2.5 py-3 text-xs font-semibold text-white sm:px-3"
+            >
+              Alerts <span id="alertTabCount" class="ml-1 font-mono text-zinc-400 tabular-nums">0</span>
+            </button>
+            <button
+              type="button"
+              data-tab="events"
+              class="tab-btn border-b-2 border-transparent px-2.5 py-3 text-xs font-medium text-zinc-400 transition-colors hover:text-white sm:px-3"
+            >
+              Events
+            </button>
+            <button
+              type="button"
+              data-tab="sources"
+              class="tab-btn border-b-2 border-transparent px-2.5 py-3 text-xs font-medium text-zinc-400 transition-colors hover:text-white sm:px-3"
+            >
+              Sources
+            </button>
+          </div>
+
+          <div class="inline-flex shrink-0 items-center rounded-md border border-white/[0.08] bg-[#09090b] p-0.5 text-[11px] font-medium" role="group" aria-label="Alerts view mode">
+            <button type="button" data-view="cards" class="view-mode-btn rounded bg-white px-2 py-0.5 font-semibold text-[#09090b]">Cards</button>
+            <button type="button" data-view="json" class="view-mode-btn rounded px-2 py-0.5 text-zinc-400 hover:text-white">Raw JSON</button>
+          </div>
+        </div>
+
+        <!-- Live API Inspector Strip -->
+        <div class="flex shrink-0 items-center gap-2 border-b border-white/[0.08] bg-[#0e0e11] px-3 py-2">
+          <span class="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-400">GET</span>
+          <code id="apiInspectorUrl" class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">/v1/alerts?lang=en</code>
+          <button
+            id="copyCurlBtn"
+            type="button"
+            class="shrink-0 rounded border border-white/[0.12] px-2 py-0.5 font-mono text-[11px] text-zinc-300 transition-colors hover:border-white/[0.26] hover:text-white"
+          >Copy curl</button>
+          <a
+            id="openRawApiLink"
+            href="/v1/alerts?lang=en"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="shrink-0 font-mono text-[11px] text-sky-400 hover:text-sky-300"
+            title="Open raw API JSON"
+          >↗</a>
+        </div>
+
+        <!-- Selection Context Bar (hidden when unfiltered) -->
+        <div id="selectionHeader" class="hidden shrink-0 items-center justify-between gap-2 border-b border-sky-400/20 bg-sky-500/[0.08] px-3.5 py-2 text-xs text-sky-200">
+          <span id="selectionHeaderText" class="truncate font-medium"></span>
+          <button id="clearSelectionBtn" type="button" class="shrink-0 font-mono text-[11px] text-sky-300 hover:text-white">Clear</button>
+        </div>
+
+        <!-- Tab: Alerts (Cards or Raw JSON) -->
+        <div id="tab-alerts" class="tab-content dark-scroll min-h-0 flex-1 overflow-y-auto p-3">
+          <div id="alertsList" class="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-1">
+            <div class="col-span-full rounded-lg border border-white/[0.08] bg-[#0c0c0f] p-4 text-xs text-zinc-400">Loading active Sri Lanka alerts...</div>
+          </div>
+          <pre
+            id="rawJsonViewer"
+            class="hidden min-h-full overflow-x-auto rounded-lg border border-white/[0.08] bg-[#09090b] p-3.5 font-mono text-[11.5px] leading-relaxed text-zinc-300"
+          ></pre>
+        </div>
+
+        <!-- Tab: Events -->
+        <div id="tab-events" class="tab-content dark-scroll hidden min-h-0 flex-1 overflow-y-auto p-3">
+          <div id="eventsList" class="space-y-2">
+            <div class="rounded-lg border border-white/[0.08] bg-[#0c0c0f] p-4 text-xs text-zinc-400">Loading transition events...</div>
+          </div>
+        </div>
+
+        <!-- Tab: Sources & Bulletins -->
+        <div id="tab-sources" class="tab-content dark-scroll hidden min-h-0 flex-1 overflow-y-auto p-3">
+          <div id="sourcesList" class="space-y-2.5">
+            <div class="rounded-lg border border-white/[0.08] bg-[#0c0c0f] p-4 text-xs text-zinc-400">Loading feed diagnostics...</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="/static/map.js"></script>
+</body>
+</html>

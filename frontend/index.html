@@ -1,132 +1,498 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sri Lanka Disaster &amp; Weather Alerts</title>
+  <title>Sri Lanka Disaster &amp; Weather Alerts API</title>
+  <meta
+    name="description"
+    content="Spatial REST API, GeoJSON layers, and OASIS CAP 1.2 XML feed aggregating official Sri Lanka DMC, NBRO, Meteorology, and Irrigation alerts with English, Sinhala, and Tamil support."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet"
-    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    crossorigin=""
   />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="pulse-dot" id="healthDot"></span>
-      <div>
-        <h1>Sri Lanka Disaster &amp; Weather Alerts</h1>
-        <p class="subtitle">DMC SitReps · NBRO Landslides · Meteo &amp; Tsunami · Irrigation Hydrology</p>
+<body class="bg-[#09090b] text-[#fafafa] antialiased selection:bg-sky-400/25 selection:text-sky-200">
+  <!-- Strict 3-Zone Top Bar -->
+  <header class="sticky top-0 z-50 border-b border-white/[0.08] bg-[#09090b]/85 backdrop-blur-md">
+    <div class="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+      <a href="/" class="inline-flex min-w-0 shrink-0 items-center gap-2 whitespace-nowrap text-sm font-bold tracking-tight text-white sm:gap-2.5">
+        <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white font-mono text-[11px] font-bold text-[#09090b]">LK</span>
+        <span class="truncate">Sri Lanka Weather API</span>
+      </a>
+
+      <nav class="hidden items-center gap-6 whitespace-nowrap text-[13px] font-medium text-zinc-400 md:flex" aria-label="Primary">
+        <a href="/map" class="transition-colors hover:text-white">Live Map</a>
+        <a href="/docs" class="transition-colors hover:text-white">API Docs</a>
+        <a href="/openapi.json" class="transition-colors hover:text-white">OpenAPI</a>
+        <a href="/v1/alerts/cap" class="transition-colors hover:text-white">CAP XML</a>
+        <a
+          href="https://github.com/janidu-chamod/weather-api"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="transition-colors hover:text-white"
+        >GitHub</a>
+      </nav>
+
+      <div class="flex shrink-0 items-center gap-2">
+        <a
+          href="/map"
+          class="inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-md bg-white px-3 text-xs font-semibold text-[#09090b] transition-colors hover:bg-zinc-200 sm:px-3.5 sm:text-[13px]"
+        >
+          <span class="sm:hidden">Live Map</span>
+          <span class="hidden sm:inline">Open Live Map</span>
+        </a>
+        <button
+          id="mobileMenuBtn"
+          type="button"
+          aria-expanded="false"
+          aria-controls="mobileMenu"
+          aria-label="Toggle navigation menu"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.12] bg-[#111114] text-zinc-300 transition-colors hover:border-white/[0.24] hover:text-white md:hidden"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+        </button>
       </div>
     </div>
-    <div class="topbar-controls">
-      <label class="toggle">
-        <input type="checkbox" id="includeExpiredToggle" />
-        <span>Include expired</span>
-      </label>
-      <div class="lang-switch" role="group" aria-label="Language">
-        <button type="button" class="lang-btn active" data-lang="en">EN</button>
-        <button type="button" class="lang-btn" data-lang="si">සිං</button>
-        <button type="button" class="lang-btn" data-lang="ta">தமிழ்</button>
+
+    <!-- Mobile Navigation Drawer -->
+    <nav id="mobileMenu" class="hidden border-t border-white/[0.08] bg-[#0c0c0f] px-4 py-2.5 md:hidden" aria-label="Mobile navigation">
+      <div class="grid grid-cols-2 gap-1 text-xs font-medium">
+        <a href="/" class="rounded-md bg-white/[0.08] px-2.5 py-2 font-semibold text-white" aria-current="page">Overview</a>
+        <a href="/map" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">Live Map</a>
+        <a href="/docs" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">API Docs</a>
+        <a href="/openapi.json" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">OpenAPI JSON</a>
+        <a href="/v1/alerts/cap" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">CAP 1.2 XML</a>
+        <a href="https://github.com/janidu-chamod/weather-api" target="_blank" rel="noopener noreferrer" class="rounded-md px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-white">GitHub ↗</a>
       </div>
-      <a class="docs-link" href="/docs" target="_blank" rel="noopener">API Docs</a>
-    </div>
+    </nav>
   </header>
 
-  <section class="toolbar">
-    <div class="search-box">
-      <input
-        type="search"
-        id="placeSearchInput"
-        aria-label="Search District or DS Division"
-        placeholder="Search District or DS Division (e.g. Colombo, Kotmale, Udunuwara)..."
-        autocomplete="off"
-      />
-      <ul id="searchResults" class="search-dropdown hidden"></ul>
-    </div>
-    <div class="filters">
-      <select id="hazardFilter" aria-label="Filter by hazard">
-        <option value="">All Hazards</option>
-        <option value="flood">Flood</option>
-        <option value="landslide">Landslide</option>
-        <option value="heavy_rain">Heavy Rain</option>
-        <option value="lightning">Severe Lightning</option>
-        <option value="strong_wind">Strong Wind</option>
-        <option value="heat">Extreme Heat</option>
-        <option value="tsunami">Tsunami</option>
-        <option value="general_disaster">Disaster Alert</option>
-      </select>
-      <select id="severityFilter" aria-label="Filter by severity">
-        <option value="">All Severities</option>
-        <option value="high">High Severity Only</option>
-        <option value="low">Low / Advisory Only</option>
-      </select>
-      <button type="button" id="resetViewBtn" class="btn-secondary">Reset Selection</button>
-    </div>
-  </section>
+  <main>
+    <!-- Hero + Interactive API Playground -->
+    <section class="relative overflow-hidden border-b border-white/[0.08]">
+      <div class="hero-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+      <div
+        class="pointer-events-none absolute inset-x-0 top-0 h-80 bg-gradient-to-b from-sky-500/[0.07] via-transparent to-transparent"
+        aria-hidden="true"
+      ></div>
 
-  <section class="kpi-grid" id="kpiGrid">
-    <div class="kpi-card">
-      <span class="kpi-label">Active Alerts</span>
-      <strong class="kpi-value" id="kpiTotalAlerts">—</strong>
-    </div>
-    <div class="kpi-card kpi-danger">
-      <span class="kpi-label">High Severity</span>
-      <strong class="kpi-value" id="kpiHighAlerts">—</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Affected Families</span>
-      <strong class="kpi-value" id="kpiFamilies">—</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Deaths / Injured</span>
-      <strong class="kpi-value" id="kpiCasualties">—</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Houses Damaged</span>
-      <strong class="kpi-value" id="kpiHouses">—</strong>
-    </div>
-    <div class="kpi-card">
-      <span class="kpi-label">Feed Status</span>
-      <strong class="kpi-value" id="kpiFeedStatus">—</strong>
-    </div>
-  </section>
+      <div class="relative mx-auto max-w-7xl px-4 pb-12 pt-8 sm:px-6 sm:pb-16 sm:pt-12 lg:px-8 lg:pb-20 lg:pt-16">
+        <div class="grid grid-cols-1 items-start gap-8 sm:gap-10 lg:grid-cols-12 lg:gap-10">
+          <!-- Left: Value Proposition -->
+          <div class="lg:col-span-6 lg:pt-3">
+            <p id="liveStatusLine" class="mb-4 font-mono text-[11.5px] tracking-tight text-zinc-400 tabular-nums sm:mb-5 sm:text-xs">
+              <span class="text-emerald-400">Live telemetry</span>
+              <span class="mx-2 text-zinc-600">·</span>
+              <span>Connecting to Sri Lanka DMC, NBRO, Meteo &amp; Irrigation feeds...</span>
+            </p>
 
-  <main class="workspace">
-    <section class="map-panel">
-      <div id="map"></div>
-      <div class="map-banner" id="mapBanner">
-        Click anywhere on Sri Lanka to query exact coordinates via <code>/v1/alerts/point</code>.
+            <h1 class="text-[clamp(1.85rem,5vw,3.5rem)] font-bold leading-[1.08] tracking-[-0.03em] text-white [text-wrap:balance] sm:leading-[1.06]">
+              Sri Lanka Disaster &amp; Weather Alerts, built for developers.
+            </h1>
+
+            <p class="mt-4 max-w-xl text-[15px] leading-relaxed text-zinc-400 sm:mt-5 sm:text-[17px]">
+              Query verified official government bulletins as spatial JSON, GeoJSON polygons, or OASIS CAP 1.2 XML. Resolve any GPS coordinate to its DS Division, District, River Basin, or Marine Zone in English, Sinhala, and Tamil.
+            </p>
+
+            <div class="mt-6 flex flex-col items-stretch gap-2.5 sm:mt-7 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+              <a
+                href="/docs"
+                class="inline-flex h-10 items-center justify-center rounded-md bg-white px-5 text-sm font-semibold text-[#09090b] transition-colors hover:bg-zinc-200"
+              >
+                Explore API Docs
+              </a>
+              <a
+                href="/map"
+                class="inline-flex h-10 items-center justify-center rounded-md border border-white/[0.14] bg-[#111114] px-5 text-sm font-medium text-zinc-100 transition-colors hover:border-white/[0.26] hover:bg-zinc-900"
+              >
+                Open Live Situation Map
+              </a>
+            </div>
+
+            <!-- Live National Snapshot Strip (unboxed tabular figures) -->
+            <dl class="mt-8 grid grid-cols-3 gap-3 border-t border-white/[0.08] pt-5 sm:mt-10 sm:gap-6 sm:pt-6">
+              <div>
+                <dt class="text-[10.5px] font-medium uppercase tracking-wider text-zinc-500 sm:text-[11px]">Active Alerts</dt>
+                <dd id="heroActiveAlerts" class="mt-1 font-mono text-xl font-semibold tracking-tight text-white tabular-nums sm:text-2xl">—</dd>
+              </div>
+              <div>
+                <dt class="text-[10.5px] font-medium uppercase tracking-wider text-zinc-500 sm:text-[11px]">High Severity</dt>
+                <dd id="heroHighSeverity" class="mt-1 font-mono text-xl font-semibold tracking-tight text-red-400 tabular-nums sm:text-2xl">—</dd>
+              </div>
+              <div>
+                <dt class="text-[10.5px] font-medium uppercase tracking-wider text-zinc-500 sm:text-[11px]">Feeds Online</dt>
+                <dd id="heroFeedsOnline" class="mt-1 font-mono text-xl font-semibold tracking-tight text-emerald-400 tabular-nums sm:text-2xl">—</dd>
+              </div>
+            </dl>
+          </div>
+
+          <!-- Right: Interactive Live API Playground -->
+          <div id="playground" class="min-w-0 lg:col-span-6">
+            <div class="overflow-hidden rounded-xl border border-white/[0.1] bg-[#111114] shadow-2xl shadow-black/50">
+              <!-- Preset Tabs + Language Switcher -->
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0c0c0f] px-3 py-2">
+                <div id="presetTabs" class="no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto" role="tablist" aria-label="API endpoint presets">
+                  <button
+                    type="button"
+                    data-preset="point"
+                    class="preset-btn shrink-0 whitespace-nowrap rounded-md bg-white/[0.1] px-2 py-1 text-xs font-medium text-white transition-colors"
+                    aria-selected="true"
+                  >Point</button>
+                  <button
+                    type="button"
+                    data-preset="high"
+                    class="preset-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-white"
+                    aria-selected="false"
+                  >High Alerts</button>
+                  <button
+                    type="button"
+                    data-preset="summary"
+                    class="preset-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-white"
+                    aria-selected="false"
+                  >Summary</button>
+                  <button
+                    type="button"
+                    data-preset="place"
+                    class="preset-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-white"
+                    aria-selected="false"
+                  >Place</button>
+                  <button
+                    type="button"
+                    data-preset="cap"
+                    class="preset-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-white"
+                    aria-selected="false"
+                  >CAP XML</button>
+                </div>
+
+                <div class="inline-flex shrink-0 items-center rounded-md border border-white/[0.08] bg-[#09090b] p-0.5 text-[11px] font-medium" role="group" aria-label="Response language">
+                  <button type="button" data-lang="en" class="pg-lang-btn rounded px-2 py-0.5 bg-white text-[#09090b] font-semibold">EN</button>
+                  <button type="button" data-lang="si" class="pg-lang-btn rounded px-2 py-0.5 text-zinc-400 hover:text-white">සිං</button>
+                  <button type="button" data-lang="ta" class="pg-lang-btn rounded px-2 py-0.5 text-zinc-400 hover:text-white">தமிழ்</button>
+                </div>
+              </div>
+
+              <!-- Request Bar -->
+              <div class="flex items-center gap-1.5 border-b border-white/[0.08] bg-[#0e0e11] px-3 py-2 sm:gap-2">
+                <span class="shrink-0 font-mono text-[11px] font-semibold text-emerald-400">GET</span>
+                <input
+                  id="playgroundUrlInput"
+                  type="text"
+                  aria-label="API request path"
+                  value="/v1/alerts/point?lat=6.9271&lon=79.8612&lang=en"
+                  class="min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-zinc-200 outline-none placeholder:text-zinc-600 sm:text-xs"
+                />
+                <button
+                  id="playgroundRunBtn"
+                  type="button"
+                  class="shrink-0 rounded bg-white px-2.5 py-1 text-xs font-semibold text-[#09090b] transition-colors hover:bg-zinc-200"
+                >Run</button>
+                <button
+                  id="playgroundCopyBtn"
+                  type="button"
+                  class="shrink-0 rounded border border-white/[0.12] px-2 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-white/[0.24] hover:text-white sm:px-2.5"
+                >Copy curl</button>
+              </div>
+
+              <!-- Live Output Viewport -->
+              <div class="relative">
+                <pre
+                  id="playgroundOutput"
+                  class="dark-scroll h-[280px] overflow-auto bg-[#0b0b0e] p-3.5 font-mono text-[11.5px] leading-relaxed text-zinc-300 sm:h-[340px] sm:p-4 sm:text-[12px]"
+                >Loading live response...</pre>
+              </div>
+
+              <!-- Response Telemetry Footer -->
+              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#0c0c0f] px-3.5 py-2 font-mono text-[11px] text-zinc-500 tabular-nums">
+                <div class="flex items-center gap-2">
+                  <span id="pgStatusCode" class="text-emerald-400">200 OK</span>
+                  <span class="text-zinc-700">·</span>
+                  <span id="pgLatency">—</span>
+                  <span class="text-zinc-700">·</span>
+                  <span id="pgPayloadSize">—</span>
+                </div>
+                <a id="pgRawLink" href="/v1/alerts/point?lat=6.9271&lon=79.8612&lang=en" target="_blank" rel="noopener noreferrer" class="text-zinc-400 transition-colors hover:text-white">
+                  Open raw response ↗
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
-    <aside class="side-panel">
-      <div class="tabs">
-        <button type="button" class="tab-btn active" data-tab="alerts">Alerts (<span id="alertTabCount">0</span>)</button>
-        <button type="button" class="tab-btn" data-tab="events">Events</button>
-        <button type="button" class="tab-btn" data-tab="sources">Sources &amp; Audit</button>
-      </div>
+    <!-- Capabilities Asymmetric Bento Grid -->
+    <section class="border-b border-white/[0.08] py-16 lg:py-20">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="max-w-2xl">
+          <p class="font-mono text-xs uppercase tracking-widest text-zinc-500">Capabilities</p>
+          <h2 class="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl [text-wrap:balance]">
+            Structured hazard intelligence without scraping fragile PDFs.
+          </h2>
+        </div>
 
-      <div id="tab-alerts" class="tab-content active">
-        <div id="selectionHeader" class="selection-header hidden"></div>
-        <div id="alertsList" class="cards-list"></div>
-      </div>
+        <div class="mt-8 grid grid-cols-1 gap-4 sm:mt-10 md:grid-cols-2 lg:grid-cols-12">
+          <!-- Card 01 (Wide) -->
+          <div class="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#111114] p-5 sm:p-6 lg:col-span-7">
+            <div>
+              <p class="font-mono text-xs text-zinc-500">01</p>
+              <h3 class="mt-2 text-lg font-semibold tracking-tight text-white">Spatial Point-in-Polygon &amp; Marine Zone Resolution</h3>
+              <p class="mt-2 text-sm leading-relaxed text-zinc-400">
+                Send any latitude and longitude across Sri Lanka land or coastal waters. The API resolves the exact DS Division, District, Province, overlapping River Basins, or Marine Zone and returns every applicable active warning.
+              </p>
+            </div>
+            <div class="mt-6 overflow-x-auto rounded-lg border border-white/[0.06] bg-[#09090b] px-4 py-3 font-mono text-xs text-zinc-300">
+              <div class="whitespace-nowrap text-zinc-500">GET /v1/alerts/point?lat=6.9271&amp;lon=79.8612</div>
+              <div class="mt-1.5 text-sky-300">→ Colombo DS · Colombo District · Western Province · Kelani Ganga</div>
+            </div>
+          </div>
 
-      <div id="tab-events" class="tab-content">
-        <div id="eventsList" class="cards-list"></div>
-      </div>
+          <!-- Card 02 (Narrow) -->
+          <div class="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#111114] p-6 lg:col-span-5">
+            <div>
+              <p class="font-mono text-xs text-zinc-500">02</p>
+              <h3 class="mt-2 text-lg font-semibold tracking-tight text-white">Trilingual Native Output</h3>
+              <p class="mt-2 text-sm leading-relaxed text-zinc-400">
+                Append <code class="font-mono text-xs text-zinc-200">lang=en</code>, <code class="font-mono text-xs text-zinc-200">lang=si</code>, or <code class="font-mono text-xs text-zinc-200">lang=ta</code> to receive localized hazard names, severity levels, and translated bulletin headlines.
+              </p>
+            </div>
+            <div class="mt-6 flex items-center justify-between border-t border-white/[0.06] pt-4 text-xs text-zinc-400">
+              <span>Landslide</span>
+              <span class="text-zinc-600">/</span>
+              <span>නායයෑම්</span>
+              <span class="text-zinc-600">/</span>
+              <span>நிலச்சரிவு</span>
+            </div>
+          </div>
 
-      <div id="tab-sources" class="tab-content">
-        <div id="sourcesList" class="cards-list"></div>
+          <!-- Card 03 (Narrow) -->
+          <div class="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#111114] p-6 lg:col-span-5">
+            <div>
+              <p class="font-mono text-xs text-zinc-500">03</p>
+              <h3 class="mt-2 text-lg font-semibold tracking-tight text-white">GeoJSON &amp; OASIS CAP 1.2 XML</h3>
+              <p class="mt-2 text-sm leading-relaxed text-zinc-400">
+                Feed <code class="font-mono text-xs text-zinc-200">/v1/alerts/geojson</code> directly into Leaflet, Mapbox, or QGIS, or consume <code class="font-mono text-xs text-zinc-200">/v1/alerts/cap</code> in Common Alerting Protocol 1.2 XML receivers.
+              </p>
+            </div>
+            <div class="mt-6 flex items-center gap-4 border-t border-white/[0.06] pt-4 font-mono text-xs">
+              <a href="/v1/alerts/geojson" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300">/v1/alerts/geojson ↗</a>
+              <span class="text-zinc-700">·</span>
+              <a href="/v1/alerts/cap" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300">/v1/alerts/cap ↗</a>
+            </div>
+          </div>
+
+          <!-- Card 04 (Wide) -->
+          <div class="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#111114] p-6 lg:col-span-7">
+            <div>
+              <p class="font-mono text-xs text-zinc-500">04</p>
+              <h3 class="mt-2 text-lg font-semibold tracking-tight text-white">Source-Verified Extraction &amp; ETag Caching</h3>
+              <p class="mt-2 text-sm leading-relaxed text-zinc-400">
+                Every alert carries its original government PDF URL, SLST timestamps (<code class="font-mono text-xs text-zinc-200">+05:30</code>), and verbatim <code class="font-mono text-xs text-zinc-200">source_snippet</code> verification. Conditional <code class="font-mono text-xs text-zinc-200">ETag</code> headers and CORS wildcard support keep client polling fast and lightweight.
+              </p>
+            </div>
+            <div class="mt-6 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-white/[0.06] pt-4 font-mono text-xs text-zinc-400">
+              <span>No API key required for reads</span>
+              <span class="text-zinc-700">·</span>
+              <span>HTTP 304 ETag support</span>
+              <span class="text-zinc-700">·</span>
+              <span>Access-Control-Allow-Origin: *</span>
+            </div>
+          </div>
+        </div>
       </div>
-    </aside>
+    </section>
+
+    <!-- 6 Official Sri Lanka Data Sources (Live Hydrated Grid) -->
+    <section class="border-b border-white/[0.08] py-16 lg:py-20">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="max-w-2xl">
+            <p class="font-mono text-xs uppercase tracking-widest text-zinc-500">Official Feeds</p>
+            <h2 class="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              Six government hazard pipelines monitored continuously.
+            </h2>
+          </div>
+          <a href="/v1/status" target="_blank" rel="noopener noreferrer" class="font-mono text-xs text-zinc-400 transition-colors hover:text-white">
+            Inspect /v1/status JSON ↗
+          </a>
+        </div>
+
+        <div id="feedsGrid" class="mt-8 grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.08] md:grid-cols-2 lg:grid-cols-3">
+          <!-- Populated dynamically from /v1/status & /v1/summary with static fallback -->
+          <div class="bg-[#0e0e11] p-5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-white">DMC Situation Reports</h3>
+              <span class="font-mono text-xs text-zinc-500">dmc_sitrep</span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">District and DS Division casualties, affected families, damaged houses, and safety center counts.</p>
+          </div>
+          <div class="bg-[#0e0e11] p-5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-white">NBRO Landslide Early Warnings</h3>
+              <span class="font-mono text-xs text-zinc-500">nbro_landslide</span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">Level 1 (Yellow), Level 2 (Amber), and Level 3 (Red) evacuation notices mapped to DS Divisions.</p>
+          </div>
+          <div class="bg-[#0e0e11] p-5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-white">Meteorology Advisories</h3>
+              <span class="font-mono text-xs text-zinc-500">meteo_advisory</span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">Severe lightning, heavy rainfall, strong wind, heat, and naval marine zone weather bulletins.</p>
+          </div>
+          <div class="bg-[#0e0e11] p-5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-white">Tsunami Early Warning</h3>
+              <span class="font-mono text-xs text-zinc-500">meteo_tsunami</span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">Indian Ocean seismic and coastal tsunami bulletins issued via DMC and Meteorology.</p>
+          </div>
+          <div class="bg-[#0e0e11] p-5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-white">Irrigation Hydrology</h3>
+              <span class="font-mono text-xs text-zinc-500">irrigation_hydrology</span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">River gauging station water levels and basin rainfall readings across major Sri Lankan rivers.</p>
+          </div>
+          <div class="bg-[#0e0e11] p-5">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-white">Irrigation River Floods</h3>
+              <span class="font-mono text-xs text-zinc-500">irrigation_flood</span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">Minor, Major, and Critical flood warnings mapped to river basin and downstream DS polygons.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Endpoints Quick Reference -->
+    <section class="py-16 lg:py-20">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="max-w-2xl">
+            <p class="font-mono text-xs uppercase tracking-widest text-zinc-500">REST Reference</p>
+            <h2 class="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              Core public read endpoints.
+            </h2>
+          </div>
+          <a href="/docs" class="text-sm font-medium text-sky-400 transition-colors hover:text-sky-300">
+            Full interactive reference →
+          </a>
+        </div>
+
+        <div class="mt-8 overflow-hidden rounded-xl border border-white/[0.08] bg-[#111114] md:overflow-x-auto">
+          <table class="block w-full border-collapse text-left text-sm md:table">
+            <thead class="hidden md:table-header-group">
+              <tr class="border-b border-white/[0.08] text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                <th class="px-5 py-3.5">Method &amp; Endpoint</th>
+                <th class="px-5 py-3.5">Description</th>
+                <th class="px-5 py-3.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody class="block divide-y divide-white/[0.06] text-[13px] md:table-row-group">
+              <tr class="flex flex-col gap-1.5 p-4 transition-colors hover:bg-white/[0.02] md:table-row md:p-0">
+                <td class="block break-all font-mono text-xs md:table-cell md:break-normal md:px-5 md:py-3.5">
+                  <span class="mr-2 font-semibold text-emerald-400">GET</span>
+                  <span class="text-zinc-100">/v1/alerts/point?lat=6.9271&amp;lon=79.8612</span>
+                </td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Resolve coordinates to DS Division, River Basin, or Marine Zone + active alerts.</td>
+                <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
+                  <button type="button" data-try="/v1/alerts/point?lat=6.9271&lon=79.8612" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
+                </td>
+              </tr>
+              <tr class="flex flex-col gap-1.5 p-4 transition-colors hover:bg-white/[0.02] md:table-row md:p-0">
+                <td class="block break-all font-mono text-xs md:table-cell md:break-normal md:px-5 md:py-3.5">
+                  <span class="mr-2 font-semibold text-emerald-400">GET</span>
+                  <span class="text-zinc-100">/v1/alerts/place?name=Badulla</span>
+                </td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Fuzzy lookup by District, DS Division, River Basin, or Marine Zone name.</td>
+                <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
+                  <button type="button" data-try="/v1/alerts/place?name=Badulla" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
+                </td>
+              </tr>
+              <tr class="flex flex-col gap-1.5 p-4 transition-colors hover:bg-white/[0.02] md:table-row md:p-0">
+                <td class="block break-all font-mono text-xs md:table-cell md:break-normal md:px-5 md:py-3.5">
+                  <span class="mr-2 font-semibold text-emerald-400">GET</span>
+                  <span class="text-zinc-100">/v1/alerts?hazard=landslide&amp;limit=10</span>
+                </td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Filter alerts by hazard, severity, district, source, or timestamp with pagination.</td>
+                <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
+                  <button type="button" data-try="/v1/alerts?hazard=landslide&limit=10" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
+                </td>
+              </tr>
+              <tr class="flex flex-col gap-1.5 p-4 transition-colors hover:bg-white/[0.02] md:table-row md:p-0">
+                <td class="block break-all font-mono text-xs md:table-cell md:break-normal md:px-5 md:py-3.5">
+                  <span class="mr-2 font-semibold text-emerald-400">GET</span>
+                  <span class="text-zinc-100">/v1/alerts/geojson</span>
+                </td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">GeoJSON FeatureCollection of active alert polygons for maps and GIS tools.</td>
+                <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
+                  <button type="button" data-try="/v1/alerts/geojson" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
+                </td>
+              </tr>
+              <tr class="flex flex-col gap-1.5 p-4 transition-colors hover:bg-white/[0.02] md:table-row md:p-0">
+                <td class="block break-all font-mono text-xs md:table-cell md:break-normal md:px-5 md:py-3.5">
+                  <span class="mr-2 font-semibold text-emerald-400">GET</span>
+                  <span class="text-zinc-100">/v1/alerts/cap</span>
+                </td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">OASIS Common Alerting Protocol (CAP 1.2) XML document of active warnings.</td>
+                <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
+                  <button type="button" data-try="/v1/alerts/cap" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
+                </td>
+              </tr>
+              <tr class="flex flex-col gap-1.5 p-4 transition-colors hover:bg-white/[0.02] md:table-row md:p-0">
+                <td class="block break-all font-mono text-xs md:table-cell md:break-normal md:px-5 md:py-3.5">
+                  <span class="mr-2 font-semibold text-emerald-400">GET</span>
+                  <span class="text-zinc-100">/v1/summary</span>
+                </td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">National impact totals, hazard counts, affected families, and active documents.</td>
+                <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
+                  <button type="button" data-try="/v1/summary" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
+                </td>
+              </tr>
+              <tr class="flex flex-col gap-1.5 p-4 transition-colors hover:bg-white/[0.02] md:table-row md:p-0">
+                <td class="block break-all font-mono text-xs md:table-cell md:break-normal md:px-5 md:py-3.5">
+                  <span class="mr-2 font-semibold text-emerald-400">GET</span>
+                  <span class="text-zinc-100">/v1/places/search?q=Kandy</span>
+                </td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Fuzzy autocomplete for Sri Lankan Provinces, Districts, DS Divisions, Basins &amp; Seas.</td>
+                <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
+                  <button type="button" data-try="/v1/places/search?q=Kandy" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <script
-    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-    crossorigin=""
-  ></script>
-  <script src="/static/app.js"></script>
+  <!-- Quiet Footer -->
+  <footer class="border-t border-white/[0.08] py-10">
+    <div class="mx-auto flex max-w-7xl flex-col items-start justify-between gap-4 px-4 text-xs text-zinc-500 sm:flex-row sm:items-center sm:px-6 lg:px-8">
+      <div>
+        <span class="font-semibold text-zinc-300">Sri Lanka Disaster &amp; Weather Alerts API</span>
+        <span class="mx-2 text-zinc-700">·</span>
+        <span>Open-data aggregator for official DMC, NBRO, Meteorology &amp; Irrigation bulletins.</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-5 font-mono text-[12px]">
+        <a href="/map" class="transition-colors hover:text-zinc-200">Live Map</a>
+        <a href="/docs" class="transition-colors hover:text-zinc-200">Docs</a>
+        <a href="/openapi.json" class="transition-colors hover:text-zinc-200">OpenAPI</a>
+        <a href="/health" class="transition-colors hover:text-zinc-200">Health</a>
+        <a href="https://github.com/janidu-chamod/weather-api" target="_blank" rel="noopener noreferrer" class="transition-colors hover:text-zinc-200">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/landing.js"></script>
 </body>
 </html>

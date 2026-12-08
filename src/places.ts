@@ -198,6 +198,75 @@ export const DS_CAPITAL_ALIASES: Record<string, string[]> = {
   polonnaruwa: ["thamankaduwa"],
 };
 
+export const CANONICAL_PROVINCES = [
+  "Central",
+  "Eastern",
+  "North Central",
+  "North Western",
+  "Northern",
+  "Sabaragamuwa",
+  "Southern",
+  "Uva",
+  "Western",
+] as const;
+
+export const CANONICAL_DISTRICTS = [
+  "Ampara",
+  "Anuradhapura",
+  "Badulla",
+  "Batticaloa",
+  "Colombo",
+  "Galle",
+  "Gampaha",
+  "Hambantota",
+  "Jaffna",
+  "Kalutara",
+  "Kandy",
+  "Kegalle",
+  "Kilinochchi",
+  "Kurunegala",
+  "Mannar",
+  "Matale",
+  "Matara",
+  "Monaragala",
+  "Mullaitivu",
+  "Nuwara Eliya",
+  "Polonnaruwa",
+  "Puttalam",
+  "Ratnapura",
+  "Trincomalee",
+  "Vavuniya",
+] as const;
+
+export const CANONICAL_COASTAL_MARINE_ZONES = [
+  "Puttalam to Colombo",
+  "Colombo to Galle",
+  "Galle to Hambantota",
+  "Hambantota to Pottuvil",
+  "Pottuvil to Batticaloa",
+  "Batticaloa to Trincomalee",
+  "Trincomalee to Kankesanthurai",
+  "Kankesanthurai to Mannar",
+  "Mannar to Puttalam",
+] as const;
+
+export const CANONICAL_REGIONAL_MARINE_ZONES = [
+  "Sri Lanka Deep Sea",
+  "Bay of Bengal",
+  "Arabian Sea",
+  "Gulf of Mannar",
+  "Palk Bay",
+] as const;
+
+const IGNORABLE_NON_PLACE_RE =
+  /^(?:other\s+(?:areas?|parts?|places?|regions?|districts?|provinces?)(?:\s+of\s+(?:the\s+)?(?:island|country|sri\s*lanka))?|rest\s+of\s+(?:the\s+)?(?:island|country|sri\s*lanka)|(?:some|several|most|many|few|various|all|surrounding|adjacent|nearby|remaining)\s+(?:areas?|places?|parts?|locations?|regions?)(?:\s+of\s+(?:the\s+)?(?:island|country|sri\s*lanka))?|island[-\s]?wide|nation[-\s]?wide|(?:across|over|around)\s+the\s+island|the\s+island|elsewhere|general\s+areas?)$/i;
+
+export function isIgnorableNonPlaceLocation(rawName: string): boolean {
+  const cleaned = rawName.trim().replace(/[.,;:]+$/, "").replace(/\s+/g, " ");
+  if (!cleaned) return true;
+  return IGNORABLE_NON_PLACE_RE.test(cleaned);
+}
+
 const MARINE_SECTOR_NORMS = [
   "puttalamtocolombo",
   "colombotogalle",
@@ -210,29 +279,203 @@ const MARINE_SECTOR_NORMS = [
   "mannartoputtalam",
 ] as const;
 
-const MARINE_PORT_POSITIONS: Array<[RegExp, number]> = [
-  [/\bputtalam\b/i, 0],
-  [/\bchilaw\b/i, 0.4],
-  [/\bnegombo\b/i, 0.7],
-  [/\bcolombo\b/i, 1],
-  [/\bkalutara\b|\bberuwala\b|\bbentota\b/i, 1.5],
-  [/\bgalle\b/i, 2],
-  [/\bmatara\b|\bweligama\b/i, 2.4],
-  [/\btangalle\b/i, 2.7],
-  [/\bhambantota\b/i, 3],
-  [/\bkirinda\b|\byala\b/i, 3.5],
-  [/\bpottuvil\b|\bpothuvil\b/i, 4],
-  [/\bkalmunai\b|\boluvil\b/i, 4.6],
-  [/\bbatticaloa\b/i, 5],
-  [/\bkalkudah\b|\bvakarai\b/i, 5.5],
-  [/\btrincomalee\b/i, 6],
-  [/\bmullaitivu\b|\bmullaitheevu\b/i, 6.5],
-  [/\bpoint\s+pedro\b/i, 6.85],
-  [/\bkankesanthurai\b|\bkankesanturai\b|\bkks\b/i, 7],
-  [/\bjaffna\b|\bkayts\b/i, 7.25],
-  [/\bmannar\b|\btalaimannar\b/i, 8],
-  [/\bkalpitiya\b/i, 8.6],
+interface MarinePortEntry {
+  names: string[];
+  pos: number;
+}
+
+const MARINE_PORT_ENTRIES: MarinePortEntry[] = [
+  { names: ["puttalam"], pos: 0 },
+  { names: ["chilaw"], pos: 0.4 },
+  { names: ["negombo"], pos: 0.7 },
+  { names: ["colombo"], pos: 1 },
+  { names: ["kalutara", "beruwala", "bentota"], pos: 1.5 },
+  { names: ["galle"], pos: 2 },
+  { names: ["matara", "weligama"], pos: 2.4 },
+  { names: ["tangalle"], pos: 2.7 },
+  { names: ["hambantota"], pos: 3 },
+  { names: ["kirinda", "yala"], pos: 3.5 },
+  { names: ["pottuvil", "pothuvil"], pos: 4 },
+  { names: ["kalmunai", "oluvil"], pos: 4.6 },
+  { names: ["batticaloa"], pos: 5 },
+  { names: ["kalkudah", "vakarai"], pos: 5.5 },
+  { names: ["trincomalee"], pos: 6 },
+  { names: ["mullaitivu", "mullaitheevu"], pos: 6.5 },
+  { names: ["point pedro"], pos: 6.85 },
+  { names: ["kankesanthurai", "kks"], pos: 7 },
+  { names: ["jaffna", "kayts"], pos: 7.25 },
+  { names: ["mannar", "talaimannar"], pos: 8 },
+  { names: ["kalpitiya"], pos: 8.6 },
 ];
+
+const MARINE_PORT_STOP_WORDS = new Set([
+  "sea",
+  "seas",
+  "area",
+  "areas",
+  "coast",
+  "coastal",
+  "off",
+  "from",
+  "via",
+  "and",
+  "the",
+  "for",
+  "near",
+  "extending",
+  "around",
+  "island",
+  "deep",
+  "between",
+  "along",
+  "north",
+  "south",
+  "east",
+  "west",
+  "northeast",
+  "northwest",
+  "southeast",
+  "southwest",
+  "northern",
+  "southern",
+  "eastern",
+  "western",
+  "sri",
+  "lanka",
+  "bay",
+  "bengal",
+  "arabian",
+  "gulf",
+  "palk",
+  "strait",
+  "waters",
+  "ocean",
+  "indian",
+  "zone",
+  "zones",
+  "stretch",
+  "sector",
+  "rough",
+  "very",
+  "fairly",
+  "strong",
+  "winds",
+  "wind",
+  "gale",
+  "gales",
+  "warning",
+  "advisory",
+  "alert",
+  "boat",
+  "boats",
+  "multi",
+  "day",
+  "fishing",
+  "naval",
+  "communities",
+  "shallow",
+  "region",
+  "regions",
+  "shore",
+  "shores",
+  "port",
+  "ports",
+  "harbour",
+  "harbor",
+  "cape",
+  "point",
+  "eez",
+]);
+
+function rangesOverlap(a: [number, number], b: [number, number]): boolean {
+  return a[0] < b[1] && b[0] < a[1];
+}
+
+function matchSingleMarinePortToken(token: string): { pos: number; score: number } | null {
+  if (MARINE_PORT_STOP_WORDS.has(token)) return null;
+  const tokCanon = canonicalizeSlSpelling(token);
+  let bestPos: number | null = null;
+  let bestScore = -1;
+
+  for (const entry of MARINE_PORT_ENTRIES) {
+    for (const candidate of entry.names) {
+      if (candidate.includes(" ")) continue;
+      if (token === candidate) {
+        return { pos: entry.pos, score: 100 };
+      }
+      if (token.length < 4 || candidate.length < 4) continue;
+
+      const candCanon = canonicalizeSlSpelling(candidate);
+      if (tokCanon === candCanon) {
+        if (99 > bestScore) {
+          bestScore = 99;
+          bestPos = entry.pos;
+        }
+        continue;
+      }
+
+      if (Math.abs(token.length - candidate.length) > 3) continue;
+      const rawSim = similarityRatio(token, candidate);
+      const canonSim = similarityRatio(tokCanon, candCanon);
+      const score = Math.max(rawSim, canonSim);
+      if (score > bestScore) {
+        bestScore = score;
+        bestPos = entry.pos;
+      }
+    }
+  }
+
+  if (bestPos !== null && bestScore >= 82) {
+    return { pos: bestPos, score: bestScore };
+  }
+  return null;
+}
+
+function extractMarinePortHits(
+  lower: string,
+  consumedRanges: Array<[number, number]>
+): Array<{ index: number; pos: number }> {
+  const hits: Array<{ index: number; pos: number }> = [];
+  const used: Array<[number, number]> = [...consumedRanges];
+
+  // 1. Multi-word port names (e.g. "point pedro") and short abbreviations (e.g. "kks")
+  for (const entry of MARINE_PORT_ENTRIES) {
+    for (const name of entry.names) {
+      if (!name.includes(" ") && name.length > 3) continue;
+      const pattern = name.includes(" ")
+        ? `\\b${name
+            .split(/\s+/)
+            .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+            .join("\\s+")}\\b`
+        : `\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`;
+      const re = new RegExp(pattern, "g");
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(lower)) !== null) {
+        const range: [number, number] = [m.index, m.index + m[0].length];
+        if (!used.some((u) => rangesOverlap(u, range))) {
+          used.push(range);
+          hits.push({ index: m.index, pos: entry.pos });
+        }
+      }
+    }
+  }
+
+  // 2. Single-word tokens with exact, phonetic, and fuzzy matching
+  const tokenRe = /[a-z]{3,}/g;
+  let tm: RegExpExecArray | null;
+  while ((tm = tokenRe.exec(lower)) !== null) {
+    const range: [number, number] = [tm.index, tm.index + tm[0].length];
+    if (used.some((u) => rangesOverlap(u, range))) continue;
+    const matched = matchSingleMarinePortToken(tm[0]);
+    if (matched) {
+      used.push(range);
+      hits.push({ index: tm.index, pos: matched.pos });
+    }
+  }
+
+  hits.sort((a, b) => a.index - b.index);
+  return hits;
+}
 
 export const MARINE_ZONE_ALIASES: Record<string, string[]> = {
   palkbay: ["kankesanthuraitomannar"],
@@ -313,12 +556,23 @@ export function expandMarineZoneTargets(rawName: string): string[] | null {
 
   const lower = text.toLowerCase();
   const targets = new Set<string>();
+  const consumedRanges: Array<[number, number]> = [];
 
-  if (/\bbay\s+of\s+bengal\b/.test(lower)) targets.add("bayofbengal");
-  if (/\barabian\s+sea\b/.test(lower)) targets.add("arabiansea");
-  if (/\bpalk\s+(?:bay|strait)\b/.test(lower)) targets.add("kankesanthuraitomannar");
-  if (/\bgulf\s+of\s+mannar\b/.test(lower)) targets.add("mannartoputtalam");
-  if (/\bsri\s*lanka\s+deep\s*sea\b|\beez\b/.test(lower)) targets.add("srilankadeepsea");
+  const regionalChecks: Array<[RegExp, string]> = [
+    [/\bbay\s+of\s+bengal\b/g, "bayofbengal"],
+    [/\barabian\s+sea\b/g, "arabiansea"],
+    [/\bpalk\s+(?:bay|strait)\b/g, "kankesanthuraitomannar"],
+    [/\bgulf\s+of\s+mannar\b/g, "mannartoputtalam"],
+    [/\bsri\s*lanka\s+deep\s*sea\b|\beez\b/g, "srilankadeepsea"],
+  ];
+
+  for (const [re, target] of regionalChecks) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(lower)) !== null) {
+      targets.add(target);
+      consumedRanges.push([m.index, m.index + m[0].length]);
+    }
+  }
 
   if (
     /\bsea\s+areas?\s+around\s+the\s+island\b|\ball\s+coastal\b|\bcoastal\s+waters\s+around\b/.test(
@@ -330,18 +584,12 @@ export function expandMarineZoneTargets(rawName: string): string[] | null {
     return [...targets];
   }
 
-  const hits: Array<{ index: number; pos: number }> = [];
-  for (const [re, pos] of MARINE_PORT_POSITIONS) {
-    const m = re.exec(lower);
-    if (m) {
-      hits.push({ index: m.index, pos });
-    }
-  }
-  hits.sort((a, b) => a.index - b.index);
+  const hits = extractMarinePortHits(lower, consumedRanges);
 
   if (hits.length >= 2) {
     // Expect "from X to Y [via A, B]" phrasing -> first two ordered mentions when separated by 'to', else first->second
-    const viaIdx = lower.indexOf(" via ");
+    const viaMatch = /\bvia\b/.exec(lower);
+    const viaIdx = viaMatch ? viaMatch.index : -1;
     const mainPart = viaIdx !== -1 ? hits.filter((h) => h.index < viaIdx) : hits;
     const viaPart = viaIdx !== -1 ? hits.filter((h) => h.index >= viaIdx) : [];
 
@@ -1038,6 +1286,7 @@ export function resolvePlacesByName(
   if (!normTarget) return [];
 
   let candidates = allPlaces.filter((p) => allowedLevels.includes(p.admin_level));
+  let isDistrictScoped = false;
 
   if (allowedLevels.length === 1 && allowedLevels[0] === "ds_division" && parentDistrict) {
     const normParent = normalizeName(parentDistrict);
@@ -1050,6 +1299,7 @@ export function resolvePlacesByName(
     });
     if (scoped.length > 0) {
       candidates = scoped;
+      isDistrictScoped = true;
     }
   }
 
@@ -1138,21 +1388,49 @@ export function resolvePlacesByName(
     }
   }
 
+  const scoreCandidate = (candNorm: string): number => {
+    let score = fuzzyScore(normTarget, candNorm);
+    if (canonTarget.length >= 4) {
+      const candCanon = canonicalizeSlSpelling(candNorm);
+      if (candCanon.length >= 4) {
+        const phoneticScore = fuzzyScore(canonTarget, candCanon) * 0.98;
+        if (phoneticScore > score) score = phoneticScore;
+      }
+    }
+    return score;
+  };
+
   let bestScore = -1;
+  let secondBestScore = -1;
   let bestPlace: PlaceRecord | null = null;
   for (const p of candidates) {
-    let score = fuzzyScore(normTarget, p.normalized_name);
+    let score = scoreCandidate(p.normalized_name);
     for (const parenNorm of extractParenNorms(p.name_en)) {
-      const parenScore = fuzzyScore(normTarget, parenNorm);
+      const parenScore = scoreCandidate(parenNorm);
       if (parenScore > score) score = parenScore;
     }
     if (score > bestScore) {
+      secondBestScore = bestScore;
       bestScore = score;
       bestPlace = p;
+    } else if (score > secondBestScore) {
+      secondBestScore = score;
     }
   }
 
   if (bestPlace && bestScore >= fuzzyCutoff) {
+    return [bestPlace];
+  }
+  // Safe district-scoped second pass: when already narrowed to a single district (4-22 DS divisions),
+  // accept an unambiguous near-miss phonetic/fuzzy match so minor PDF typos don't fail resolution.
+  const districtScopedCutoff = Math.min(fuzzyCutoff, 78);
+  if (
+    bestPlace &&
+    isDistrictScoped &&
+    normTarget.length >= 5 &&
+    bestScore >= districtScopedCutoff &&
+    bestScore - secondBestScore >= 6
+  ) {
     return [bestPlace];
   }
   return [];

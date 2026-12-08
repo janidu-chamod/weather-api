@@ -35,8 +35,10 @@ import {
   canonicalizeSlSpelling,
   DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
+  expandMarineZoneTargets,
   extractIssuedFromText,
   inferBulletinType,
+  isIgnorableNonPlaceLocation,
   normalizeName,
   parseReportTimestamp,
   PLACE_ALIASES,
@@ -3724,6 +3726,209 @@ test("Gemini overload failover helpers, hardened webhook IP validation, and safe
   assert.equal(trimmed.includes("WEATHER FORECAST FOR SEA AREAS"), true);
   assert.equal(trimmed.includes("මුහුදු ප්‍රදද්ශ සඳහා"), false);
   assert.equal(trimmed.includes("දමම පද්ධතිය"), false);
+});
+
+test("phonetic and fuzzy marine port matching resolves typos without false-matching weather words", () => {
+  // Exact production miss: 'Kankasanthurai' (missing 'e' -> 'a') to Galle spans the 4 west-coast sectors
+  assert.deepEqual(expandMarineZoneTargets("Kankasanthurai to Galle"), [
+    "kankesanthuraitomannar",
+    "mannartoputtalam",
+    "puttalamtocolombo",
+    "colombotogalle",
+  ]);
+  assert.deepEqual(expandMarineZoneTargets("Kankasanthurai - Galle"), [
+    "kankesanthuraitomannar",
+    "mannartoputtalam",
+    "puttalamtocolombo",
+    "colombotogalle",
+  ]);
+  assert.deepEqual(
+    expandMarineZoneTargets("Kankasanthurai to Galle via Trincomale and Potuvil"),
+    [
+      "trincomaleetokankesanthurai",
+      "batticaloatotrincomalee",
+      "pottuviltobatticaloa",
+      "hambantotatopottuvil",
+      "galletohambantota",
+    ]
+  );
+
+  // Common phonetic & 1-character typos across coastal stretches
+  assert.deepEqual(expandMarineZoneTargets("Hambanthota to Potuvil"), ["hambantotatopottuvil"]);
+  assert.deepEqual(expandMarineZoneTargets("Trincomale to Batticalo"), ["batticaloatotrincomalee"]);
+  assert.deepEqual(expandMarineZoneTargets("Mannar to Colomb via Puttlam"), [
+    "mannartoputtalam",
+    "puttalamtocolombo",
+  ]);
+  assert.deepEqual(expandMarineZoneTargets("KKS to Galle"), [
+    "kankesanthuraitomannar",
+    "mannartoputtalam",
+    "puttalamtocolombo",
+    "colombotogalle",
+  ]);
+  assert.deepEqual(expandMarineZoneTargets("Point Pedro to Trincomale"), [
+    "trincomaleetokankesanthurai",
+  ]);
+
+  // Weather word 'gale' must NOT falsely trigger Galle; Gulf of Mannar must NOT pull in KKS-to-Mannar
+  assert.deepEqual(expandMarineZoneTargets("Gale force winds in Bay of Bengal"), ["bayofbengal"]);
+  assert.deepEqual(expandMarineZoneTargets("Sea areas in the Gulf of Mannar"), ["mannartoputtalam"]);
+  assert.equal(expandMarineZoneTargets("Atlantis to Neverland"), null);
+});
+
+test("non-place boilerplate filtering skips generic island phrases while preserving real rejections", async () => {
+  assert.equal(isIgnorableNonPlaceLocation("Other areas of the island"), true);
+  assert.equal(isIgnorableNonPlaceLocation("Rest of the island."), true);
+  assert.equal(isIgnorableNonPlaceLocation("Some places"), true);
+  assert.equal(isIgnorableNonPlaceLocation("Islandwide"), true);
+  assert.equal(isIgnorableNonPlaceLocation("Atlantis"), false);
+  assert.equal(isIgnorableNonPlaceLocation("UnknownPlaceXYZ"), false);
+  assert.equal(isIgnorableNonPlaceLocation("Colombo"), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-api-boilerplate-"));
+  const dbPath = path.join(tmpDir, "disaster.sqlite");
+  try {
+    const store = new DisasterStore(
+      {
+        places: makeSeedPlaces(),
+        documents: [],
+        alerts: [],
+        audit_rejected: [],
+        system_status: [],
+        alert_events: [],
+      },
+      dbPath
+    );
+
+    const result = await ingestReport(store, {
+      sourceSystem: "meteo_advisory",
+      sourceUrl: "https://meteo.gov.lk/general-forecast-boilerplate.pdf",
+      rawText:
+        "GENERAL WEATHER FORECAST\nHeavy falls above 100 mm are likely in Western Province. Showers in other areas of the island.",
+      report: {
+        issued_at: "2026-12-08 06:00",
+        expires_at: null,
+        bulletin_type: "general_forecast",
+        headline_summary: "Heavy rain above 100 mm is likely in Western Province.",
+        headline_summary_si: null,
+        headline_summary_ta: null,
+        alerts: [
+          {
+            location_name: "Western",
+            parent_district: null,
+            admin_level: "province",
+            hazard: "heavy_rain",
+            severity: "high",
+            native_level: "Heavy Falls >100mm",
+            reason: "Heavy rainfall above 100 mm is likely.",
+            source_snippet: "Heavy falls above 100 mm are likely in Western Province.",
+            affected_families: null,
+            affected_persons: null,
+            deaths: null,
+            injured: null,
+            missing: null,
+            houses_fully_damaged: null,
+            houses_partially_damaged: null,
+            safety_centers: null,
+            rainfall_mm: 100,
+            water_level_m: null,
+          },
+          {
+            location_name: "Other areas of the island",
+            parent_district: null,
+            admin_level: "province",
+            hazard: "heavy_rain",
+            severity: "low",
+            native_level: "Heavy Falls >75mm",
+            reason: "Showers likely in other areas of the island.",
+            source_snippet: "Showers in other areas of the island.",
+            affected_families: null,
+            affected_persons: null,
+            deaths: null,
+            injured: null,
+            missing: null,
+            houses_fully_damaged: null,
+            houses_partially_damaged: null,
+            safety_centers: null,
+            rainfall_mm: null,
+            water_level_m: null,
+          },
+        ],
+      },
+    });
+
+    assert.equal(result.alerts_inserted, 1);
+    assert.deepEqual(result.rejected, []);
+    assert.equal(store.auditRejected.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("district-scoped phonetic fuzzy DS matching and canonical gazetteer prompt guidance", () => {
+  const dsPlaces: PlaceRecord[] = [
+    {
+      p_code: "LK2103",
+      admin_level: "ds_division",
+      name_en: "Thimbirigasyaya",
+      name_si: null,
+      name_ta: null,
+      normalized_name: "thimbirigasyaya",
+      parent_p_code: "LK11",
+      province_name: "Western",
+      district_name: "Colombo",
+      centroid_lat: 6.89,
+      centroid_lon: 79.87,
+      geometry: null,
+    },
+    {
+      p_code: "LK2104",
+      admin_level: "ds_division",
+      name_en: "Seethawaka",
+      name_si: null,
+      name_ta: null,
+      normalized_name: "seethawaka",
+      parent_p_code: "LK11",
+      province_name: "Western",
+      district_name: "Colombo",
+      centroid_lat: 6.95,
+      centroid_lon: 80.18,
+      geometry: null,
+    },
+    {
+      p_code: "LK2105",
+      admin_level: "ds_division",
+      name_en: "Homagama",
+      name_si: null,
+      name_ta: null,
+      normalized_name: "homagama",
+      parent_p_code: "LK11",
+      province_name: "Western",
+      district_name: "Colombo",
+      centroid_lat: 6.84,
+      centroid_lon: 80.0,
+      geometry: null,
+    },
+  ];
+
+  // Multi-character typo ('Thimbirigasya' / 'Sithavako' phonetic inside Colombo district)
+  const resolver = new PlaceResolver(dsPlaces);
+  assert.equal(resolver.resolve("Sithavako", "ds_division", "Colombo")?.p_code, "LK2104");
+  assert.equal(resolver.resolve("Thimbirigasya", "ds_division", "Colombo")?.p_code, "LK2103");
+  // Unrelated bogus name inside Colombo still rejects cleanly
+  assert.equal(resolver.resolve("UnknownPlaceXYZ", "ds_division", "Colombo"), null);
+  assert.equal(resolver.resolve("Atlantis", "ds_division", "Colombo"), null);
+
+  // Prompts include canonical provinces, districts, and marine zones
+  const marinePrompt = buildFeedPromptConfig(
+    "LSA/2026/12/08 Rough seas expected from Kankesanthurai to Galle.",
+    "meteo_advisory",
+    "marine_advisory"
+  );
+  assert.equal(marinePrompt.systemInstruction.includes("Provinces (9):"), true);
+  assert.equal(marinePrompt.systemInstruction.includes("Districts (25):"), true);
+  assert.equal(marinePrompt.systemInstruction.includes("Kankesanthurai to Mannar"), true);
+  assert.equal(marinePrompt.systemInstruction.includes("Other areas of the island"), true);
 });
 
 
