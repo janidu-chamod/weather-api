@@ -276,7 +276,7 @@ test("ingestReport handles deduplication, supersession, audit rejection, events,
     system_status: [],
     alert_events: [],
   };
-  const store = new DisasterStore(emptySeed, dbPath);
+  const store = await DisasterStore.create(emptySeed, dbPath);
 
   const first = await ingestReport(store, {
     sourceSystem: "nbro_landslide",
@@ -338,7 +338,7 @@ test("ingestReport handles deduplication, supersession, audit rejection, events,
   assert.equal(first.alerts_inserted, 1);
   assert.deepEqual(first.rejected, ["Atlantis (ds_division)"]);
   assert.equal(first.events_recorded, 1);
-  assert.equal(store.alertEvents[0].event_type, "new");
+  assert.equal((await store.getAlertEvents())[0].event_type, "new");
   assert.equal(fs.existsSync(dbPath), true);
 
   // Duplicate rawText is skipped
@@ -395,22 +395,23 @@ test("ingestReport handles deduplication, supersession, audit rejection, events,
   });
 
   assert.equal(escalated.status, "ingested");
-  assert.equal(store.getDocumentById(first.document_id)?.is_superseded, 1);
-  assert.equal(store.alertEvents[store.alertEvents.length - 1].event_type, "escalated");
+  assert.equal((await store.getDocumentById(first.document_id))?.is_superseded, 1);
+  const eventsAfterEsc = await store.getAlertEvents();
+  assert.equal(eventsAfterEsc[eventsAfterEsc.length - 1].event_type, "escalated");
 
   // Reloading from SQLite database preserves full state
   store.close();
-  const reloaded = DisasterStore.fromFile(dbPath);
-  assert.equal(reloaded.documents.length, 2);
-  assert.equal(reloaded.alerts.length, 2);
-  assert.equal(reloaded.auditRejected.length, 1);
+  const reloaded = await DisasterStore.fromFile(dbPath);
+  assert.equal((await reloaded.getDocuments()).length, 2);
+  assert.equal((await reloaded.getAlerts()).length, 2);
+  assert.equal((await reloaded.getAuditRejected()).length, 1);
   reloaded.close();
 
   // Automatic migration from legacy JSON seed file into new SQLite DB
   const legacyJsonPath = path.join(tmpDir, "disaster-data.json");
   const migratedDbPath = path.join(tmpDir, "migrated.sqlite");
   fs.writeFileSync(legacyJsonPath, JSON.stringify(emptySeed), "utf-8");
-  const migrated = DisasterStore.fromFile(migratedDbPath, legacyJsonPath);
+  const migrated = await DisasterStore.fromFile(migratedDbPath, legacyJsonPath);
   assert.equal(fs.existsSync(migratedDbPath), true);
   assert.equal(migrated.allPlaces.length, emptySeed.places.length);
   migrated.close();
@@ -450,7 +451,7 @@ test("ingestReport staging guard, chronological guard, and deep-sea marine empty
     system_status: [],
     alert_events: [],
   };
-  const store = new DisasterStore(emptySeed, null);
+  const store = await DisasterStore.create(emptySeed, null);
 
   // 1. Seed a valid NBRO bulletin
   const initial = await ingestReport(store, {
@@ -530,8 +531,8 @@ test("ingestReport staging guard, chronological guard, and deep-sea marine empty
       }),
     /Extraction quality guard/
   );
-  assert.equal(store.getDocumentById(initial.document_id)?.is_superseded, 0);
-  assert.equal(store.alerts.length, 1);
+  assert.equal((await store.getDocumentById(initial.document_id))?.is_superseded, 0);
+  assert.equal((await store.getAlerts()).length, 1);
 
   // 3. Chronological guard: older timestamp must NOT supersede newer active bulletin
   const stale = await ingestReport(store, {
@@ -570,8 +571,8 @@ test("ingestReport staging guard, chronological guard, and deep-sea marine empty
     },
   });
   assert.equal(stale.status, "skipped_stale");
-  assert.equal(store.getDocumentById(initial.document_id)?.is_superseded, 0);
-  assert.equal(store.getDocumentById(stale.document_id)?.is_superseded, 1);
+  assert.equal((await store.getDocumentById(initial.document_id))?.is_superseded, 0);
+  assert.equal((await store.getDocumentById(stale.document_id))?.is_superseded, 1);
 
   // 4. Deep-sea marine advisory with empty alerts succeeds without tripping quality guard
   const marine = await ingestReport(store, {
@@ -712,7 +713,7 @@ test("reconcileSitrepAlerts corrects shifted LLM SitRep metrics from District To
   assert.equal(totals.get("LK81")?.safety_centers, 0);
   assert.equal(totals.get("LK11")?.injured, 3);
 
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places,
       documents: [],
@@ -782,7 +783,7 @@ test("reconcileSitrepAlerts corrects shifted LLM SitRep metrics from District To
   });
 
   assert.equal(res.status, "ingested");
-  const badullaAlert = store.alerts.find((a) => a.district_pcode === "LK81");
+  const badullaAlert = (await store.getAlerts()).find((a) => a.district_pcode === "LK81");
   assert.equal(badullaAlert?.houses_fully_damaged, 2);
   assert.equal(badullaAlert?.houses_partially_damaged, 122);
   assert.equal(badullaAlert?.safety_centers, 0);
@@ -794,7 +795,7 @@ test("exportSeedFile writes a complete SeedDataset snapshot reloadable into SQLi
   try {
     const dbPath = path.join(tmpDir, "source.sqlite");
     const exportPath = path.join(tmpDir, "exported-seed.json");
-    const store = new DisasterStore(
+    const store = await DisasterStore.create(
       {
         places: makeSeedPlaces(),
         documents: [],
@@ -806,14 +807,15 @@ test("exportSeedFile writes a complete SeedDataset snapshot reloadable into SQLi
       dbPath
     );
 
-    store.updateSystemStatus("dmc_sitrep", true, null);
-    store.exportSeedFile(exportPath);
+    await store.updateSystemStatus("dmc_sitrep", true, null);
+    await store.exportSeedFile(exportPath);
     store.close();
 
-    const reloaded = DisasterStore.fromFile(path.join(tmpDir, "reloaded.sqlite"), exportPath);
+    const reloaded = await DisasterStore.fromFile(path.join(tmpDir, "reloaded.sqlite"), exportPath);
     assert.equal(reloaded.allPlaces.length, 5);
-    assert.equal(reloaded.systemStatus.length, 1);
-    assert.equal(reloaded.systemStatus[0].status, "live");
+    const reloadedStatuses = await reloaded.getSystemStatus();
+    assert.equal(reloadedStatuses.length, 1);
+    assert.equal(reloadedStatuses[0].status, "live");
     reloaded.close();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -929,7 +931,7 @@ test("river flood withdrawal supersedes active warning and no-tsunami bulletin i
     }
   );
 
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places,
       documents: [],
@@ -978,7 +980,7 @@ test("river flood withdrawal supersedes active warning and no-tsunami bulletin i
     },
   });
   assert.equal(warnRes.status, "ingested");
-  assert.equal(store.queryFilteredAlerts({ include_expired: true }).length, 1);
+  assert.equal((await store.queryFilteredAlerts({ include_expired: true })).length, 1);
 
   const withdrawRes = await ingestReport(store, {
     sourceSystem: "irrigation_flood",
@@ -995,9 +997,10 @@ test("river flood withdrawal supersedes active warning and no-tsunami bulletin i
     },
   });
   assert.equal(withdrawRes.status, "ingested");
-  assert.equal(store.getDocumentById(warnRes.document_id)?.is_superseded, 1);
-  assert.equal(store.queryFilteredAlerts({ include_expired: true }).length, 0);
-  assert.equal(store.alertEvents[store.alertEvents.length - 1].event_type, "cleared");
+  assert.equal((await store.getDocumentById(warnRes.document_id))?.is_superseded, 1);
+  assert.equal((await store.queryFilteredAlerts({ include_expired: true })).length, 0);
+  const withdrawEvents = await store.getAlertEvents();
+  assert.equal(withdrawEvents[withdrawEvents.length - 1].event_type, "cleared");
 
   const tsunamiRes = await ingestReport(store, {
     sourceSystem: "meteo_tsunami",
@@ -1413,7 +1416,7 @@ test("extractSitrepDistrictTotals and ingestReport handle wrapped District Total
   assert.equal(totals.get("LK52")?.affected_families, 3794);
   assert.equal(totals.get("LK52")?.affected_persons, 12047);
 
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places,
       documents: [],
@@ -1464,7 +1467,7 @@ test("extractSitrepDistrictTotals and ingestReport handle wrapped District Total
 
   assert.equal(res.status, "ingested");
   assert.equal(res.bulletin_type, "drought_sitrep");
-  const ampara = store.alerts.find((a) => a.district_pcode === "LK52");
+  const ampara = (await store.getAlerts()).find((a) => a.district_pcode === "LK52");
   assert.equal(ampara?.affected_families, 3794);
   assert.equal(ampara?.affected_persons, 12047);
 });
@@ -1515,7 +1518,7 @@ test("pruneCache removes expired and excess entries while preserving protectedHa
 });
 
 test("ingestReport guards against unparseable issued_at, pre-expired expires_at, and duplicate alerts", async () => {
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: makeSeedPlaces(),
       documents: [],
@@ -1591,8 +1594,8 @@ test("ingestReport guards against unparseable issued_at, pre-expired expires_at,
       }),
     /timestamp guard/i
   );
-  assert.equal(store.documents.length, 1);
-  assert.equal(store.alerts.length, 1);
+  assert.equal((await store.getDocuments()).length, 1);
+  assert.equal((await store.getAlerts()).length, 1);
 
   // 2. Corrupted expires_at <= issued_at is cleared to null, and duplicate place+hazard collapses cleanly
   const dedupRes = await ingestReport(store, {
@@ -1653,10 +1656,11 @@ test("ingestReport guards against unparseable issued_at, pre-expired expires_at,
 
   assert.equal(dedupRes.status, "ingested");
   assert.equal(dedupRes.alerts_inserted, 1);
-  const newestDoc = store.documents[store.documents.length - 1];
+  const allDocs = await store.getDocuments();
+  const newestDoc = allDocs[allDocs.length - 1];
   // Corrupted expires_at <= issued_at is cleared and receives the 48-hour default TTL
   assert.equal(newestDoc.expires_at, formatUtcSql(secondIssuedMs + 48 * 3600_000));
-  const activeAlerts = store.queryFilteredAlerts({ include_expired: false });
+  const activeAlerts = await store.queryFilteredAlerts({ include_expired: false });
   assert.equal(activeAlerts.length, 1);
   assert.equal(activeAlerts[0].severity, "high");
   assert.equal(activeAlerts[0].verification_status, "verified");
@@ -1746,7 +1750,7 @@ test("marine_zone stretch expansion, aliases, ingestion, and SQLite seed sync", 
   );
 
   // 4. Ingest marine advisory report into store
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: allPlaces,
       documents: [],
@@ -1819,7 +1823,7 @@ test("marine_zone stretch expansion, aliases, ingestion, and SQLite seed sync", 
 
   assert.equal(marineIngest.status, "ingested");
   assert.equal(marineIngest.alerts_inserted, 3);
-  const formatted = store.formatAlerts(store.queryFilteredAlerts({ include_expired: true }), true, "en");
+  const formatted = store.formatAlerts(await store.queryFilteredAlerts({ include_expired: true }), true, "en");
   assert.equal(formatted.length, 3);
   const bobAlert = formatted.find((a) => a.place === "Bay of Bengal")!;
   assert.equal(bobAlert.admin_level, "marine_zone");
@@ -1832,7 +1836,7 @@ test("marine_zone stretch expansion, aliases, ingestion, and SQLite seed sync", 
   try {
     const dbPath = path.join(tmpDir, "existing.sqlite");
     const seedJsonPath = path.join(tmpDir, "seed.json");
-    const oldStore = new DisasterStore(
+    const oldStore = await DisasterStore.create(
       {
         places: makeSeedPlaces(),
         documents: [],
@@ -1859,7 +1863,7 @@ test("marine_zone stretch expansion, aliases, ingestion, and SQLite seed sync", 
       "utf-8"
     );
 
-    const upgradedStore = DisasterStore.fromFile(dbPath, seedJsonPath);
+    const upgradedStore = await DisasterStore.fromFile(dbPath, seedJsonPath);
     assert.equal(upgradedStore.marineZones.length, 12);
     assert.ok(upgradedStore.getPlaceByPcode("LK-SEA-CMB-GAL"));
     upgradedStore.close();
@@ -1966,7 +1970,7 @@ test("river_basin aliases, hydrology unknown-station fallback, notice fallback, 
   assert.equal(verifySnippet(parsedNotice.alerts[0].source_snippet, nilwalaNotice), "verified");
 
   // 4. Ingest river_basin alert into store and format cleanly
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: allPlaces,
       documents: [],
@@ -1984,7 +1988,7 @@ test("river_basin aliases, hydrology unknown-station fallback, notice fallback, 
   });
   assert.equal(ingested.status, "ingested");
   assert.equal(ingested.alerts_inserted, 1);
-  const formatted = store.formatAlerts(store.queryFilteredAlerts({ include_expired: true }), true, "en");
+  const formatted = store.formatAlerts(await store.queryFilteredAlerts({ include_expired: true }), true, "en");
   assert.equal(formatted.length, 1);
   assert.equal(formatted[0].admin_level, "river_basin");
   assert.equal(formatted[0].place, "Kelani Ganga");
@@ -1997,7 +2001,7 @@ test("river_basin aliases, hydrology unknown-station fallback, notice fallback, 
   try {
     const dbPath = path.join(tmpDir, "existing.sqlite");
     const seedJsonPath = path.join(tmpDir, "seed.json");
-    const oldStore = new DisasterStore(
+    const oldStore = await DisasterStore.create(
       {
         places: [...makeSeedPlaces(), ...marinePlaces],
         documents: [],
@@ -2025,7 +2029,7 @@ test("river_basin aliases, hydrology unknown-station fallback, notice fallback, 
       "utf-8"
     );
 
-    const upgraded = DisasterStore.fromFile(dbPath, seedJsonPath);
+    const upgraded = await DisasterStore.fromFile(dbPath, seedJsonPath);
     assert.equal(upgraded.riverBasins.length, riverPlaces.length);
     assert.ok(upgraded.getPlaceByPcode("LK-RIV-KELANI"));
     upgraded.close();
@@ -2197,7 +2201,7 @@ test("waterlevel and deterministic flood/tsunami parsers handle blank T-1, NR, m
 
 test("irrigation_flood supersedes independently per river basin, respects targeted vs general withdrawals, and enforces 48h default TTL", async () => {
   const allPlaces = [...makeSeedPlaces(), ...makeRiverBasinPlaces()];
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: allPlaces,
       documents: [],
@@ -2269,7 +2273,7 @@ test("irrigation_flood supersedes independently per river basin, respects target
     },
   });
   assert.equal(kelaniRes.status, "ingested");
-  const kelaniDoc = store.getDocumentById(kelaniRes.document_id)!;
+  const kelaniDoc = (await store.getDocumentById(kelaniRes.document_id))!;
   assert.equal(kelaniDoc.scope_key, "kelaniganga");
   assert.equal(kelaniDoc.expires_at, formatUtcSql(kelaniIssuedMs + 48 * 3600_000));
 
@@ -2311,8 +2315,8 @@ test("irrigation_flood supersedes independently per river basin, respects target
     },
   });
   assert.equal(kaluRes.status, "ingested");
-  assert.equal(store.getDocumentById(kelaniRes.document_id)?.is_superseded, 0);
-  assert.equal(store.queryFilteredAlerts({ include_expired: false }).length, 2);
+  assert.equal((await store.getDocumentById(kelaniRes.document_id))?.is_superseded, 0);
+  assert.equal((await store.queryFilteredAlerts({ include_expired: false })).length, 2);
 
   // 3. Targeted withdrawal for Kelani Ganga (even with title-guessed explicitType=river_flood_warning) clears ONLY Kelani
   const kelaniWithdraw = await ingestReport(store, {
@@ -2323,10 +2327,10 @@ test("irrigation_flood supersedes independently per river basin, respects target
   });
   assert.equal(kelaniWithdraw.status, "ingested");
   assert.equal(kelaniWithdraw.bulletin_type, "river_flood_withdrawal");
-  assert.equal(store.getDocumentById(kelaniWithdraw.document_id)?.expires_at, formatUtcSql(kelaniWithdrawMs + 48 * 3600_000));
-  assert.equal(store.getDocumentById(kelaniRes.document_id)?.is_superseded, 1);
-  assert.equal(store.getDocumentById(kaluRes.document_id)?.is_superseded, 0);
-  const remaining = store.queryFilteredAlerts({ include_expired: false });
+  assert.equal((await store.getDocumentById(kelaniWithdraw.document_id))?.expires_at, formatUtcSql(kelaniWithdrawMs + 48 * 3600_000));
+  assert.equal((await store.getDocumentById(kelaniRes.document_id))?.is_superseded, 1);
+  assert.equal((await store.getDocumentById(kaluRes.document_id))?.is_superseded, 0);
+  const remaining = await store.queryFilteredAlerts({ include_expired: false });
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].ds_name, "Kalu Ganga");
 
@@ -2337,8 +2341,8 @@ test("irrigation_flood supersedes independently per river basin, respects target
     rawText: `${formatSlstDmcHeader(generalWithdrawMs)}\nWithdrawal of Flood warning.`,
   });
   assert.equal(generalWithdraw.status, "ingested");
-  assert.equal(store.getDocumentById(kaluRes.document_id)?.is_superseded, 1);
-  assert.equal(store.queryFilteredAlerts({ include_expired: false }).length, 0);
+  assert.equal((await store.getDocumentById(kaluRes.document_id))?.is_superseded, 1);
+  assert.equal((await store.queryFilteredAlerts({ include_expired: false })).length, 0);
 
   // 5. Duplicate content ingested under a second URL records seen_urls so hasDocumentUrl returns true
   const dupRes = await ingestReport(store, {
@@ -2347,7 +2351,7 @@ test("irrigation_flood supersedes independently per river basin, respects target
     rawText: `${formatSlstDmcHeader(generalWithdrawMs)}\nWithdrawal of Flood warning.`,
   });
   assert.equal(dupRes.status, "skipped_duplicate");
-  assert.equal(store.hasDocumentUrl("https://www.dmc.gov.lk/general_withdrawal_reupload.pdf"), true);
+  assert.equal(await store.hasDocumentUrl("https://www.dmc.gov.lk/general_withdrawal_reupload.pdf"), true);
 
   // 6. Old bulletin without expires_at automatically expires after 48h TTL
   const oldRes = await ingestReport(store, {
@@ -2386,8 +2390,8 @@ test("irrigation_flood supersedes independently per river basin, respects target
     },
   });
   assert.equal(oldRes.status, "ingested");
-  assert.equal(store.queryFilteredAlerts({ include_expired: false }).length, 0);
-  assert.equal(store.queryFilteredAlerts({ include_expired: true }).length, 1);
+  assert.equal((await store.queryFilteredAlerts({ include_expired: false })).length, 0);
+  assert.equal((await store.queryFilteredAlerts({ include_expired: true })).length, 1);
 });
 
 test("aliases, parentDistrict alias scoping, non-double-counting expansion, native-level dedup, and SitRep fixes", async () => {
@@ -2478,7 +2482,7 @@ test("aliases, parentDistrict alias scoping, non-double-counting expansion, nati
   assert.equal(resolver.resolve("Palindanuwara", "ds_division", "Kaluthara")?.p_code, "LK1312");
 
   // Multi-place alias expansion must not double-count additive impact totals; Level 3 wins over Level 2
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: extraPlaces,
       documents: [],
@@ -2564,7 +2568,8 @@ test("aliases, parentDistrict alias scoping, non-double-counting expansion, nati
     },
   });
 
-  const kotmaleAlerts = store.alerts.filter((a) => a.ds_name?.startsWith("Kothmale"));
+  const storedAlerts = await store.getAlerts();
+  const kotmaleAlerts = storedAlerts.filter((a) => a.ds_name?.startsWith("Kothmale"));
   assert.equal(kotmaleAlerts.length, 2);
   const totalFamilies = kotmaleAlerts.reduce((s, a) => s + (a.affected_families ?? 0), 0);
   const totalDeaths = kotmaleAlerts.reduce((s, a) => s + (a.deaths ?? 0), 0);
@@ -2574,7 +2579,7 @@ test("aliases, parentDistrict alias scoping, non-double-counting expansion, nati
   assert.equal(kotmaleAlerts[0].rainfall_mm, 150);
   assert.equal(kotmaleAlerts[1].rainfall_mm, 150);
 
-  const thimAlert = store.alerts.find((a) => a.ds_name === "Thimbirigasyaya")!;
+  const thimAlert = storedAlerts.find((a) => a.ds_name === "Thimbirigasyaya")!;
   assert.equal(thimAlert.native_level, "Level 3 (Red)");
 
   // SitRep: "-" columns parse as 0, "Galle Road" remark does NOT steal Colombo district, and deaths > 0 upgrades severity to high
@@ -2644,7 +2649,7 @@ test("unknown non-Normal hydrology station is emitted for audit rejection and ne
   assert.equal(parsed.headline_summary.includes("within normal levels"), false);
   assert.match(parsed.headline_summary, /MysteryStation/);
 
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: makeSeedPlaces(),
       documents: [],
@@ -2755,7 +2760,7 @@ test("deterministic severity mapping, strict verifySnippet, re-issued alerts aft
   );
 
   // Re-issued alert after previous bulletin expired MUST emit a "new" event
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: makeSeedPlaces(),
       documents: [],
@@ -2791,8 +2796,9 @@ test("deterministic severity mapping, strict verifySnippet, re-issued alerts aft
       ],
     },
   });
-  assert.equal(store.alertEvents.length, 1);
-  assert.equal(store.alertEvents[0].event_type, "new");
+  const eventsDay1 = await store.getAlertEvents();
+  assert.equal(eventsDay1.length, 1);
+  assert.equal(eventsDay1[0].event_type, "new");
 
   // Day 3 (after Day 1 expired at 2026-11-26 10:00) re-issues identical alert -> MUST emit "new" again
   await ingestReport(store, {
@@ -2819,8 +2825,9 @@ test("deterministic severity mapping, strict verifySnippet, re-issued alerts aft
       ],
     },
   });
-  assert.equal(store.alertEvents.length, 2);
-  assert.equal(store.alertEvents[1].event_type, "new");
+  const eventsDay3 = await store.getAlertEvents();
+  assert.equal(eventsDay3.length, 2);
+  assert.equal(eventsDay3[1].event_type, "new");
 
   // Hydrology default TTL is 12h (not 48h)
   const hydroRes = await ingestReport(store, {
@@ -2838,7 +2845,7 @@ test("deterministic severity mapping, strict verifySnippet, re-issued alerts aft
     ].join("\n"),
   });
   assert.equal(hydroRes.status, "ingested");
-  const hydroDoc = store.getDocumentById(hydroRes.document_id)!;
+  const hydroDoc = (await store.getDocumentById(hydroRes.document_id))!;
   assert.equal(hydroDoc.issued_at, "2026-11-30 04:00:00");
   assert.equal(hydroDoc.expires_at, "2026-11-30 16:00:00"); // +12h
 
@@ -2935,7 +2942,7 @@ test("semicolon lists survive noise filter, SitRep builds missing districts dete
       "utf-8"
     );
 
-    const store = new DisasterStore(
+    const store = await DisasterStore.create(
       {
         places,
         documents: [],
@@ -3259,7 +3266,7 @@ test("deterministic hydrology/tsunami/flood parsers emit clean localized SI/TA h
   assert.ok(fallbackCfg.preparedText.includes("කාලගුණ විද්‍යා දෙපාර්තමේන්තුව"));
 
   // 6. ingestReport strips broken SI/TA headlines to null while keeping clean ones
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: makeSeedPlaces(),
       documents: [],
@@ -3286,9 +3293,10 @@ test("deterministic hydrology/tsunami/flood parsers emit clean localized SI/TA h
       alerts: [],
     },
   });
-  assert.equal(store.documents[0].headline_summary_si, null);
+  const storedDocs = await store.getDocuments();
+  assert.equal(storedDocs[0].headline_summary_si, null);
   assert.equal(
-    store.documents[0].headline_summary_ta,
+    storedDocs[0].headline_summary_ta,
     "இடி மின்னலுடன் கூடிய மழை மற்றும் மின்னல் எச்சரிக்கை."
   );
 });
@@ -3349,7 +3357,7 @@ test("Sri Lankan phonetic matcher, island-wide DS town aliases, zero gazetteer c
   }
 
   // 3. Line-wrapped + Romanized snippet ('Anuradhapura | Padaw iya') verifies Padaviya as 'verified'
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: places.filter(
         (p) =>
@@ -3402,9 +3410,10 @@ test("Sri Lankan phonetic matcher, island-wide DS town aliases, zero gazetteer c
       ],
     },
   });
-  assert.equal(store.alerts.length, 1);
-  assert.equal(store.alerts[0].ds_name, "Padaviya");
-  assert.equal(store.alerts[0].verification_status, "verified");
+  const padaviyaAlerts = await store.getAlerts();
+  assert.equal(padaviyaAlerts.length, 1);
+  assert.equal(padaviyaAlerts[0].ds_name, "Padaviya");
+  assert.equal(padaviyaAlerts[0].verification_status, "verified");
 });
 
 test("misfiled river flood warning in irrigation_hydrology preserves water_level_report and cross-supersedes with irrigation_flood", async () => {
@@ -3448,7 +3457,7 @@ test("misfiled river flood warning in irrigation_hydrology preserves water_level
     "high"
   );
 
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: makeSeedPlaces(),
       documents: [],
@@ -3544,10 +3553,11 @@ test("misfiled river flood warning in irrigation_hydrology preserves water_level
   const misfiledDocId = misfiledRes.document_id;
 
   // Water level report must remain active (NOT superseded by the misfiled flood warning)
-  assert.equal(store.documents.find((d) => d.id === wlDocId)?.is_superseded, 0);
-  assert.equal(store.documents.find((d) => d.id === misfiledDocId)?.is_superseded, 0);
+  const docsBeforeWithdraw = await store.getDocuments();
+  assert.equal(docsBeforeWithdraw.find((d) => d.id === wlDocId)?.is_superseded, 0);
+  assert.equal(docsBeforeWithdraw.find((d) => d.id === misfiledDocId)?.is_superseded, 0);
   // Severity must be enforced to high ("Colour – Red")
-  const misfiledAlert = store.alerts.find((a) => a.document_id === misfiledDocId);
+  const misfiledAlert = (await store.getAlerts()).find((a) => a.document_id === misfiledDocId);
   assert.equal(misfiledAlert?.severity, "high");
 
   // 3. Ingest a Nilwala flood withdrawal under irrigation_flood -> cross-supersedes misfiledDocId, keeps wlDocId active
@@ -3567,8 +3577,9 @@ test("misfiled river flood warning in irrigation_hydrology preserves water_level
     },
   });
   assert.equal(withdrawRes.status, "ingested");
-  assert.equal(store.documents.find((d) => d.id === misfiledDocId)?.is_superseded, 1);
-  assert.equal(store.documents.find((d) => d.id === wlDocId)?.is_superseded, 0);
+  const docsAfterWithdraw = await store.getDocuments();
+  assert.equal(docsAfterWithdraw.find((d) => d.id === misfiledDocId)?.is_superseded, 1);
+  assert.equal(docsAfterWithdraw.find((d) => d.id === wlDocId)?.is_superseded, 0);
 });
 
 test("reconcileSitrepAlerts replaces placeholder District Total native_level with inferred hazard label", () => {
@@ -3793,7 +3804,7 @@ test("non-place boilerplate filtering skips generic island phrases while preserv
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-api-boilerplate-"));
   const dbPath = path.join(tmpDir, "disaster.sqlite");
   try {
-    const store = new DisasterStore(
+    const store = await DisasterStore.create(
       {
         places: makeSeedPlaces(),
         documents: [],
@@ -3864,7 +3875,8 @@ test("non-place boilerplate filtering skips generic island phrases while preserv
 
     assert.equal(result.alerts_inserted, 1);
     assert.deepEqual(result.rejected, []);
-    assert.equal(store.auditRejected.length, 0);
+    assert.equal((await store.getAuditRejected()).length, 0);
+    store.close();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

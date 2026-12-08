@@ -1,6 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import {
+  createClient,
+  type Client,
+  type InArgs,
+  type InStatement,
+  type ResultSet,
+  type Transaction,
+} from "@libsql/client";
 import {
   HAZARD_LABELS,
   sanitizeLocalizedHeadline,
@@ -53,6 +61,7 @@ export interface ActiveAlertSnapshotEntry {
 
 export const DEFAULT_ALERT_TTL_HOURS = 48;
 export const DEFAULT_HYDROLOGY_TTL_HOURS = 12;
+export const DEFAULT_REMOTE_READ_CACHE_TTL_MS = 30_000;
 
 export function getDefaultTtlHours(sourceSystem?: string | null, bulletinType?: string | null): number {
   if (bulletinType === "river_flood_warning" || bulletinType === "river_flood_withdrawal") {
@@ -113,273 +122,437 @@ export function isDocActive(
   return issuedMs + fallbackTtlMs > nowMs;
 }
 
-const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS places (
-  p_code TEXT PRIMARY KEY,
-  admin_level TEXT NOT NULL,
-  name_en TEXT NOT NULL,
-  normalized_name TEXT NOT NULL,
-  province_pcode TEXT NOT NULL,
-  province_name TEXT NOT NULL,
-  district_pcode TEXT,
-  district_name TEXT,
-  min_lon REAL NOT NULL,
-  min_lat REAL NOT NULL,
-  max_lon REAL NOT NULL,
-  max_lat REAL NOT NULL,
-  geometry_json TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_places_level_norm ON places(admin_level, normalized_name);
+export function getTursoConfig(): { url: string | null; authToken: string | undefined } {
+  const url = (process.env.TURSO_DATABASE_URL || "").trim() || null;
+  const authToken = (process.env.TURSO_AUTH_TOKEN || "").trim() || undefined;
+  return { url, authToken };
+}
 
-CREATE TABLE IF NOT EXISTS documents (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_system TEXT NOT NULL,
-  bulletin_type TEXT NOT NULL,
-  scope_key TEXT,
-  source_url TEXT,
-  content_hash TEXT NOT NULL UNIQUE,
-  issued_at TEXT NOT NULL,
-  expires_at TEXT,
-  is_superseded INTEGER NOT NULL DEFAULT 0,
-  headline_summary TEXT,
-  headline_summary_si TEXT,
-  headline_summary_ta TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_docs_active ON documents(source_system, bulletin_type, is_superseded, issued_at);
-CREATE INDEX IF NOT EXISTS idx_docs_url ON documents(source_url);
+export function isRemoteLibsqlUrl(url: string): boolean {
+  return /^(libsql|https?|wss?):\/\//i.test(url.trim());
+}
 
-CREATE TABLE IF NOT EXISTS seen_urls (
-  url TEXT PRIMARY KEY,
-  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_seen_urls_doc ON seen_urls(document_id);
+export function loadPlacesFromFile(filePath: string): PlaceRecord[] {
+  const resolved = path.resolve(filePath);
+  if (!fs.existsSync(resolved)) return [];
+  const parsed = JSON.parse(fs.readFileSync(resolved, "utf-8")) as PlaceRecord[] | { places?: PlaceRecord[] };
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && typeof parsed === "object" && Array.isArray(parsed.places)) {
+    return parsed.places;
+  }
+  return [];
+}
 
-CREATE TABLE IF NOT EXISTS failed_urls (
-  url TEXT PRIMARY KEY,
-  attempts INTEGER NOT NULL DEFAULT 1,
-  last_error TEXT,
-  next_retry_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_failed_urls_retry ON failed_urls(next_retry_at);
+const SCHEMA_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_system TEXT NOT NULL,
+    bulletin_type TEXT NOT NULL,
+    scope_key TEXT,
+    source_url TEXT,
+    content_hash TEXT NOT NULL UNIQUE,
+    issued_at TEXT NOT NULL,
+    expires_at TEXT,
+    is_superseded INTEGER NOT NULL DEFAULT 0,
+    headline_summary TEXT,
+    headline_summary_si TEXT,
+    headline_summary_ta TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_active ON documents(source_system, bulletin_type, is_superseded, issued_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_docs_url ON documents(source_url)`,
+  `CREATE TABLE IF NOT EXISTS seen_urls (
+    url TEXT PRIMARY KEY,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_seen_urls_doc ON seen_urls(document_id)`,
+  `CREATE TABLE IF NOT EXISTS failed_urls (
+    url TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    last_error TEXT,
+    next_retry_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_failed_urls_retry ON failed_urls(next_retry_at)`,
+  `CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    source_system TEXT NOT NULL,
+    admin_level TEXT NOT NULL,
+    province_pcode TEXT NOT NULL,
+    province_name TEXT NOT NULL,
+    district_pcode TEXT,
+    district_name TEXT,
+    ds_pcode TEXT,
+    ds_name TEXT,
+    hazard TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    native_level TEXT,
+    affected_families INTEGER,
+    affected_persons INTEGER,
+    deaths INTEGER,
+    injured INTEGER,
+    missing INTEGER,
+    houses_fully_damaged INTEGER,
+    houses_partially_damaged INTEGER,
+    safety_centers INTEGER,
+    rainfall_mm REAL,
+    water_level_m REAL,
+    reason TEXT NOT NULL,
+    source_snippet TEXT,
+    verification_status TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_alerts_doc ON alerts(document_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_alerts_filters ON alerts(hazard, severity, source_system, admin_level)`,
+  `CREATE INDEX IF NOT EXISTS idx_alerts_district ON alerts(district_pcode)`,
+  `CREATE INDEX IF NOT EXISTS idx_alerts_province ON alerts(province_pcode)`,
+  `CREATE INDEX IF NOT EXISTS idx_alerts_ds ON alerts(ds_pcode)`,
+  `CREATE TABLE IF NOT EXISTS audit_rejected (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    raw_location_name TEXT NOT NULL,
+    admin_level TEXT NOT NULL,
+    rejection_reason TEXT NOT NULL,
+    source_snippet TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_doc ON audit_rejected(document_id)`,
+  `CREATE TABLE IF NOT EXISTS system_status (
+    source_system TEXT PRIMARY KEY,
+    last_checked_at TEXT,
+    last_success_at TEXT,
+    status TEXT NOT NULL,
+    last_error TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS alert_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    source_system TEXT NOT NULL,
+    bulletin_type TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    admin_level TEXT NOT NULL,
+    p_code TEXT NOT NULL,
+    place_name TEXT NOT NULL,
+    hazard TEXT NOT NULL,
+    previous_severity TEXT,
+    new_severity TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_events_doc ON alert_events(document_id)`,
+];
 
-CREATE TABLE IF NOT EXISTS alerts (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  source_system TEXT NOT NULL,
-  admin_level TEXT NOT NULL,
-  province_pcode TEXT NOT NULL,
-  province_name TEXT NOT NULL,
-  district_pcode TEXT,
-  district_name TEXT,
-  ds_pcode TEXT,
-  ds_name TEXT,
-  hazard TEXT NOT NULL,
-  severity TEXT NOT NULL,
-  native_level TEXT,
-  affected_families INTEGER,
-  affected_persons INTEGER,
-  deaths INTEGER,
-  injured INTEGER,
-  missing INTEGER,
-  houses_fully_damaged INTEGER,
-  houses_partially_damaged INTEGER,
-  safety_centers INTEGER,
-  rainfall_mm REAL,
-  water_level_m REAL,
-  reason TEXT NOT NULL,
-  source_snippet TEXT,
-  verification_status TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_alerts_doc ON alerts(document_id);
-CREATE INDEX IF NOT EXISTS idx_alerts_filters ON alerts(hazard, severity, source_system, admin_level);
-CREATE INDEX IF NOT EXISTS idx_alerts_district ON alerts(district_pcode);
-CREATE INDEX IF NOT EXISTS idx_alerts_province ON alerts(province_pcode);
-CREATE INDEX IF NOT EXISTS idx_alerts_ds ON alerts(ds_pcode);
+function rowsToObjects<T>(rs: ResultSet): T[] {
+  const cols = rs.columns;
+  return rs.rows.map((row) => {
+    const obj: Record<string, unknown> = {};
+    for (let i = 0; i < cols.length; i++) {
+      const val = row[i];
+      obj[cols[i]] = typeof val === "bigint" ? Number(val) : val;
+    }
+    return obj as T;
+  });
+}
 
-CREATE TABLE IF NOT EXISTS audit_rejected (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  raw_location_name TEXT NOT NULL,
-  admin_level TEXT NOT NULL,
-  rejection_reason TEXT NOT NULL,
-  source_snippet TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_audit_doc ON audit_rejected(document_id);
+function normalizeLibsqlTarget(dbTarget: string | null | undefined): {
+  url: string;
+  filePath: string | null;
+  isRemote: boolean;
+} {
+  if (!dbTarget || dbTarget === ":memory:") {
+    return { url: ":memory:", filePath: null, isRemote: false };
+  }
+  const trimmed = dbTarget.trim();
+  if (isRemoteLibsqlUrl(trimmed)) {
+    return { url: trimmed, filePath: null, isRemote: true };
+  }
+  if (trimmed.startsWith("file:")) {
+    const rawPath = trimmed.slice("file:".length);
+    const resolved = path.resolve(rawPath);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    return { url: `file:${resolved}`, filePath: resolved, isRemote: false };
+  }
+  const resolved = path.resolve(trimmed);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  return { url: `file:${resolved}`, filePath: resolved, isRemote: false };
+}
 
-CREATE TABLE IF NOT EXISTS system_status (
-  source_system TEXT PRIMARY KEY,
-  last_checked_at TEXT,
-  last_success_at TEXT,
-  status TEXT NOT NULL,
-  last_error TEXT
-);
+export interface ConnectStoreOptions {
+  tursoUrl?: string | null;
+  tursoAuthToken?: string;
+  dbFilePath?: string | null;
+  placesPath?: string | null;
+  legacyJsonSeedPath?: string | null;
+  readCacheTtlMs?: number;
+}
 
-CREATE TABLE IF NOT EXISTS alert_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  source_system TEXT NOT NULL,
-  bulletin_type TEXT NOT NULL,
-  event_type TEXT NOT NULL,
-  admin_level TEXT NOT NULL,
-  p_code TEXT NOT NULL,
-  place_name TEXT NOT NULL,
-  hazard TEXT NOT NULL,
-  previous_severity TEXT,
-  new_severity TEXT,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_events_doc ON alert_events(document_id);
-`;
-
-function toPlainObject<T extends object>(row: unknown): T {
-  return Object.assign({}, row) as T;
+export interface CreateStoreOptions {
+  url?: string | null;
+  authToken?: string;
+  places?: PlaceRecord[];
+  placesPath?: string | null;
+  readCacheTtlMs?: number;
 }
 
 export class DisasterStore {
   public readonly dataFilePath: string | null;
-  private readonly dataDir: string | null;
-  private readonly db: DatabaseSync;
+  public readonly isRemote: boolean;
+  private readonly client: Client;
+  private readonly txStorage = new AsyncLocalStorage<Transaction>();
+  private readonly readCacheTtlMs: number;
+  private readonly readCache = new Map<string, { expiresAt: number; value: unknown }>();
   private placesCache: PlaceRecord[] = [];
   private placesByPcode = new Map<string, PlaceRecord>();
   private dsPlaces: PlaceRecord[] = [];
   private marinePlaces: PlaceRecord[] = [];
   private riverBasinPlaces: PlaceRecord[] = [];
   private writeChain: Promise<void> = Promise.resolve();
+  private closed = false;
 
-  constructor(dataset: SeedDataset | null, dbFilePath: string | null = null) {
-    if (dbFilePath) {
-      const resolved = path.resolve(dbFilePath);
-      this.dataFilePath = resolved;
-      this.dataDir = path.dirname(resolved);
-      fs.mkdirSync(this.dataDir, { recursive: true });
-      this.db = new DatabaseSync(resolved);
-      this.db.exec(
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"
-      );
-    } else {
-      this.dataFilePath = null;
-      this.dataDir = null;
-      this.db = new DatabaseSync(":memory:");
-      this.db.exec("PRAGMA foreign_keys = ON;");
+  private constructor(
+    client: Client,
+    options: {
+      dataFilePath: string | null;
+      isRemote: boolean;
+      readCacheTtlMs: number;
+      places?: PlaceRecord[];
     }
-
-    this.db.exec(SCHEMA_SQL);
-    const docCols = this.db.prepare("PRAGMA table_info(documents)").all() as Array<{ name: string }>;
-    if (!docCols.some((c) => c.name === "scope_key")) {
-      this.db.exec("ALTER TABLE documents ADD COLUMN scope_key TEXT");
+  ) {
+    this.client = client;
+    this.dataFilePath = options.dataFilePath;
+    this.isRemote = options.isRemote;
+    this.readCacheTtlMs = Math.max(0, options.readCacheTtlMs);
+    if (options.places?.length) {
+      this.setPlaces(options.places);
     }
-
-    if (dataset) {
-      this.importSeedDataset(dataset);
-    }
-    this.loadPlacesCache();
   }
 
-  static fromFile(dbFilePath: string, legacyJsonSeedPath?: string | null): DisasterStore {
-    const resolvedDb = path.resolve(dbFilePath);
-    const dbExists = fs.existsSync(resolvedDb);
+  get dbBackend(): "turso" | "sqlite" {
+    return this.isRemote ? "turso" : "sqlite";
+  }
 
-    if (dbExists) {
-      const store = new DisasterStore(null, resolvedDb);
-      const counts = store.db
-        .prepare(
-          "SELECT (SELECT COUNT(*) FROM places) AS p_cnt, (SELECT COUNT(*) FROM documents) AS d_cnt"
-        )
-        .get() as { p_cnt: number; d_cnt: number };
-      if (legacyJsonSeedPath) {
-        const resolvedSeed = path.resolve(legacyJsonSeedPath);
-        if (fs.existsSync(resolvedSeed)) {
-          if (counts.p_cnt === 0 && counts.d_cnt === 0) {
-            console.info(`[store] Importing legacy JSON seed ${resolvedSeed} into SQLite ${resolvedDb}...`);
-            const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
-            store.importSeedDataset(parsed);
-            store.loadPlacesCache();
-          } else {
-            try {
-              const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
-              const missingPlaces = (parsed.places || []).filter(
-                (p) => !store.placesByPcode.has(p.p_code)
-              );
-              if (missingPlaces.length > 0) {
-                console.info(
-                  `[store] Syncing ${missingPlaces.length} new place(s) from ${resolvedSeed} into SQLite ${resolvedDb}...`
-                );
-                store.upsertPlaces(missingPlaces);
-              }
-            } catch (err) {
-              console.warn(
-                `[store] Skipping optional place sync from ${resolvedSeed}:`,
-                err instanceof Error ? err.message : err
-              );
-            }
-          }
-        }
-      }
+  static async create(
+    dataset: SeedDataset | null,
+    dbTarget: string | CreateStoreOptions | null = null
+  ): Promise<DisasterStore> {
+    const opts: CreateStoreOptions =
+      typeof dbTarget === "string" || dbTarget === null ? { url: dbTarget } : dbTarget;
+    const normalized = normalizeLibsqlTarget(opts.url);
+    const client = createClient({
+      url: normalized.url,
+      ...(normalized.isRemote && opts.authToken ? { authToken: opts.authToken } : {}),
+    });
+
+    let initialPlaces: PlaceRecord[] = [];
+    if (opts.places?.length) {
+      initialPlaces = opts.places;
+    } else if (dataset?.places?.length) {
+      initialPlaces = dataset.places;
+    } else if (opts.placesPath) {
+      initialPlaces = loadPlacesFromFile(opts.placesPath);
+    }
+
+    const defaultCacheTtl = normalized.isRemote ? DEFAULT_REMOTE_READ_CACHE_TTL_MS : 0;
+    const store = new DisasterStore(client, {
+      dataFilePath: normalized.filePath,
+      isRemote: normalized.isRemote,
+      readCacheTtlMs: opts.readCacheTtlMs ?? defaultCacheTtl,
+      places: initialPlaces,
+    });
+
+    await store.ensureSchema();
+    if (dataset) {
+      await store.importSeedDataset(dataset);
+    }
+    return store;
+  }
+
+  static async fromFile(
+    dbFilePath: string,
+    legacyJsonSeedPath?: string | null,
+    placesPath?: string | null
+  ): Promise<DisasterStore> {
+    return DisasterStore.connect({
+      dbFilePath,
+      legacyJsonSeedPath,
+      placesPath,
+    });
+  }
+
+  static async connect(options: ConnectStoreOptions = {}): Promise<DisasterStore> {
+    const envTurso = getTursoConfig();
+    const tursoUrl = options.tursoUrl !== undefined ? options.tursoUrl : envTurso.url;
+    const tursoAuthToken =
+      options.tursoAuthToken !== undefined ? options.tursoAuthToken : envTurso.authToken;
+
+    let places: PlaceRecord[] = [];
+    if (options.placesPath && fs.existsSync(path.resolve(options.placesPath))) {
+      places = loadPlacesFromFile(options.placesPath);
+    }
+    if (!places.length && options.legacyJsonSeedPath && fs.existsSync(path.resolve(options.legacyJsonSeedPath))) {
+      places = loadPlacesFromFile(options.legacyJsonSeedPath);
+    }
+
+    if (tursoUrl && isRemoteLibsqlUrl(tursoUrl)) {
+      const store = await DisasterStore.create(null, {
+        url: tursoUrl,
+        authToken: tursoAuthToken,
+        places,
+        readCacheTtlMs: options.readCacheTtlMs ?? DEFAULT_REMOTE_READ_CACHE_TTL_MS,
+      });
       return store;
     }
 
-    const candidateSeeds = [
-      legacyJsonSeedPath ? path.resolve(legacyJsonSeedPath) : null,
-      path.join(path.dirname(resolvedDb), "disaster-data.json"),
-    ].filter((p): p is string => Boolean(p));
+    const dbFilePath = options.dbFilePath || ":memory:";
+    const store = await DisasterStore.create(null, {
+      url: dbFilePath,
+      places,
+      readCacheTtlMs: options.readCacheTtlMs ?? 0,
+    });
 
-    for (const seedPath of candidateSeeds) {
-      if (fs.existsSync(seedPath)) {
-        console.info(`[store] Migrating ${seedPath} to SQLite database at ${resolvedDb}...`);
-        const parsed = JSON.parse(fs.readFileSync(seedPath, "utf-8")) as SeedDataset;
-        return new DisasterStore(parsed, resolvedDb);
+    if (options.legacyJsonSeedPath) {
+      const resolvedSeed = path.resolve(options.legacyJsonSeedPath);
+      if (fs.existsSync(resolvedSeed)) {
+        const docCount = await store.getDocumentCount();
+        if (docCount === 0) {
+          console.info(`[store] Seeding local SQLite database from ${resolvedSeed}...`);
+          const parsed = JSON.parse(fs.readFileSync(resolvedSeed, "utf-8")) as SeedDataset;
+          if (!store.allPlaces.length && parsed.places?.length) {
+            store.setPlaces(parsed.places);
+          }
+          await store.importSeedDataset(parsed);
+        } else if (store.allPlaces.length === 0) {
+          const seedPlaces = loadPlacesFromFile(resolvedSeed);
+          if (seedPlaces.length) {
+            store.setPlaces(seedPlaces);
+          }
+        } else {
+          // Merge any newly added places (e.g., river basins or marine zones) from seed into RAM
+          try {
+            const seedPlaces = loadPlacesFromFile(resolvedSeed);
+            const missing = seedPlaces.filter((p) => !store.placesByPcode.has(p.p_code));
+            if (missing.length > 0) {
+              store.upsertPlaces(missing);
+            }
+          } catch (err) {
+            console.warn(
+              `[store] Skipping optional place sync from ${resolvedSeed}:`,
+              err instanceof Error ? err.message : err
+            );
+          }
+        }
       }
     }
 
-    console.warn(`[store] Database and seed not found at ${resolvedDb}, initializing empty SQLite store.`);
-    return new DisasterStore(
-      {
-        places: [],
-        documents: [],
-        alerts: [],
-        audit_rejected: [],
-        system_status: [],
-        alert_events: [],
-      },
-      resolvedDb
-    );
+    return store;
   }
 
-  private importSeedDataset(dataset: SeedDataset): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const insertPlace = this.db.prepare(`
-        INSERT OR REPLACE INTO places (
-          p_code, admin_level, name_en, normalized_name, province_pcode, province_name,
-          district_pcode, district_name, min_lon, min_lat, max_lon, max_lat, geometry_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const p of dataset.places || []) {
-        insertPlace.run(
-          p.p_code,
-          p.admin_level,
-          p.name_en,
-          p.normalized_name,
-          p.province_pcode,
-          p.province_name,
-          p.district_pcode ?? null,
-          p.district_name ?? null,
-          p.min_lon,
-          p.min_lat,
-          p.max_lon,
-          p.max_lat,
-          JSON.stringify(p.geometry)
-        );
+  private async ensureSchema(): Promise<void> {
+    if (!this.isRemote) {
+      if (this.dataFilePath) {
+        await this.client.execute("PRAGMA journal_mode = WAL");
+        await this.client.execute("PRAGMA synchronous = NORMAL");
+        await this.client.execute("PRAGMA busy_timeout = 5000");
       }
+      await this.client.execute("PRAGMA foreign_keys = ON");
+    }
 
-      const insertDoc = this.db.prepare(`
-        INSERT OR IGNORE INTO documents (
-          id, source_system, bulletin_type, scope_key, source_url, content_hash, issued_at, expires_at,
-          is_superseded, headline_summary, headline_summary_si, headline_summary_ta
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const d of dataset.documents || []) {
-        insertDoc.run(
+    const requiredTables = [
+      "documents",
+      "seen_urls",
+      "failed_urls",
+      "alerts",
+      "audit_rejected",
+      "system_status",
+      "alert_events",
+    ];
+    const [tablesRs, docInfoRs] = await this.client.batch(
+      [
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('documents', 'seen_urls', 'failed_urls', 'alerts', 'audit_rejected', 'system_status', 'alert_events')",
+        "PRAGMA table_info(documents)",
+      ],
+      "read"
+    );
+    const existingTables = new Set(rowsToObjects<{ name: string }>(tablesRs).map((r) => r.name));
+    const docCols = rowsToObjects<{ name: string }>(docInfoRs);
+    const allTablesExist = requiredTables.every((t) => existingTables.has(t));
+    const hasScopeKey = docCols.some((c) => c.name === "scope_key");
+
+    if (allTablesExist && hasScopeKey) {
+      return;
+    }
+
+    await this.client.batch(SCHEMA_STATEMENTS, "write");
+
+    if (!hasScopeKey && existingTables.has("documents")) {
+      await this.client.execute("ALTER TABLE documents ADD COLUMN scope_key TEXT");
+    }
+  }
+
+  private async exec(sql: string, args: InArgs = []): Promise<ResultSet> {
+    const activeTx = this.txStorage.getStore();
+    if (activeTx) {
+      return activeTx.execute({ sql, args });
+    }
+    return this.client.execute({ sql, args });
+  }
+
+  clearReadCache(): void {
+    this.readCache.clear();
+  }
+
+  private async cachedRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    if (this.readCacheTtlMs <= 0 || this.txStorage.getStore()) {
+      return loader();
+    }
+    const now = Date.now();
+    const cached = this.readCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.value as T;
+    }
+    const value = await loader();
+    this.readCache.set(key, { expiresAt: now + this.readCacheTtlMs, value });
+    return value;
+  }
+
+  setPlaces(places: PlaceRecord[]): void {
+    const sorted = [...places].sort((a, b) => a.p_code.localeCompare(b.p_code));
+    this.placesCache = sorted;
+    this.placesByPcode = new Map(sorted.map((p) => [p.p_code, p]));
+    this.dsPlaces = sorted.filter((p) => p.admin_level === "ds_division");
+    this.marinePlaces = sorted.filter((p) => p.admin_level === "marine_zone");
+    this.riverBasinPlaces = sorted.filter((p) => p.admin_level === "river_basin");
+  }
+
+  upsertPlaces(places: PlaceRecord[]): void {
+    if (!places.length) return;
+    const merged = new Map(this.placesByPcode);
+    for (const p of places) {
+      merged.set(p.p_code, p);
+    }
+    this.setPlaces([...merged.values()]);
+  }
+
+  async importSeedDataset(dataset: SeedDataset): Promise<{
+    documents: number;
+    alerts: number;
+    auditRejected: number;
+    systemStatus: number;
+    alertEvents: number;
+    seenUrls: number;
+    failedUrls: number;
+  }> {
+    if (dataset.places?.length) {
+      this.upsertPlaces(dataset.places);
+    }
+
+    const statements: InStatement[] = [];
+
+    for (const d of dataset.documents || []) {
+      statements.push({
+        sql: `
+          INSERT OR IGNORE INTO documents (
+            id, source_system, bulletin_type, scope_key, source_url, content_hash, issued_at, expires_at,
+            is_superseded, headline_summary, headline_summary_si, headline_summary_ta
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        args: [
           d.id,
           d.source_system,
           d.bulletin_type,
@@ -391,21 +564,23 @@ export class DisasterStore {
           Number(d.is_superseded ?? 0),
           d.headline_summary ?? null,
           d.headline_summary_si ?? null,
-          d.headline_summary_ta ?? null
-        );
-      }
+          d.headline_summary_ta ?? null,
+        ],
+      });
+    }
 
-      const insertAlert = this.db.prepare(`
-        INSERT OR IGNORE INTO alerts (
-          id, document_id, source_system, admin_level, province_pcode, province_name,
-          district_pcode, district_name, ds_pcode, ds_name, hazard, severity, native_level,
-          affected_families, affected_persons, deaths, injured, missing,
-          houses_fully_damaged, houses_partially_damaged, safety_centers,
-          rainfall_mm, water_level_m, reason, source_snippet, verification_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const a of dataset.alerts || []) {
-        insertAlert.run(
+    for (const a of dataset.alerts || []) {
+      statements.push({
+        sql: `
+          INSERT OR IGNORE INTO alerts (
+            id, document_id, source_system, admin_level, province_pcode, province_name,
+            district_pcode, district_name, ds_pcode, ds_name, hazard, severity, native_level,
+            affected_families, affected_persons, deaths, injured, missing,
+            houses_fully_damaged, houses_partially_damaged, safety_centers,
+            rainfall_mm, water_level_m, reason, source_snippet, verification_status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        args: [
           a.id,
           a.document_id,
           a.source_system,
@@ -431,49 +606,55 @@ export class DisasterStore {
           a.water_level_m ?? null,
           a.reason,
           a.source_snippet ?? null,
-          a.verification_status
-        );
-      }
+          a.verification_status,
+        ],
+      });
+    }
 
-      const insertRej = this.db.prepare(`
-        INSERT OR IGNORE INTO audit_rejected (
-          id, document_id, raw_location_name, admin_level, rejection_reason, source_snippet
-        ) VALUES (?, ?, ?, ?, ?, ?)
-      `);
-      for (const r of dataset.audit_rejected || []) {
-        insertRej.run(
+    for (const r of dataset.audit_rejected || []) {
+      statements.push({
+        sql: `
+          INSERT OR IGNORE INTO audit_rejected (
+            id, document_id, raw_location_name, admin_level, rejection_reason, source_snippet
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `,
+        args: [
           r.id,
           r.document_id,
           r.raw_location_name,
           r.admin_level,
           r.rejection_reason,
-          r.source_snippet ?? null
-        );
-      }
+          r.source_snippet ?? null,
+        ],
+      });
+    }
 
-      const insertStatus = this.db.prepare(`
-        INSERT OR REPLACE INTO system_status (
-          source_system, last_checked_at, last_success_at, status, last_error
-        ) VALUES (?, ?, ?, ?, ?)
-      `);
-      for (const s of dataset.system_status || []) {
-        insertStatus.run(
+    for (const s of dataset.system_status || []) {
+      statements.push({
+        sql: `
+          INSERT OR REPLACE INTO system_status (
+            source_system, last_checked_at, last_success_at, status, last_error
+          ) VALUES (?, ?, ?, ?, ?)
+        `,
+        args: [
           s.source_system,
           s.last_checked_at ?? null,
           s.last_success_at ?? null,
           s.status,
-          s.last_error ?? null
-        );
-      }
+          s.last_error ?? null,
+        ],
+      });
+    }
 
-      const insertEvent = this.db.prepare(`
-        INSERT OR IGNORE INTO alert_events (
-          id, document_id, source_system, bulletin_type, event_type, admin_level,
-          p_code, place_name, hazard, previous_severity, new_severity, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const e of dataset.alert_events || []) {
-        insertEvent.run(
+    for (const e of dataset.alert_events || []) {
+      statements.push({
+        sql: `
+          INSERT OR IGNORE INTO alert_events (
+            id, document_id, source_system, bulletin_type, event_type, admin_level,
+            p_code, place_name, hazard, previous_severity, new_severity, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        args: [
           e.id,
           e.document_id,
           e.source_system,
@@ -485,125 +666,68 @@ export class DisasterStore {
           e.hazard,
           e.previous_severity ?? null,
           e.new_severity ?? null,
-          e.created_at
-        );
-      }
+          e.created_at,
+        ],
+      });
+    }
 
-      if (dataset.seen_urls?.length) {
-        const insertSeen = this.db.prepare(
-          "INSERT OR IGNORE INTO seen_urls (url, document_id) VALUES (?, ?)"
-        );
-        for (const entry of dataset.seen_urls) {
-          if (entry && typeof entry.url === "string" && entry.url.trim() && Number.isInteger(entry.document_id)) {
-            insertSeen.run(entry.url.trim(), entry.document_id);
-          }
+    let seenCount = 0;
+    if (dataset.seen_urls?.length) {
+      for (const entry of dataset.seen_urls) {
+        if (entry && typeof entry.url === "string" && entry.url.trim() && Number.isInteger(entry.document_id)) {
+          statements.push({
+            sql: "INSERT OR IGNORE INTO seen_urls (url, document_id) VALUES (?, ?)",
+            args: [entry.url.trim(), entry.document_id],
+          });
+          seenCount += 1;
         }
       }
+    }
 
-      if (dataset.failed_urls?.length) {
-        const insertFailed = this.db.prepare(
-          "INSERT OR REPLACE INTO failed_urls (url, attempts, last_error, next_retry_at) VALUES (?, ?, ?, ?)"
-        );
-        for (const entry of dataset.failed_urls) {
-          if (
-            entry &&
-            typeof entry.url === "string" &&
-            entry.url.trim() &&
-            typeof entry.next_retry_at === "string"
-          ) {
-            insertFailed.run(
+    let failedCount = 0;
+    if (dataset.failed_urls?.length) {
+      for (const entry of dataset.failed_urls) {
+        if (
+          entry &&
+          typeof entry.url === "string" &&
+          entry.url.trim() &&
+          typeof entry.next_retry_at === "string"
+        ) {
+          statements.push({
+            sql: "INSERT OR REPLACE INTO failed_urls (url, attempts, last_error, next_retry_at) VALUES (?, ?, ?, ?)",
+            args: [
               entry.url.trim(),
               Math.max(1, Number(entry.attempts) || 1),
               entry.last_error ?? null,
-              entry.next_retry_at
-            );
-          }
+              entry.next_retry_at,
+            ],
+          });
+          failedCount += 1;
         }
       }
-
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
     }
-  }
 
-  private loadPlacesCache(): void {
-    const rows = this.db.prepare("SELECT * FROM places ORDER BY p_code ASC").all() as Array<{
-      p_code: string;
-      admin_level: PlaceRecord["admin_level"];
-      name_en: string;
-      normalized_name: string;
-      province_pcode: string;
-      province_name: string;
-      district_pcode: string | null;
-      district_name: string | null;
-      min_lon: number;
-      min_lat: number;
-      max_lon: number;
-      max_lat: number;
-      geometry_json: string;
-    }>;
-
-    this.placesCache = rows.map((r) => ({
-      p_code: r.p_code,
-      admin_level: r.admin_level,
-      name_en: r.name_en,
-      normalized_name: r.normalized_name,
-      province_pcode: r.province_pcode,
-      province_name: r.province_name,
-      district_pcode: r.district_pcode,
-      district_name: r.district_name,
-      min_lon: r.min_lon,
-      min_lat: r.min_lat,
-      max_lon: r.max_lon,
-      max_lat: r.max_lat,
-      geometry: JSON.parse(r.geometry_json),
-    }));
-    this.placesByPcode = new Map(this.placesCache.map((p) => [p.p_code, p]));
-    this.dsPlaces = this.placesCache.filter((p) => p.admin_level === "ds_division");
-    this.marinePlaces = this.placesCache.filter((p) => p.admin_level === "marine_zone");
-    this.riverBasinPlaces = this.placesCache.filter((p) => p.admin_level === "river_basin");
-  }
-
-  upsertPlaces(places: PlaceRecord[]): void {
-    if (!places.length) return;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const insertPlace = this.db.prepare(`
-        INSERT OR REPLACE INTO places (
-          p_code, admin_level, name_en, normalized_name, province_pcode, province_name,
-          district_pcode, district_name, min_lon, min_lat, max_lon, max_lat, geometry_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const p of places) {
-        insertPlace.run(
-          p.p_code,
-          p.admin_level,
-          p.name_en,
-          p.normalized_name,
-          p.province_pcode,
-          p.province_name,
-          p.district_pcode ?? null,
-          p.district_name ?? null,
-          p.min_lon,
-          p.min_lat,
-          p.max_lon,
-          p.max_lat,
-          JSON.stringify(p.geometry)
-        );
-      }
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < statements.length; i += CHUNK_SIZE) {
+      await this.client.batch(statements.slice(i, i + CHUNK_SIZE), "write");
     }
-    this.loadPlacesCache();
+    this.clearReadCache();
+
+    return {
+      documents: dataset.documents?.length ?? 0,
+      alerts: dataset.alerts?.length ?? 0,
+      auditRejected: dataset.audit_rejected?.length ?? 0,
+      systemStatus: dataset.system_status?.length ?? 0,
+      alertEvents: dataset.alert_events?.length ?? 0,
+      seenUrls: seenCount,
+      failedUrls: failedCount,
+    };
   }
 
   close(): void {
-    if (this.db.isOpen) {
-      this.db.close();
+    if (!this.closed) {
+      this.closed = true;
+      this.client.close();
     }
   }
 
@@ -614,98 +738,107 @@ export class DisasterStore {
       release = resolve;
     });
     await prev;
-    this.db.exec("BEGIN IMMEDIATE");
+
+    const tx = await this.client.transaction("write");
     try {
-      const result = await fn();
-      this.db.exec("COMMIT");
-      // Checkpoint WAL outside the committed transaction so readers/backups see durable writes
-      this.persistAtomic();
+      const result = await this.txStorage.run(tx, async () => await fn());
+      await tx.commit();
+      this.clearReadCache();
+      await this.persistAtomic();
       return result;
     } catch (err) {
       try {
-        this.db.exec("ROLLBACK");
+        await tx.rollback();
       } catch {
         // Ignore rollback failure if transaction was already closed
       }
       throw err;
     } finally {
+      try {
+        tx.close();
+      } catch {
+        // Ignore already-closed tx
+      }
       release();
     }
   }
 
-  persistAtomic(): void {
-    if (!this.dataFilePath || !this.db.isOpen) return;
-    // Checkpoint WAL lazily when called outside an active write transaction
+  async persistAtomic(): Promise<void> {
+    if (this.isRemote || !this.dataFilePath || this.closed) return;
     try {
-      this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      await this.client.execute("PRAGMA wal_checkpoint(PASSIVE)");
     } catch {
-      // Safe no-op if a transaction is still active; COMMIT persists durability
+      // Safe no-op if a transaction is active or unsupported
     }
   }
 
-  exportSeedFile(targetPath: string): void {
+  async exportSeedFile(targetPath: string): Promise<void> {
     const resolved = path.resolve(targetPath);
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    const [documents, alerts, audit_rejected, system_status, alert_events, seen_urls, failed_urls] =
+      await Promise.all([
+        this.getDocuments(),
+        this.getAlerts(),
+        this.getAuditRejected(),
+        this.getSystemStatus(),
+        this.getAlertEvents(),
+        this.getSeenUrls(),
+        this.getFailedUrls(),
+      ]);
     const snapshot: SeedDataset = {
       places: this.allPlaces,
-      documents: this.documents,
-      alerts: this.alerts,
-      audit_rejected: this.auditRejected,
-      system_status: this.systemStatus,
-      alert_events: this.alertEvents,
-      seen_urls: this.seenUrls,
-      failed_urls: this.failedUrls,
+      documents,
+      alerts,
+      audit_rejected,
+      system_status,
+      alert_events,
+      seen_urls,
+      failed_urls,
     };
     const tmpPath = `${resolved}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(snapshot), "utf-8");
     fs.renameSync(tmpPath, resolved);
   }
 
-  get seenUrls(): SeenUrlRecord[] {
-    return this.db
-      .prepare("SELECT url, document_id FROM seen_urls ORDER BY url ASC")
-      .all()
-      .map((r) => toPlainObject<SeenUrlRecord>(r));
+  async getSeenUrls(): Promise<SeenUrlRecord[]> {
+    const rs = await this.exec("SELECT url, document_id FROM seen_urls ORDER BY url ASC");
+    return rowsToObjects<SeenUrlRecord>(rs);
   }
 
-  get failedUrls(): FailedUrlRecord[] {
-    return this.db
-      .prepare("SELECT url, attempts, last_error, next_retry_at FROM failed_urls ORDER BY url ASC")
-      .all()
-      .map((r) => toPlainObject<FailedUrlRecord>(r));
+  async getFailedUrls(): Promise<FailedUrlRecord[]> {
+    const rs = await this.exec("SELECT url, attempts, last_error, next_retry_at FROM failed_urls ORDER BY url ASC");
+    return rowsToObjects<FailedUrlRecord>(rs);
   }
 
-  isUrlInBackoff(sourceUrl: string, nowMs = Date.now()): boolean {
-    const row = this.db
-      .prepare("SELECT next_retry_at FROM failed_urls WHERE url = ? LIMIT 1")
-      .get(sourceUrl) as { next_retry_at: string } | undefined;
+  async isUrlInBackoff(sourceUrl: string, nowMs = Date.now()): Promise<boolean> {
+    const rs = await this.exec("SELECT next_retry_at FROM failed_urls WHERE url = ? LIMIT 1", [sourceUrl]);
+    const row = rowsToObjects<{ next_retry_at: string }>(rs)[0];
     if (!row) return false;
     const retryMs = parseUtcTimestampMs(row.next_retry_at);
     return Number.isFinite(retryMs) && retryMs > nowMs;
   }
 
-  recordFailedUrl(sourceUrl: string, error: string, nowMs = Date.now()): FailedUrlRecord {
-    const existing = this.db
-      .prepare("SELECT attempts FROM failed_urls WHERE url = ? LIMIT 1")
-      .get(sourceUrl) as { attempts: number } | undefined;
+  async recordFailedUrl(sourceUrl: string, error: string, nowMs = Date.now()): Promise<FailedUrlRecord> {
+    const rs = await this.exec("SELECT attempts FROM failed_urls WHERE url = ? LIMIT 1", [sourceUrl]);
+    const existing = rowsToObjects<{ attempts: number }>(rs)[0];
     const attempts = (existing?.attempts ?? 0) + 1;
     // Exponential backoff: 30m, 2h, 6h, 24h, capped at 72h
     const backoffMinutes = [30, 120, 360, 1440, 4320];
     const delayMin = backoffMinutes[Math.min(attempts - 1, backoffMinutes.length - 1)];
     const nextRetryAt = new Date(nowMs + delayMin * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
     const lastError = error.slice(0, 300);
-    this.db
-      .prepare(
-        `
-        INSERT INTO failed_urls (url, attempts, last_error, next_retry_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(url) DO UPDATE SET
-          attempts = excluded.attempts,
-          last_error = excluded.last_error,
-          next_retry_at = excluded.next_retry_at
+    await this.exec(
       `
-      )
-      .run(sourceUrl, attempts, lastError, nextRetryAt);
+      INSERT INTO failed_urls (url, attempts, last_error, next_retry_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(url) DO UPDATE SET
+        attempts = excluded.attempts,
+        last_error = excluded.last_error,
+        next_retry_at = excluded.next_retry_at
+    `,
+      [sourceUrl, attempts, lastError, nextRetryAt]
+    );
+    this.clearReadCache();
     return {
       url: sourceUrl,
       attempts,
@@ -714,8 +847,9 @@ export class DisasterStore {
     };
   }
 
-  clearFailedUrl(sourceUrl: string): void {
-    this.db.prepare("DELETE FROM failed_urls WHERE url = ?").run(sourceUrl);
+  async clearFailedUrl(sourceUrl: string): Promise<void> {
+    await this.exec("DELETE FROM failed_urls WHERE url = ?", [sourceUrl]);
+    this.clearReadCache();
   }
 
   get allPlaces(): PlaceRecord[] {
@@ -734,53 +868,59 @@ export class DisasterStore {
     return this.riverBasinPlaces;
   }
 
-  get documents(): DocumentRecord[] {
-    return this.db
-      .prepare("SELECT * FROM documents ORDER BY id ASC")
-      .all()
-      .map((r) => toPlainObject<DocumentRecord>(r));
+  async getDocuments(): Promise<DocumentRecord[]> {
+    const rs = await this.exec("SELECT * FROM documents ORDER BY id ASC");
+    return rowsToObjects<DocumentRecord>(rs);
   }
 
-  get alerts(): AlertRecord[] {
-    return this.db
-      .prepare("SELECT * FROM alerts ORDER BY id ASC")
-      .all()
-      .map((r) => toPlainObject<AlertRecord>(r));
+  async getAlerts(): Promise<AlertRecord[]> {
+    const rs = await this.exec("SELECT * FROM alerts ORDER BY id ASC");
+    return rowsToObjects<AlertRecord>(rs);
   }
 
-  get auditRejected(): AuditRejectedRecord[] {
-    return this.db
-      .prepare("SELECT * FROM audit_rejected ORDER BY id ASC")
-      .all()
-      .map((r) => toPlainObject<AuditRejectedRecord>(r));
+  async getAuditRejected(): Promise<AuditRejectedRecord[]> {
+    const rs = await this.exec("SELECT * FROM audit_rejected ORDER BY id ASC");
+    return rowsToObjects<AuditRejectedRecord>(rs);
   }
 
-  getDocumentCount(): number {
-    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM documents").get() as { cnt: number };
-    return Number(row?.cnt ?? 0);
+  async getDocumentCount(): Promise<number> {
+    return this.cachedRead("count:documents", async () => {
+      const rs = await this.exec("SELECT COUNT(*) AS cnt FROM documents");
+      const row = rowsToObjects<{ cnt: number }>(rs)[0];
+      return Number(row?.cnt ?? 0);
+    });
   }
 
-  getAlertCount(): number {
-    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM alerts").get() as { cnt: number };
-    return Number(row?.cnt ?? 0);
+  async getAlertCount(): Promise<number> {
+    return this.cachedRead("count:alerts", async () => {
+      const rs = await this.exec("SELECT COUNT(*) AS cnt FROM alerts");
+      const row = rowsToObjects<{ cnt: number }>(rs)[0];
+      return Number(row?.cnt ?? 0);
+    });
   }
 
-  getAuditRejectedCount(): number {
-    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM audit_rejected").get() as { cnt: number };
-    return Number(row?.cnt ?? 0);
+  async getAuditRejectedCount(): Promise<number> {
+    return this.cachedRead("count:audit_rejected", async () => {
+      const rs = await this.exec("SELECT COUNT(*) AS cnt FROM audit_rejected");
+      const row = rowsToObjects<{ cnt: number }>(rs)[0];
+      return Number(row?.cnt ?? 0);
+    });
   }
 
-  getActiveDocuments(includeExpired = false, nowMs = Date.now()): DocumentRecord[] {
-    const rows = this.db
-      .prepare("SELECT * FROM documents WHERE is_superseded = 0 ORDER BY issued_at DESC, id DESC")
-      .all()
-      .map((r) => toPlainObject<DocumentRecord>(r));
-    return rows.filter((d) => isDocActive(d, includeExpired, nowMs));
+  async getActiveDocuments(includeExpired = false, nowMs?: number): Promise<DocumentRecord[]> {
+    const effectiveNow = nowMs ?? Date.now();
+    const rows = await this.cachedRead("active_docs_raw", async () => {
+      const rs = await this.exec(
+        "SELECT * FROM documents WHERE is_superseded = 0 ORDER BY issued_at DESC, id DESC"
+      );
+      return rowsToObjects<DocumentRecord>(rs);
+    });
+    return rows.filter((d) => isDocActive(d, includeExpired, effectiveNow));
   }
 
-  getDataVersion(): string {
-    const row = this.db
-      .prepare(
+  async getDataVersion(): Promise<string> {
+    return this.cachedRead("data_version", async () => {
+      const rs = await this.exec(
         `
         SELECT
           (SELECT COUNT(*) FROM documents) AS doc_cnt,
@@ -792,52 +932,54 @@ export class DisasterStore {
           (SELECT COUNT(*) FROM audit_rejected) AS rej_cnt,
           (SELECT COALESCE(MAX(last_checked_at), '') FROM system_status) AS status_ts
       `
-      )
-      .get() as Record<string, string | number> | undefined;
-    if (!row) return "0";
-    return [
-      row.doc_cnt,
-      row.doc_max,
-      row.active_doc_cnt,
-      row.alert_cnt,
-      row.alert_max,
-      row.evt_max,
-      row.rej_cnt,
-      row.status_ts,
-    ].join(":");
+      );
+      const row = rowsToObjects<Record<string, string | number>>(rs)[0];
+      if (!row) return "0";
+      return [
+        row.doc_cnt,
+        row.doc_max,
+        row.active_doc_cnt,
+        row.alert_cnt,
+        row.alert_max,
+        row.evt_max,
+        row.rej_cnt,
+        row.status_ts,
+      ].join(":");
+    });
   }
 
-  getAlertById(alertId: number): JoinedAlert | null {
-    const row = this.db
-      .prepare(
-        `
-        SELECT
-          a.*,
-          d.issued_at AS issued_at,
-          d.expires_at AS expires_at,
-          COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
-          d.headline_summary AS headline_summary,
-          d.headline_summary_si AS headline_summary_si,
-          d.headline_summary_ta AS headline_summary_ta,
-          d.source_url AS source_url
-        FROM alerts a
-        INNER JOIN documents d ON d.id = a.document_id
-        WHERE a.id = ?
-        LIMIT 1
+  async getAlertById(alertId: number): Promise<JoinedAlert | null> {
+    const rs = await this.exec(
       `
-      )
-      .get(alertId);
-    return row ? toPlainObject<JoinedAlert>(row) : null;
+      SELECT
+        a.*,
+        d.issued_at AS issued_at,
+        d.expires_at AS expires_at,
+        COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
+        d.headline_summary AS headline_summary,
+        d.headline_summary_si AS headline_summary_si,
+        d.headline_summary_ta AS headline_summary_ta,
+        d.source_url AS source_url
+      FROM alerts a
+      INNER JOIN documents d ON d.id = a.document_id
+      WHERE a.id = ?
+      LIMIT 1
+    `,
+      [alertId]
+    );
+    return rowsToObjects<JoinedAlert>(rs)[0] ?? null;
   }
 
-  queryDocuments(options: {
-    source_system?: string;
-    bulletin_type?: string;
-    include_expired?: boolean;
-    include_superseded?: boolean;
-    limit?: number;
-    nowMs?: number;
-  } = {}): Array<DocumentRecord & { alert_count: number; high_severity_count: number }> {
+  async queryDocuments(
+    options: {
+      source_system?: string;
+      bulletin_type?: string;
+      include_expired?: boolean;
+      include_superseded?: boolean;
+      limit?: number;
+      nowMs?: number;
+    } = {}
+  ): Promise<Array<DocumentRecord & { alert_count: number; high_severity_count: number }>> {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -853,9 +995,15 @@ export class DisasterStore {
       params.push(options.bulletin_type);
     }
 
-    const whereSql = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(
+    const cacheKey = `qdocs:${JSON.stringify({
+      s: options.source_system ?? null,
+      b: options.bulletin_type ?? null,
+      sup: Boolean(options.include_superseded),
+    })}`;
+
+    const rows = await this.cachedRead(cacheKey, async () => {
+      const whereSql = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+      const rs = await this.exec(
         `
         SELECT
           d.*,
@@ -866,19 +1014,17 @@ export class DisasterStore {
         ${whereSql}
         GROUP BY d.id
         ORDER BY d.issued_at DESC, d.id DESC
-      `
-      )
-      .all(...params)
-      .map((r) => {
-        const plain = toPlainObject<
-          DocumentRecord & { alert_count: number; high_severity_count: number }
-        >(r);
-        return {
+      `,
+        params
+      );
+      return rowsToObjects<DocumentRecord & { alert_count: number; high_severity_count: number }>(rs).map(
+        (plain) => ({
           ...plain,
           alert_count: Number(plain.alert_count ?? 0),
           high_severity_count: Number(plain.high_severity_count ?? 0),
-        };
-      });
+        })
+      );
+    });
 
     const nowMs = options.nowMs ?? Date.now();
     const filtered = options.include_superseded
@@ -887,18 +1033,21 @@ export class DisasterStore {
     return options.limit ? filtered.slice(0, options.limit) : filtered;
   }
 
-  getLatestIssuedAtBySource(sourceSystem: string): string | null {
-    const row = this.db
-      .prepare("SELECT MAX(issued_at) AS latest FROM documents WHERE source_system = ?")
-      .get(sourceSystem) as { latest: string | null } | undefined;
+  async getLatestIssuedAtBySource(sourceSystem: string): Promise<string | null> {
+    const rs = await this.exec(
+      "SELECT MAX(issued_at) AS latest FROM documents WHERE source_system = ?",
+      [sourceSystem]
+    );
+    const row = rowsToObjects<{ latest: string | null }>(rs)[0];
     return row?.latest ?? null;
   }
 
-  getActiveAuditRejected(includeExpired = false, nowMs = Date.now()): Array<
-    AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }
-  > {
-    const rows = this.db
-      .prepare(
+  async getActiveAuditRejected(
+    includeExpired = false,
+    nowMs?: number
+  ): Promise<Array<AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }>> {
+    const rows = await this.cachedRead("active_audit_rejected_raw", async () => {
+      const rs = await this.exec(
         `
         SELECT
           r.*,
@@ -912,21 +1061,8 @@ export class DisasterStore {
         WHERE d.is_superseded = 0
         ORDER BY r.id DESC
       `
-      )
-      .all() as unknown as Array<
-      AuditRejectedRecord & {
-        source_system: string;
-        bulletin_type: string;
-        issued_at: string;
-        expires_at: string | null;
-        is_superseded: number;
-      }
-    >;
-
-    const active: Array<AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }> =
-      [];
-    for (const rawRow of rows) {
-      const plain = toPlainObject<
+      );
+      return rowsToObjects<
         AuditRejectedRecord & {
           source_system: string;
           bulletin_type: string;
@@ -934,39 +1070,43 @@ export class DisasterStore {
           expires_at: string | null;
           is_superseded: number;
         }
-      >(rawRow);
-      if (!isDocActive(plain, includeExpired, nowMs)) continue;
+      >(rs);
+    });
+
+    const effectiveNow = nowMs ?? Date.now();
+    const active: Array<AuditRejectedRecord & { source_system: string; bulletin_type: string; issued_at: string }> =
+      [];
+    for (const plain of rows) {
+      if (!isDocActive(plain, includeExpired, effectiveNow)) continue;
       const { expires_at: _exp, is_superseded: _sup, ...rest } = plain;
       active.push(rest);
     }
     return active;
   }
 
-  get systemStatus(): SystemStatusRecord[] {
-    return this.db
-      .prepare("SELECT * FROM system_status ORDER BY source_system ASC")
-      .all()
-      .map((r) => toPlainObject<SystemStatusRecord>(r));
+  async getSystemStatus(): Promise<SystemStatusRecord[]> {
+    return this.cachedRead("system_status", async () => {
+      const rs = await this.exec("SELECT * FROM system_status ORDER BY source_system ASC");
+      return rowsToObjects<SystemStatusRecord>(rs);
+    });
   }
 
-  get alertEvents(): AlertEventRecord[] {
-    return this.db
-      .prepare("SELECT * FROM alert_events ORDER BY id ASC")
-      .all()
-      .map((r) => toPlainObject<AlertEventRecord>(r));
+  async getAlertEvents(): Promise<AlertEventRecord[]> {
+    const rs = await this.exec("SELECT * FROM alert_events ORDER BY id ASC");
+    return rowsToObjects<AlertEventRecord>(rs);
   }
 
-  getRecentAlertEvents(limit: number): AlertEventRecord[] {
-    return this.db
-      .prepare("SELECT * FROM alert_events ORDER BY id DESC LIMIT ?")
-      .all(limit)
-      .map((r) => toPlainObject<AlertEventRecord>(r));
+  async getRecentAlertEvents(limit: number): Promise<AlertEventRecord[]> {
+    return this.cachedRead(`recent_events:${limit}`, async () => {
+      const rs = await this.exec("SELECT * FROM alert_events ORDER BY id DESC LIMIT ?", [limit]);
+      return rowsToObjects<AlertEventRecord>(rs);
+    });
   }
 
-  pruneOldData(
+  async pruneOldData(
     retentionDays = 30,
     nowMs = Date.now()
-  ): { documentsDeleted: number; eventsDeleted: number; failedUrlsDeleted: number } {
+  ): Promise<{ documentsDeleted: number; eventsDeleted: number; failedUrlsDeleted: number }> {
     const safeDays = Number.isFinite(retentionDays) && retentionDays > 0 ? retentionDays : 30;
     const cutoffDate = new Date(nowMs - safeDays * 86_400_000);
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -975,20 +1115,18 @@ export class DisasterStore {
       `${pad(cutoffDate.getUTCHours())}:${pad(cutoffDate.getUTCMinutes())}:${pad(cutoffDate.getUTCSeconds())}`;
     const cutoffIso = cutoffDate.toISOString().replace(/\.\d{3}Z$/, "Z");
 
-    const docsRes = this.db
-      .prepare("DELETE FROM documents WHERE is_superseded = 1 AND issued_at < ?")
-      .run(cutoffSql);
-    const eventsRes = this.db
-      .prepare("DELETE FROM alert_events WHERE created_at < ?")
-      .run(cutoffSql);
-    const failedRes = this.db
-      .prepare("DELETE FROM failed_urls WHERE next_retry_at < ?")
-      .run(cutoffIso);
+    const docsRes = await this.exec(
+      "DELETE FROM documents WHERE is_superseded = 1 AND issued_at < ?",
+      [cutoffSql]
+    );
+    const eventsRes = await this.exec("DELETE FROM alert_events WHERE created_at < ?", [cutoffSql]);
+    const failedRes = await this.exec("DELETE FROM failed_urls WHERE next_retry_at < ?", [cutoffIso]);
+    this.clearReadCache();
 
     return {
-      documentsDeleted: Number(docsRes.changes ?? 0),
-      eventsDeleted: Number(eventsRes.changes ?? 0),
-      failedUrlsDeleted: Number(failedRes.changes ?? 0),
+      documentsDeleted: Number(docsRes.rowsAffected ?? 0),
+      eventsDeleted: Number(eventsRes.rowsAffected ?? 0),
+      failedUrlsDeleted: Number(failedRes.rowsAffected ?? 0),
     };
   }
 
@@ -996,41 +1134,40 @@ export class DisasterStore {
     return this.placesByPcode.get(pCode);
   }
 
-  getDocumentById(docId: number): DocumentRecord | undefined {
-    const row = this.db.prepare("SELECT * FROM documents WHERE id = ?").get(docId);
-    return row ? toPlainObject<DocumentRecord>(row) : undefined;
+  async getDocumentById(docId: number): Promise<DocumentRecord | undefined> {
+    const rs = await this.exec("SELECT * FROM documents WHERE id = ? LIMIT 1", [docId]);
+    return rowsToObjects<DocumentRecord>(rs)[0];
   }
 
-  findDocumentByHash(contentHash: string): DocumentRecord | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM documents WHERE content_hash = ? LIMIT 1")
-      .get(contentHash);
-    return row ? toPlainObject<DocumentRecord>(row) : undefined;
+  async findDocumentByHash(contentHash: string): Promise<DocumentRecord | undefined> {
+    const rs = await this.exec("SELECT * FROM documents WHERE content_hash = ? LIMIT 1", [contentHash]);
+    return rowsToObjects<DocumentRecord>(rs)[0];
   }
 
-  recordSeenUrl(sourceUrl: string | null | undefined, documentId: number): void {
+  async recordSeenUrl(sourceUrl: string | null | undefined, documentId: number): Promise<void> {
     if (!sourceUrl) return;
-    this.db
-      .prepare("INSERT OR IGNORE INTO seen_urls (url, document_id) VALUES (?, ?)")
-      .run(sourceUrl, documentId);
+    await this.exec("INSERT OR IGNORE INTO seen_urls (url, document_id) VALUES (?, ?)", [
+      sourceUrl,
+      documentId,
+    ]);
+    this.clearReadCache();
   }
 
-  hasDocumentUrl(sourceUrl: string): boolean {
-    const row = this.db
-      .prepare(
-        `
-        SELECT 1 AS found FROM documents WHERE source_url = ?
-        UNION ALL
-        SELECT 1 AS found FROM seen_urls WHERE url = ?
-        LIMIT 1
+  async hasDocumentUrl(sourceUrl: string): Promise<boolean> {
+    const rs = await this.exec(
       `
-      )
-      .get(sourceUrl, sourceUrl);
-    return Boolean(row);
+      SELECT 1 AS found FROM documents WHERE source_url = ?
+      UNION ALL
+      SELECT 1 AS found FROM seen_urls WHERE url = ?
+      LIMIT 1
+    `,
+      [sourceUrl, sourceUrl]
+    );
+    return rs.rows.length > 0;
   }
 
-  joinAlert(alert: AlertRecord): JoinedAlert | null {
-    const doc = this.getDocumentById(alert.document_id);
+  async joinAlert(alert: AlertRecord): Promise<JoinedAlert | null> {
+    const doc = await this.getDocumentById(alert.document_id);
     if (!doc) return null;
     return {
       ...alert,
@@ -1044,8 +1181,8 @@ export class DisasterStore {
     };
   }
 
-  getMeta() {
-    const rows = this.systemStatus;
+  async getMeta() {
+    const rows = await this.getSystemStatus();
     if (!rows.length) {
       return { data_status: "seeded_or_local", sources: {} };
     }
@@ -1157,7 +1294,7 @@ export class DisasterStore {
     });
   }
 
-  queryFilteredAlerts(options: {
+  async queryFilteredAlerts(options: {
     hazard?: string;
     severity?: string;
     source_system?: string;
@@ -1171,7 +1308,7 @@ export class DisasterStore {
     include_unverified?: boolean;
     include_expired?: boolean;
     nowMs?: number;
-  }): JoinedAlert[] {
+  }): Promise<JoinedAlert[]> {
     const clauses: string[] = ["d.is_superseded = 0"];
     const params: Array<string | number> = [];
 
@@ -1214,33 +1351,32 @@ export class DisasterStore {
       clauses.push("a.verification_status = 'verified'");
     }
 
-    const sql = `
-      SELECT
-        a.*,
-        d.issued_at AS issued_at,
-        d.expires_at AS expires_at,
-        COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
-        d.headline_summary AS headline_summary,
-        d.headline_summary_si AS headline_summary_si,
-        d.headline_summary_ta AS headline_summary_ta,
-        d.source_url AS source_url,
-        d.is_superseded AS doc_is_superseded
-      FROM alerts a
-      INNER JOIN documents d ON d.id = a.document_id
-      WHERE ${clauses.join(" AND ")}
-      ORDER BY a.id ASC
-    `;
-
-    const rows = this.db.prepare(sql).all(...params) as unknown as Array<
-      JoinedAlert & { doc_is_superseded: number }
-    >;
+    const cacheKey = `qalerts:${clauses.join("&")}:${JSON.stringify(params)}`;
+    const rows = await this.cachedRead(cacheKey, async () => {
+      const sql = `
+        SELECT
+          a.*,
+          d.issued_at AS issued_at,
+          d.expires_at AS expires_at,
+          COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
+          d.headline_summary AS headline_summary,
+          d.headline_summary_si AS headline_summary_si,
+          d.headline_summary_ta AS headline_summary_ta,
+          d.source_url AS source_url,
+          d.is_superseded AS doc_is_superseded
+        FROM alerts a
+        INNER JOIN documents d ON d.id = a.document_id
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY a.id ASC
+      `;
+      const rs = await this.exec(sql, params);
+      return rowsToObjects<JoinedAlert & { doc_is_superseded: number }>(rs);
+    });
 
     const nowMs = options.nowMs ?? Date.now();
     const results: JoinedAlert[] = [];
     for (const rawRow of rows) {
-      const { doc_is_superseded, ...joined } = toPlainObject<
-        JoinedAlert & { doc_is_superseded: number }
-      >(rawRow);
+      const { doc_is_superseded, ...joined } = rawRow;
       if (
         !isDocActive(
           {
@@ -1267,25 +1403,24 @@ export class DisasterStore {
     return results;
   }
 
-  private getActiveDocumentsInScope(
+  private async getActiveDocumentsInScope(
     sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null
-  ): DocumentRecord[] {
+  ): Promise<DocumentRecord[]> {
     const sources = Array.isArray(sourceSystem) ? sourceSystem : [sourceSystem];
     const sourcePlaceholders = sources.map(() => "?").join(", ");
     const types = Array.isArray(bulletinType) ? bulletinType : [bulletinType];
     const typePlaceholders = types.map(() => "?").join(", ");
-    const docs = this.db
-      .prepare(
-        `
-        SELECT * FROM documents
-        WHERE source_system IN (${sourcePlaceholders}) AND bulletin_type IN (${typePlaceholders}) AND is_superseded = 0
-        ORDER BY issued_at DESC, id DESC
+    const rs = await this.exec(
       `
-      )
-      .all(...sources, ...types)
-      .map((r) => toPlainObject<DocumentRecord>(r));
+      SELECT * FROM documents
+      WHERE source_system IN (${sourcePlaceholders}) AND bulletin_type IN (${typePlaceholders}) AND is_superseded = 0
+      ORDER BY issued_at DESC, id DESC
+    `,
+      [...sources, ...types]
+    );
+    const docs = rowsToObjects<DocumentRecord>(rs);
 
     if (!scopeKeys || scopeKeys.length === 0) {
       return docs;
@@ -1304,30 +1439,28 @@ export class DisasterStore {
     });
   }
 
-  snapshotActiveAlerts(
+  async snapshotActiveAlerts(
     sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null,
     asOfMs = Date.now()
-  ): Map<string, ActiveAlertSnapshotEntry> {
-    const activeDocs = this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys).filter(
-      (doc) => isDocActive(doc, false, asOfMs)
-    );
+  ): Promise<Map<string, ActiveAlertSnapshotEntry>> {
+    const docsInScope = await this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
+    const activeDocs = docsInScope.filter((doc) => isDocActive(doc, false, asOfMs));
     if (!activeDocs.length) {
       return new Map();
     }
     const docIds = activeDocs.map((d) => d.id);
     const placeholders = docIds.map(() => "?").join(", ");
-    const rows = this.db
-      .prepare(
-        `
-        SELECT * FROM alerts
-        WHERE document_id IN (${placeholders})
-        ORDER BY id ASC
+    const rs = await this.exec(
       `
-      )
-      .all(...docIds)
-      .map((r) => toPlainObject<AlertRecord>(r));
+      SELECT * FROM alerts
+      WHERE document_id IN (${placeholders})
+      ORDER BY id ASC
+    `,
+      docIds
+    );
+    const rows = rowsToObjects<AlertRecord>(rs);
 
     const snapshot = new Map<string, ActiveAlertSnapshotEntry>();
     for (const a of rows) {
@@ -1355,49 +1488,48 @@ export class DisasterStore {
     return snapshot;
   }
 
-  getLatestActiveDocument(
+  async getLatestActiveDocument(
     sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null
-  ): DocumentRecord | undefined {
-    return this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys)[0];
+  ): Promise<DocumentRecord | undefined> {
+    const docs = await this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
+    return docs[0];
   }
 
-  supersedeDocuments(
+  async supersedeDocuments(
     sourceSystem: string | string[],
     bulletinType: string | string[],
     scopeKeys?: string[] | null
-  ): void {
-    const activeDocs = this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
+  ): Promise<void> {
+    const activeDocs = await this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
     if (!activeDocs.length) return;
     const docIds = activeDocs.map((d) => d.id);
     const placeholders = docIds.map(() => "?").join(", ");
-    this.db
-      .prepare(
-        `
-        UPDATE documents
-        SET is_superseded = 1
-        WHERE id IN (${placeholders})
+    await this.exec(
       `
-      )
-      .run(...docIds);
+      UPDATE documents
+      SET is_superseded = 1
+      WHERE id IN (${placeholders})
+    `,
+      docIds
+    );
+    this.clearReadCache();
   }
 
-  insertDocument(
+  async insertDocument(
     docInput: Omit<DocumentRecord, "id" | "is_superseded"> & { is_superseded?: number }
-  ): DocumentRecord {
+  ): Promise<DocumentRecord> {
     const isSuperseded = docInput.is_superseded ?? 0;
     const scopeKey = docInput.scope_key ?? null;
-    const res = this.db
-      .prepare(
-        `
-        INSERT INTO documents (
-          source_system, bulletin_type, scope_key, source_url, content_hash, issued_at, expires_at,
-          is_superseded, headline_summary, headline_summary_si, headline_summary_ta
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const res = await this.exec(
       `
-      )
-      .run(
+      INSERT INTO documents (
+        source_system, bulletin_type, scope_key, source_url, content_hash, issued_at, expires_at,
+        is_superseded, headline_summary, headline_summary_si, headline_summary_ta
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+      [
         docInput.source_system,
         docInput.bulletin_type,
         scopeKey,
@@ -1408,8 +1540,10 @@ export class DisasterStore {
         isSuperseded,
         docInput.headline_summary ?? null,
         docInput.headline_summary_si ?? null,
-        docInput.headline_summary_ta ?? null
-      );
+        docInput.headline_summary_ta ?? null,
+      ]
+    );
+    this.clearReadCache();
 
     return {
       ...docInput,
@@ -1419,20 +1553,18 @@ export class DisasterStore {
     };
   }
 
-  insertAlert(alertInput: Omit<AlertRecord, "id">): AlertRecord {
-    const res = this.db
-      .prepare(
-        `
-        INSERT INTO alerts (
-          document_id, source_system, admin_level, province_pcode, province_name,
-          district_pcode, district_name, ds_pcode, ds_name, hazard, severity, native_level,
-          affected_families, affected_persons, deaths, injured, missing,
-          houses_fully_damaged, houses_partially_damaged, safety_centers,
-          rainfall_mm, water_level_m, reason, source_snippet, verification_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  async insertAlert(alertInput: Omit<AlertRecord, "id">): Promise<AlertRecord> {
+    const res = await this.exec(
       `
-      )
-      .run(
+      INSERT INTO alerts (
+        document_id, source_system, admin_level, province_pcode, province_name,
+        district_pcode, district_name, ds_pcode, ds_name, hazard, severity, native_level,
+        affected_families, affected_persons, deaths, injured, missing,
+        houses_fully_damaged, houses_partially_damaged, safety_centers,
+        rainfall_mm, water_level_m, reason, source_snippet, verification_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+      [
         alertInput.document_id,
         alertInput.source_system,
         alertInput.admin_level,
@@ -1457,8 +1589,10 @@ export class DisasterStore {
         alertInput.water_level_m ?? null,
         alertInput.reason,
         alertInput.source_snippet ?? null,
-        alertInput.verification_status
-      );
+        alertInput.verification_status,
+      ]
+    );
+    this.clearReadCache();
 
     return {
       ...alertInput,
@@ -1466,22 +1600,22 @@ export class DisasterStore {
     };
   }
 
-  insertAuditRejected(rejectedInput: Omit<AuditRejectedRecord, "id">): AuditRejectedRecord {
-    const res = this.db
-      .prepare(
-        `
-        INSERT INTO audit_rejected (
-          document_id, raw_location_name, admin_level, rejection_reason, source_snippet
-        ) VALUES (?, ?, ?, ?, ?)
+  async insertAuditRejected(rejectedInput: Omit<AuditRejectedRecord, "id">): Promise<AuditRejectedRecord> {
+    const res = await this.exec(
       `
-      )
-      .run(
+      INSERT INTO audit_rejected (
+        document_id, raw_location_name, admin_level, rejection_reason, source_snippet
+      ) VALUES (?, ?, ?, ?, ?)
+    `,
+      [
         rejectedInput.document_id,
         rejectedInput.raw_location_name,
         rejectedInput.admin_level,
         rejectedInput.rejection_reason,
-        rejectedInput.source_snippet ?? null
-      );
+        rejectedInput.source_snippet ?? null,
+      ]
+    );
+    this.clearReadCache();
 
     return {
       ...rejectedInput,
@@ -1489,23 +1623,21 @@ export class DisasterStore {
     };
   }
 
-  recordAlertEvents(
+  async recordAlertEvents(
     docId: number,
     sourceSystem: string,
     bulletinType: string,
     previous: Map<string, ActiveAlertSnapshotEntry>,
     current: Map<string, ActiveAlertSnapshotEntry>
-  ): AlertEventRecord[] {
+  ): Promise<AlertEventRecord[]> {
     const now = new Date().toISOString().replace("T", " ").slice(0, 19);
     const created: AlertEventRecord[] = [];
-    const insertEvt = this.db.prepare(
-      `
+    const insertSql = `
       INSERT INTO alert_events (
         document_id, source_system, bulletin_type, event_type, admin_level,
         p_code, place_name, hazard, previous_severity, new_severity, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `
-    );
+    `;
 
     for (const [key, cur] of current.entries()) {
       const prev = previous.get(key);
@@ -1523,7 +1655,7 @@ export class DisasterStore {
       }
 
       if (!eventType) continue;
-      const res = insertEvt.run(
+      const res = await this.exec(insertSql, [
         docId,
         sourceSystem,
         bulletinType,
@@ -1534,8 +1666,8 @@ export class DisasterStore {
         cur.hazard,
         prevSev,
         cur.severity,
-        now
-      );
+        now,
+      ]);
       created.push({
         id: Number(res.lastInsertRowid),
         document_id: docId,
@@ -1554,7 +1686,7 @@ export class DisasterStore {
 
     for (const [key, prev] of previous.entries()) {
       if (!current.has(key)) {
-        const res = insertEvt.run(
+        const res = await this.exec(insertSql, [
           docId,
           sourceSystem,
           bulletinType,
@@ -1565,8 +1697,8 @@ export class DisasterStore {
           prev.hazard,
           prev.severity,
           null,
-          now
-        );
+          now,
+        ]);
         created.push({
           id: Number(res.lastInsertRowid),
           document_id: docId,
@@ -1584,31 +1716,30 @@ export class DisasterStore {
       }
     }
 
+    this.clearReadCache();
     return created;
   }
 
-  updateSystemStatus(sourceSystem: string, ok: boolean, reason: string | null = null): void {
+  async updateSystemStatus(
+    sourceSystem: string,
+    ok: boolean,
+    reason: string | null = null
+  ): Promise<void> {
     const now = new Date().toISOString();
     const errText = ok ? null : reason || "Unknown failure";
-    this.db
-      .prepare(
-        `
-        INSERT INTO system_status (
-          source_system, last_checked_at, last_success_at, status, last_error
-        ) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(source_system) DO UPDATE SET
-          last_checked_at = excluded.last_checked_at,
-          last_success_at = CASE WHEN excluded.status = 'live' THEN excluded.last_success_at ELSE system_status.last_success_at END,
-          status = excluded.status,
-          last_error = excluded.last_error
+    await this.exec(
       `
-      )
-      .run(
-        sourceSystem,
-        now,
-        ok ? now : null,
-        ok ? "live" : "degraded",
-        errText
-      );
+      INSERT INTO system_status (
+        source_system, last_checked_at, last_success_at, status, last_error
+      ) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(source_system) DO UPDATE SET
+        last_checked_at = excluded.last_checked_at,
+        last_success_at = CASE WHEN excluded.status = 'live' THEN excluded.last_success_at ELSE system_status.last_success_at END,
+        status = excluded.status,
+        last_error = excluded.last_error
+    `,
+      [sourceSystem, now, ok ? now : null, ok ? "live" : "degraded", errText]
+    );
+    this.clearReadCache();
   }
 }

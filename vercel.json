@@ -6,7 +6,7 @@
   "outputDirectory": "public_vercel",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{data/disaster-data.json,frontend/**}",
+      "includeFiles": "{data/places.json,frontend/**}",
       "maxDuration": 60
     }
   },

@@ -47,7 +47,7 @@ const SAMPLE_HTML = `
 </body></html>
 `;
 
-function makeEmptyStore() {
+async function makeEmptyStore() {
   const seed: SeedDataset = {
     places: [],
     documents: [],
@@ -56,7 +56,7 @@ function makeEmptyStore() {
     system_status: [],
     alert_events: [],
   };
-  return new DisasterStore(seed, null);
+  return DisasterStore.create(seed, null);
 }
 
 test("extractPdfLinks filters non-English links and sorts newest first", () => {
@@ -125,7 +125,7 @@ test("assertAllowedDmcUrl enforces dmc.gov.lk host allowlist", () => {
 });
 
 test("checkFeeds and pollOnce handle ingestion order and degraded states", async () => {
-  const store = makeEmptyStore();
+  const store = await makeEmptyStore();
 
   const dryRun = await checkFeeds(store, {
     delayMs: 0,
@@ -189,7 +189,7 @@ test("checkFeeds and pollOnce handle ingestion order and degraded states", async
 });
 
 test("pollOnce short-circuits remaining feeds on global quota error", async () => {
-  const store = makeEmptyStore();
+  const store = await makeEmptyStore();
   let ingestCalls = 0;
 
   const results = await pollOnce(store, {
@@ -269,7 +269,7 @@ test("failed_urls backoff skips repeatedly failing PDFs and isGlobalQuotaOrKeyEr
   assert.equal(isGlobalQuotaOrKeyError(new Error("OpenRouter HTTP 402 Payment Required")), true);
   assert.equal(isGlobalQuotaOrKeyError(new Error("Malformed PDF stream")), false);
 
-  const store = makeEmptyStore();
+  const store = await makeEmptyStore();
   let ingestCalls = 0;
 
   // Poll 1: PDF fails with a non-quota parse error -> recorded in failed_urls
@@ -291,9 +291,10 @@ test("failed_urls backoff skips repeatedly failing PDFs and isGlobalQuotaOrKeyEr
     },
   });
   assert.equal(ingestCalls, 1);
-  assert.equal(store.failedUrls.length, 1);
-  const failedUrl = store.failedUrls[0].url;
-  assert.equal(store.isUrlInBackoff(failedUrl), true);
+  const failedUrls = await store.getFailedUrls();
+  assert.equal(failedUrls.length, 1);
+  const failedUrl = failedUrls[0].url;
+  assert.equal(await store.isUrlInBackoff(failedUrl), true);
 
   // Poll 2 immediately after: failing URL is in backoff, so only the other unseen PDF is tried
   const secondAttemptUrls: string[] = [];
@@ -318,7 +319,7 @@ test("failed_urls backoff skips repeatedly failing PDFs and isGlobalQuotaOrKeyEr
   assert.equal(secondAttemptUrls.length, 1);
 
   // Global Gemini RESOURCE_EXHAUSTED error aborts remaining feeds and does NOT put the URL into failed_urls backoff
-  const store2 = makeEmptyStore();
+  const store2 = await makeEmptyStore();
   let callsOnStore2 = 0;
   const results = await pollOnce(store2, {
     delayMs: 0,
@@ -336,7 +337,7 @@ test("failed_urls backoff skips repeatedly failing PDFs and isGlobalQuotaOrKeyEr
   });
   assert.equal(callsOnStore2, 1);
   assert.equal(results.length, 6);
-  assert.equal(store2.failedUrls.length, 0);
+  assert.equal((await store2.getFailedUrls()).length, 0);
 });
 
 test("irrigation_hydrology classifies misfiled river flood bulletins and selectUnseenBatch keeps 1 water_level plus misfiled flood warnings", async () => {
@@ -379,7 +380,7 @@ test("irrigation_hydrology classifies misfiled river flood bulletins and selectU
   );
 
   // Scoped sources option restricts checkFeeds and pollOnce to requested feeds only
-  const store = makeEmptyStore();
+  const store = await makeEmptyStore();
   const checkedUrls: string[] = [];
   const dry = await checkFeeds(store, {
     delayMs: 0,
@@ -434,7 +435,7 @@ test("extractPdfLinks skips image uploads and pollOnce handles extensionless ima
   assert.equal(items.length, 1);
   assert.match(items[0].url, /1796649049\.pdf$/);
 
-  const store = makeEmptyStore();
+  const store = await makeEmptyStore();
   const extensionlessImageFeed = `
     <table class="mtable">
       <tr class="mhead"><th>Title</th><th>Date</th><th>Time</th><th>Download</th></tr>
@@ -460,6 +461,9 @@ test("extractPdfLinks skips image uploads and pollOnce handles extensionless ima
   assert.equal(results[0].status, "live");
   assert.equal(results[0].skipped, 1);
   assert.equal(results[0].error, null);
-  assert.equal(store.isUrlInBackoff("https://www.dmc.gov.lk/index.php?option=com_dmcreports&task=download&id=404"), true);
+  assert.equal(
+    await store.isUrlInBackoff("https://www.dmc.gov.lk/index.php?option=com_dmcreports&task=download&id=404"),
+    true
+  );
 });
 

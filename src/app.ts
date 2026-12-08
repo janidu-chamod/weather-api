@@ -721,6 +721,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   {
                     type: "object",
                     properties: {
+                      db_backend: { type: "string", enum: ["turso", "sqlite"], example: "turso" },
                       llm_providers: {
                         type: "object",
                         properties: {
@@ -1459,17 +1460,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 </html>`);
   });
 
-  app.get("/health", (_req: Request, res: Response) => {
-    const activeAlerts = store.queryFilteredAlerts({ include_expired: false }).length;
+  app.get("/health", async (_req: Request, res: Response) => {
+    const [activeAlerts, alertCount, activeRejected] = await Promise.all([
+      store.queryFilteredAlerts({ include_expired: false }),
+      store.getAlertCount(),
+      store.getActiveAuditRejected(false),
+    ]);
     res.json({
       status: "ok",
-      alerts: store.getAlertCount(),
-      active_alerts: activeAlerts,
-      audit_rejected: store.getActiveAuditRejected(false).length,
+      alerts: alertCount,
+      active_alerts: activeAlerts.length,
+      audit_rejected: activeRejected.length,
     });
   });
 
-  app.get("/v1/alerts/point", (req: Request, res: Response) => {
+  app.get("/v1/alerts/point", async (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
     const lon = Number(req.query.lon);
     const langRes = parseLangStrict(req.query.lang);
@@ -1594,10 +1599,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       );
       const matchedBasinPcodes = new Set(matchedBasins.map((b) => b.p_code));
 
-      const activeAlerts = store.queryFilteredAlerts({
-        include_expired: false,
-        include_unverified: includeUnverified,
-      });
+      const [activeAlerts, meta] = await Promise.all([
+        store.queryFilteredAlerts({
+          include_expired: false,
+          include_unverified: includeUnverified,
+        }),
+        store.getMeta(),
+      ]);
       const matchedRows = activeAlerts.filter(
         (a) =>
           a.ds_pcode === matchedDs!.p_code ||
@@ -1628,16 +1636,19 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         has_active_warning: alerts.length > 0,
         alert_count: alerts.length,
         alerts,
-        meta: store.getMeta(),
+        meta,
       });
     }
 
     const primaryMarine = matchedMarine[0];
     const matchedMarinePcodes = new Set(matchedMarine.map((m) => m.p_code));
-    const activeAlerts = store.queryFilteredAlerts({
-      include_expired: false,
-      include_unverified: includeUnverified,
-    });
+    const [activeAlerts, meta] = await Promise.all([
+      store.queryFilteredAlerts({
+        include_expired: false,
+        include_unverified: includeUnverified,
+      }),
+      store.getMeta(),
+    ]);
     const matchedRows = activeAlerts.filter(
       (a) =>
         (a.admin_level === "marine_zone" && matchedMarinePcodes.has(a.ds_pcode || "")) ||
@@ -1666,11 +1677,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       has_active_warning: alerts.length > 0,
       alert_count: alerts.length,
       alerts,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
-  app.get("/v1/alerts/place", (req: Request, res: Response) => {
+  app.get("/v1/alerts/place", async (req: Request, res: Response) => {
     const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
@@ -1692,10 +1703,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       });
     }
 
-    const activeAlerts = store.queryFilteredAlerts({
-      include_expired: false,
-      include_unverified: includeUnverified,
-    });
+    const [activeAlerts, meta] = await Promise.all([
+      store.queryFilteredAlerts({
+        include_expired: false,
+        include_unverified: includeUnverified,
+      }),
+      store.getMeta(),
+    ]);
     const seenIds = new Set<number>();
     const matchedRows = [];
 
@@ -1746,7 +1760,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       has_active_warning: alerts.length > 0,
       alert_count: alerts.length,
       alerts,
-      meta: store.getMeta(),
+      meta,
     };
 
     if (places.length > 1) {
@@ -1762,27 +1776,30 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return res.json(payload);
   });
 
-  app.get("/v1/alerts/all", (req: Request, res: Response) => {
+  app.get("/v1/alerts/all", async (req: Request, res: Response) => {
     const includeGeo = parseBool(req.query.include_geo);
     const includeUnverified = parseBool(req.query.include_unverified);
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
-    const rows = store.queryFilteredAlerts({
-      severity: "high",
-      include_expired: false,
-      include_unverified: includeUnverified,
-    });
+    const [rows, meta] = await Promise.all([
+      store.queryFilteredAlerts({
+        severity: "high",
+        include_expired: false,
+        include_unverified: includeUnverified,
+      }),
+      store.getMeta(),
+    ]);
     const alerts = store.formatAlerts(rows, includeGeo, lang);
     return sendJsonWithEtag(req, res, {
       query: { type: "all", severity_filter: "high" },
       alert_count: alerts.length,
       alerts,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
-  app.get("/v1/alerts/province", (req: Request, res: Response) => {
+  app.get("/v1/alerts/province", async (req: Request, res: Response) => {
     const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
     const includeGeo = parseBool(req.query.include_geo);
     const includeUnverified = parseBool(req.query.include_unverified);
@@ -1804,10 +1821,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         overlappingBasinPcodes.add(basin.p_code);
       }
     }
-    const activeAlerts = store.queryFilteredAlerts({
-      include_expired: false,
-      include_unverified: includeUnverified,
-    });
+    const [activeAlerts, meta] = await Promise.all([
+      store.queryFilteredAlerts({
+        include_expired: false,
+        include_unverified: includeUnverified,
+      }),
+      store.getMeta(),
+    ]);
     const rows = activeAlerts.filter(
       (a) =>
         a.province_pcode === province.p_code ||
@@ -1824,11 +1844,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       has_active_warning: alerts.length > 0,
       alert_count: alerts.length,
       alerts,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
-  app.get("/v1/alerts/geojson", (req: Request, res: Response) => {
+  app.get("/v1/alerts/geojson", async (req: Request, res: Response) => {
     const hazardRes = parseOptionalEnum(req.query.hazard, VALID_HAZARDS, "hazard");
     if (hazardRes.error) return res.status(400).json({ detail: hazardRes.error });
     const severityRes = parseOptionalEnum(req.query.severity, VALID_SEVERITIES, "severity");
@@ -1847,15 +1867,18 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
 
-    const rows = store.queryFilteredAlerts({
-      hazard: hazardRes.value,
-      severity: severityRes.value,
-      source_system: sourceRes.value,
-      bulletin_type: bulletinType,
-      admin_level: adminRes.value,
-      include_expired: includeExpired,
-      include_unverified: includeUnverified,
-    });
+    const [rows, meta] = await Promise.all([
+      store.queryFilteredAlerts({
+        hazard: hazardRes.value,
+        severity: severityRes.value,
+        source_system: sourceRes.value,
+        bulletin_type: bulletinType,
+        admin_level: adminRes.value,
+        include_expired: includeExpired,
+        include_unverified: includeUnverified,
+      }),
+      store.getMeta(),
+    ]);
 
     const alerts = store.formatAlerts(rows, true, langRes.value);
     const features = [];
@@ -1874,11 +1897,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return sendJsonWithEtag(req, res, {
       type: "FeatureCollection",
       features,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
-  app.get("/v1/alerts/cap", (req: Request, res: Response) => {
+  app.get("/v1/alerts/cap", async (req: Request, res: Response) => {
     const hazardRes = parseOptionalEnum(req.query.hazard, VALID_HAZARDS, "hazard");
     if (hazardRes.error) return res.status(400).json({ detail: hazardRes.error });
     const severityRes = parseOptionalEnum(req.query.severity, VALID_SEVERITIES, "severity");
@@ -1886,7 +1909,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
     if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
     const includeUnverified = parseBool(req.query.include_unverified);
-    const rows = store.queryFilteredAlerts({
+    const rows = await store.queryFilteredAlerts({
       hazard: hazardRes.value,
       severity: severityRes.value,
       source_system: sourceRes.value,
@@ -1967,7 +1990,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     res.type("application/xml").send(xml);
   });
 
-  app.get("/v1/alerts/:id", (req: Request, res: Response) => {
+  app.get("/v1/alerts/:id", async (req: Request, res: Response) => {
     const rawId = String(req.params.id || "").trim();
     if (!/^\d+$/.test(rawId)) {
       return res.status(400).json({ detail: "Alert id must be a positive integer." });
@@ -1980,18 +2003,18 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const includeGeo = parseBool(req.query.include_geo);
 
-    const row = store.getAlertById(alertId);
+    const [row, meta] = await Promise.all([store.getAlertById(alertId), store.getMeta()]);
     if (!row) {
       return res.status(404).json({ detail: `Alert '${alertId}' not found.` });
     }
     const [alert] = store.formatAlerts([row], includeGeo, langRes.value);
     return sendJsonWithEtag(req, res, {
       alert,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
-  app.get("/v1/alerts", (req: Request, res: Response) => {
+  app.get("/v1/alerts", async (req: Request, res: Response) => {
     const hazardRes = parseOptionalEnum(req.query.hazard, VALID_HAZARDS, "hazard");
     if (hazardRes.error) return res.status(400).json({ detail: hazardRes.error });
     const severityRes = parseOptionalEnum(req.query.severity, VALID_SEVERITIES, "severity");
@@ -2068,20 +2091,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const includeUnverified = parseBool(req.query.include_unverified);
     const includeGeo = parseBool(req.query.include_geo);
 
-    const rows = store.queryFilteredAlerts({
-      hazard: hazardRes.value,
-      severity: severityRes.value,
-      source_system: sourceRes.value,
-      bulletin_type: bulletinType,
-      admin_level: adminRes.value,
-      verification_status: verRes.value,
-      district_pcode: districtPcode,
-      province_pcode: provincePcode,
-      p_code: pCodeRaw,
-      sinceMs: sinceRes.ms,
-      include_expired: includeExpired,
-      include_unverified: includeUnverified,
-    });
+    const [rows, meta] = await Promise.all([
+      store.queryFilteredAlerts({
+        hazard: hazardRes.value,
+        severity: severityRes.value,
+        source_system: sourceRes.value,
+        bulletin_type: bulletinType,
+        admin_level: adminRes.value,
+        verification_status: verRes.value,
+        district_pcode: districtPcode,
+        province_pcode: provincePcode,
+        p_code: pCodeRaw,
+        sinceMs: sinceRes.ms,
+        include_expired: includeExpired,
+        include_unverified: includeUnverified,
+      }),
+      store.getMeta(),
+    ]);
 
     const formatted = store.formatAlerts(rows, includeGeo, langRes.value);
     const totalCount = formatted.length;
@@ -2112,11 +2138,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       total_count: totalCount,
       has_more: offset + alerts.length < totalCount,
       alerts,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
-  app.get("/v1/documents", (req: Request, res: Response) => {
+  app.get("/v1/documents", async (req: Request, res: Response) => {
     const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
     if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
     const langRes = parseLangStrict(req.query.lang);
@@ -2132,46 +2158,56 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const includeSuperseded = parseBool(req.query.include_superseded);
     const limit = limitRes.value ?? 50;
 
-    const docs = store
-      .queryDocuments({
+    const [rawDocs, meta] = await Promise.all([
+      store.queryDocuments({
         source_system: sourceRes.value,
         bulletin_type: bulletinType,
         include_expired: includeExpired,
         include_superseded: includeSuperseded,
         limit,
-      })
-      .map((d) => {
-        const headlines = resolveLocalizedHeadline(d, langRes.value);
-        return {
-          id: d.id,
-          source_system: d.source_system,
-          bulletin_type: d.bulletin_type,
-          scope_key: d.scope_key ?? null,
-          source_url: d.source_url,
-          issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
-          expires_at: toIsoSlst(d.expires_at),
-          is_superseded: Boolean(d.is_superseded),
-          alert_count: d.alert_count,
-          high_severity_count: d.high_severity_count,
-          headline_summary: headlines.headline_summary,
-          headline_summary_si: headlines.headline_summary_si,
-          headline_summary_ta: headlines.headline_summary_ta,
-        };
-      });
+      }),
+      store.getMeta(),
+    ]);
+    const docs = rawDocs.map((d) => {
+      const headlines = resolveLocalizedHeadline(d, langRes.value);
+      return {
+        id: d.id,
+        source_system: d.source_system,
+        bulletin_type: d.bulletin_type,
+        scope_key: d.scope_key ?? null,
+        source_url: d.source_url,
+        issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
+        expires_at: toIsoSlst(d.expires_at),
+        is_superseded: Boolean(d.is_superseded),
+        alert_count: d.alert_count,
+        high_severity_count: d.high_severity_count,
+        headline_summary: headlines.headline_summary,
+        headline_summary_si: headlines.headline_summary_si,
+        headline_summary_ta: headlines.headline_summary_ta,
+      };
+    });
 
     return sendJsonWithEtag(req, res, {
       document_count: docs.length,
       documents: docs,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
-  app.get("/v1/summary", (req: Request, res: Response) => {
+  app.get("/v1/summary", async (req: Request, res: Response) => {
     const includeUnverified = parseBool(req.query.include_unverified);
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
-    const activeDocs = store.getActiveDocuments(false).map((d) => {
+    const [rawActiveDocs, activeAlerts, meta] = await Promise.all([
+      store.getActiveDocuments(false),
+      store.queryFilteredAlerts({
+        include_expired: false,
+        include_unverified: includeUnverified,
+      }),
+      store.getMeta(),
+    ]);
+    const activeDocs = rawActiveDocs.map((d) => {
       const headlines = resolveLocalizedHeadline(d, lang);
       return {
         id: d.id,
@@ -2184,11 +2220,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         headline_summary_ta: headlines.headline_summary_ta,
         source_url: d.source_url,
       };
-    });
-
-    const activeAlerts = store.queryFilteredAlerts({
-      include_expired: false,
-      include_unverified: includeUnverified,
     });
 
     const totals = {
@@ -2274,7 +2305,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       by_source: [...sourceMap.values()],
       by_district: byDistrict,
       active_documents: activeDocs,
-      meta: store.getMeta(),
+      meta,
     });
   });
 
@@ -2395,11 +2426,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return res.send(JSON.stringify(feature));
   });
 
-  app.get("/v1/status", (req: Request, res: Response) => {
+  app.get("/v1/status", async (req: Request, res: Response) => {
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
-    const activeDocs = store.getActiveDocuments(false).map((d) => {
+    const [rawActiveDocs, activeRejected, meta, auditRejectedTotal] = await Promise.all([
+      store.getActiveDocuments(false),
+      store.getActiveAuditRejected(false),
+      store.getMeta(),
+      store.getAuditRejectedCount(),
+    ]);
+    const activeDocs = rawActiveDocs.map((d) => {
       const headlines = resolveLocalizedHeadline(d, lang);
       return {
         id: d.id,
@@ -2414,7 +2451,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       };
     });
 
-    const activeRejected = store.getActiveAuditRejected(false);
     const rejectedRecent = activeRejected.slice(0, 20).map((r) => ({
       id: r.id,
       document_id: r.document_id,
@@ -2427,7 +2463,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     return sendJsonWithEtag(req, res, {
       meta: {
-        ...store.getMeta(),
+        ...meta,
+        db_backend: store.dbBackend,
         llm_providers: {
           mode: (process.env.LLM_PROVIDER || "auto").trim().toLowerCase() || "auto",
           gemini: Boolean(getGeminiApiKey()),
@@ -2440,15 +2477,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       },
       active_documents: activeDocs,
       audit_rejected_count: activeRejected.length,
-      audit_rejected_total: store.getAuditRejectedCount(),
+      audit_rejected_total: auditRejectedTotal,
       audit_rejected_recent: rejectedRecent,
     });
   });
 
-  app.get("/v1/events", (req: Request, res: Response) => {
+  app.get("/v1/events", async (req: Request, res: Response) => {
     const limitRaw = Number(req.query.limit ?? 50);
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
-    const events = store.getRecentAlertEvents(limit).map((e) => ({
+    const rawEvents = await store.getRecentAlertEvents(limit);
+    const events = rawEvents.map((e) => ({
       ...e,
       created_at: toIsoSlst(e.created_at) ?? e.created_at,
     }));

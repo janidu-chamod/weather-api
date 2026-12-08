@@ -538,7 +538,7 @@ export async function checkFeeds(
       const items = extractPdfLinks(pageResp.text);
       info.found = items.length;
       for (const item of items) {
-        if (!store.hasDocumentUrl(item.url)) {
+        if (!(await store.hasDocumentUrl(item.url))) {
           info.new.push({
             title: item.title,
             published_at: item.published_at,
@@ -614,8 +614,8 @@ export async function pollOnce(
     const sourceSystem = feed.source_system;
 
     if (globalAbortReason) {
-      await store.withWriteLock(() => {
-        store.updateSystemStatus(sourceSystem, false, globalAbortReason);
+      await store.withWriteLock(async () => {
+        await store.updateSystemStatus(sourceSystem, false, globalAbortReason);
       });
       reports.push({
         source_system: sourceSystem,
@@ -650,23 +650,27 @@ export async function pollOnce(
         const reason = "No eligible English PDF found in feed";
         report.status = "degraded";
         report.error = reason;
-        await store.withWriteLock(() => {
-          store.updateSystemStatus(sourceSystem, false, reason);
+        await store.withWriteLock(async () => {
+          await store.updateSystemStatus(sourceSystem, false, reason);
         });
         reports.push(report);
         continue;
       }
 
-      let unseen = items.filter(
-        (item) => !store.hasDocumentUrl(item.url) && !store.isUrlInBackoff(item.url)
-      );
+      const unseenCandidates: typeof items = [];
+      for (const item of items) {
+        if (!(await store.hasDocumentUrl(item.url)) && !(await store.isUrlInBackoff(item.url))) {
+          unseenCandidates.push(item);
+        }
+      }
+      let unseen = unseenCandidates;
       if (
         unseen.length > 0 &&
         (sourceSystem === "irrigation_hydrology" ||
           sourceSystem === "meteo_tsunami" ||
           sourceSystem === "irrigation_flood")
       ) {
-        const latestIssued = store.getLatestIssuedAtBySource(sourceSystem);
+        const latestIssued = await store.getLatestIssuedAtBySource(sourceSystem);
         if (latestIssued) {
           const latestIssuedMs = Date.parse(
             latestIssued.replace(" ", "T") + (latestIssued.endsWith("Z") ? "" : "Z")
@@ -682,8 +686,8 @@ export async function pollOnce(
         }
       }
       if (!unseen.length) {
-        await store.withWriteLock(() => {
-          store.updateSystemStatus(sourceSystem, true);
+        await store.withWriteLock(async () => {
+          await store.updateSystemStatus(sourceSystem, true);
         });
         reports.push(report);
         continue;
@@ -706,8 +710,8 @@ export async function pollOnce(
               console.info(
                 `[scraper] [${sourceSystem}] Skipping non-PDF image upload '${item.title}' (${item.url})`
               );
-              await store.withWriteLock(() => {
-                store.recordFailedUrl(item.url, "Skipped non-PDF image upload");
+              await store.withWriteLock(async () => {
+                await store.recordFailedUrl(item.url, "Skipped non-PDF image upload");
               });
               report.skipped += 1;
               continue;
@@ -722,8 +726,8 @@ export async function pollOnce(
             bulletinType,
             cacheDir: options.cacheDir,
           });
-          await store.withWriteLock(() => {
-            store.clearFailedUrl(item.url);
+          await store.withWriteLock(async () => {
+            await store.clearFailedUrl(item.url);
           });
           report.results.push(result);
           if (result.status === "ingested") {
@@ -739,24 +743,24 @@ export async function pollOnce(
             globalAbortReason = lastReason;
             break;
           }
-          await store.withWriteLock(() => {
-            store.recordFailedUrl(item.url, lastReason!);
+          await store.withWriteLock(async () => {
+            await store.recordFailedUrl(item.url, lastReason!);
           });
         }
       }
 
       report.status = ok ? "live" : "degraded";
       report.error = lastReason;
-      await store.withWriteLock(() => {
-        store.updateSystemStatus(sourceSystem, ok, lastReason);
+      await store.withWriteLock(async () => {
+        await store.updateSystemStatus(sourceSystem, ok, lastReason);
       });
     } catch (err) {
       const reason = shortError(err);
       report.status = "degraded";
       report.error = reason;
       console.warn(`[scraper] [${sourceSystem}] Poll degraded: ${reason}`);
-      await store.withWriteLock(() => {
-        store.updateSystemStatus(sourceSystem, false, reason);
+      await store.withWriteLock(async () => {
+        await store.updateSystemStatus(sourceSystem, false, reason);
       });
     }
 

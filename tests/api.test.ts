@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createApp } from "../src/app.js";
-import { DisasterStore, toIsoSlst } from "../src/store.js";
+import { DisasterStore, loadPlacesFromFile, toIsoSlst } from "../src/store.js";
 import type { SeedDataset } from "../src/types.js";
 
 function makePolygon(minLon: number, minLat: number, maxLon: number, maxLat: number) {
@@ -31,7 +31,7 @@ function slstOffset(hoursOffset: number): string {
   return new Date(Date.now() + (hoursOffset + 5.5) * 3600_000).toISOString().replace("T", " ").slice(0, 16);
 }
 
-function buildTestStore(): DisasterStore {
+async function buildTestStore(): Promise<DisasterStore> {
   const seed: SeedDataset = {
     places: [
       {
@@ -152,7 +152,7 @@ function buildTestStore(): DisasterStore {
     ],
     alert_events: [],
   };
-  return new DisasterStore(seed, null);
+  return DisasterStore.create(seed, null);
 }
 
 async function withServer(store: DisasterStore, fn: (baseUrl: string) => Promise<void>) {
@@ -169,7 +169,7 @@ async function withServer(store: DisasterStore, fn: (baseUrl: string) => Promise
 }
 
 test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async () => {
-  const store = buildTestStore();
+  const store = await buildTestStore();
   await withServer(store, async (base) => {
     const health = await fetch(`${base}/health`).then((r) => r.json());
     assert.equal(health.status, "ok");
@@ -193,6 +193,7 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
 
     const statusData = await fetch(`${base}/v1/status`).then((r) => r.json());
     assert.equal(statusData.meta.sources.nbro_landslide.status, "degraded");
+    assert.equal(statusData.meta.db_backend, "sqlite");
 
     const allHigh = await fetch(`${base}/v1/alerts/all`).then((r) => r.json());
     assert.equal(allHigh.alert_count, 1);
@@ -293,9 +294,9 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
 });
 
 test("/v1/status and /health exclude stale audit_rejected rows from superseded documents", async () => {
-  const store = buildTestStore();
-  await store.withWriteLock(() => {
-    const staleDoc = store.insertDocument({
+  const store = await buildTestStore();
+  await store.withWriteLock(async () => {
+    const staleDoc = await store.insertDocument({
       source_system: "meteo_advisory",
       bulletin_type: "thunderstorm_advisory",
       source_url: "https://www.dmc.gov.lk/stale.pdf",
@@ -307,7 +308,7 @@ test("/v1/status and /health exclude stale audit_rejected rows from superseded d
       headline_summary_si: null,
       headline_summary_ta: null,
     });
-    store.insertAuditRejected({
+    await store.insertAuditRejected({
       document_id: staleDoc.id,
       raw_location_name: "OldUnknownTown",
       admin_level: "ds_division",
@@ -563,7 +564,7 @@ test("Marine zone spatial lookup, place search, GeoJSON, CAP XML, and summary is
     alert_events: [],
   };
 
-  const store = new DisasterStore(seed, null);
+  const store = await DisasterStore.create(seed, null);
   await withServer(store, async (base) => {
     // OpenAPI includes marine_zone and widened lat/lon bounds
     const openApi = await fetch(`${base}/openapi.json`).then((r) => r.json());
@@ -786,7 +787,7 @@ test("API serves river_basin point intersection, place lookup, search, GeoJSON, 
     alert_events: [],
   };
 
-  const store = new DisasterStore(seed, null);
+  const store = await DisasterStore.create(seed, null);
   await withServer(store, async (base) => {
     const openApi = await fetch(`${base}/openapi.json`).then((r) => r.json());
     const adminParam = openApi.paths["/v1/alerts"].get.parameters.find(
@@ -974,7 +975,7 @@ test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shorel
     alert_events: [],
   };
 
-  const store = new DisasterStore(seed, null);
+  const store = await DisasterStore.create(seed, null);
   let releasePoll!: () => void;
   const pollGate = new Promise<void>((resolve) => {
     releasePoll = resolve;
@@ -1094,17 +1095,17 @@ test("shared pollLock coordinates external scheduler with /v1/ingest/poll and se
     system_status: [],
     alert_events: [],
   };
-  const store1 = new DisasterStore(seedWithDoc, db1Path);
+  const store1 = await DisasterStore.create(seedWithDoc, db1Path);
   const dupUrl = "https://www.dmc.gov.lk/images/dmcreports/duplicate-copy.pdf";
-  store1.recordSeenUrl(dupUrl, 1);
-  assert.equal(store1.hasDocumentUrl(dupUrl), true);
-  store1.exportSeedFile(seedPath);
+  await store1.recordSeenUrl(dupUrl, 1);
+  assert.equal(await store1.hasDocumentUrl(dupUrl), true);
+  await store1.exportSeedFile(seedPath);
   store1.close();
 
   // Cold-start SQLite DB from exported JSON snapshot preserves seen_urls
-  const store2 = DisasterStore.fromFile(db2Path, seedPath);
-  assert.equal(store2.hasDocumentUrl(dupUrl), true);
-  assert.deepEqual(store2.seenUrls, [{ url: dupUrl, document_id: 1 }]);
+  const store2 = await DisasterStore.fromFile(db2Path, seedPath);
+  assert.equal(await store2.hasDocumentUrl(dupUrl), true);
+  assert.deepEqual(await store2.getSeenUrls(), [{ url: dupUrl, document_id: 1 }]);
 
   // Shared pollLock blocks HTTP poll when background scheduler holds lock
   const sharedLock = { inFlight: true };
@@ -1160,7 +1161,7 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
   const recentIsoSql = (hoursAgo: number) =>
     new Date(Date.now() - hoursAgo * 3600_000).toISOString().replace("T", " ").slice(0, 19);
 
-  const store = new DisasterStore(
+  const store = await DisasterStore.create(
     {
       places: [
         {
@@ -1393,7 +1394,7 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
     db1
   );
 
-  store.recordFailedUrl("https://www.dmc.gov.lk/bad.pdf", "Parse error");
+  await store.recordFailedUrl("https://www.dmc.gov.lk/bad.pdf", "Parse error");
 
   try {
     await withServer(store, async (base) => {
@@ -1445,19 +1446,20 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
     });
 
     // 4. Retention pruning deletes ancient superseded doc + ancient event while keeping active doc
-    const pruned = store.pruneOldData(30);
+    const pruned = await store.pruneOldData(30);
     assert.equal(pruned.documentsDeleted, 1);
     assert.equal(pruned.eventsDeleted, 1);
-    assert.ok(store.getDocumentById(1));
-    assert.equal(store.getDocumentById(4), undefined);
+    assert.ok(await store.getDocumentById(1));
+    assert.equal(await store.getDocumentById(4), undefined);
 
     // 5. failed_urls round-trips through seed export and cold-start import
-    store.exportSeedFile(seedPath);
+    await store.exportSeedFile(seedPath);
     store.close();
-    const store2 = DisasterStore.fromFile(db2, seedPath);
-    assert.equal(store2.failedUrls.length, 1);
-    assert.equal(store2.failedUrls[0].url, "https://www.dmc.gov.lk/bad.pdf");
-    assert.equal(store2.isUrlInBackoff("https://www.dmc.gov.lk/bad.pdf"), true);
+    const store2 = await DisasterStore.fromFile(db2, seedPath);
+    const failedUrls = await store2.getFailedUrls();
+    assert.equal(failedUrls.length, 1);
+    assert.equal(failedUrls[0].url, "https://www.dmc.gov.lk/bad.pdf");
+    assert.equal(await store2.isUrlInBackoff("https://www.dmc.gov.lk/bad.pdf"), true);
     store2.close();
   } finally {
     try {
@@ -1470,10 +1472,10 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
 });
 
 test("API localizes clean SI/TA headlines on /v1/alerts, /v1/summary, and /v1/status while falling back to EN on legacy garbled glyphs", async () => {
-  const store = buildTestStore();
+  const store = await buildTestStore();
   // Add a second active document carrying legacy garbled SI/TA copied from a visual-order PDF
-  await store.withWriteLock(() => {
-    store.insertDocument({
+  await store.withWriteLock(async () => {
+    const garbledDoc = await store.insertDocument({
       source_system: "meteo_advisory",
       bulletin_type: "heavy_rain_advisory",
       source_url: "https://www.dmc.gov.lk/legacy-garbled.pdf",
@@ -1485,8 +1487,7 @@ test("API localizes clean SI/TA headlines on /v1/alerts, /v1/summary, and /v1/st
       headline_summary_si: "ශී  ලංකාවට ගිනිෙකාණ ෙදසින් පවතින අඩු පීඩන කලාපය",
       headline_summary_ta: "இலங்ைகக்குத் ெதன்க ழக்ேக நிைலெகாண்டுள்ள காற்றழுத்த தாழ்வு",
     });
-    const garbledDoc = store.documents[store.documents.length - 1];
-    store.insertAlert({
+    await store.insertAlert({
       document_id: garbledDoc.id,
       source_system: "meteo_advisory",
       admin_level: "district",
@@ -1551,8 +1552,8 @@ test("API localizes clean SI/TA headlines on /v1/alerts, /v1/summary, and /v1/st
 });
 
 test("API validates query enums, supports pagination/district/since filters, /v1/alerts/:id, /v1/documents, ETag 304, security headers, scoped poll, 422 guards, and JSON 400/404", async () => {
-  const store = buildTestStore();
-  store.insertAlert({
+  const store = await buildTestStore();
+  await store.insertAlert({
     document_id: 1,
     source_system: "nbro_landslide",
     admin_level: "ds_division",
@@ -1756,5 +1757,47 @@ test("API validates query enums, supports pagination/district/since filters, /v1
     if (prevToken === undefined) delete process.env.INGEST_API_TOKEN;
     else process.env.INGEST_API_TOKEN = prevToken;
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("static data/places.json loads all 414 polygons and read-cache invalidates on write", async () => {
+  const placesPath = path.resolve(process.cwd(), "data", "places.json");
+  const places = loadPlacesFromFile(placesPath);
+  assert.equal(places.length, 414);
+  assert.ok(places.some((p) => p.admin_level === "marine_zone"));
+  assert.ok(places.some((p) => p.admin_level === "river_basin"));
+  assert.ok(places.some((p) => p.admin_level === "ds_division"));
+
+  const store = await DisasterStore.create(
+    {
+      places: places.slice(0, 5),
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    { dbTarget: null, readCacheTtlMs: 60_000 }
+  );
+  try {
+    assert.equal((await store.getDocuments()).length, 0);
+    await store.insertDocument({
+      source_system: "nbro_landslide",
+      bulletin_type: "landslide_ew",
+      source_url: "https://www.dmc.gov.lk/cache-test.pdf",
+      content_hash: "cache-test-hash",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(23),
+      is_superseded: 0,
+      headline_summary: "Cache invalidation test",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    // Write must immediately clear cached reads even within the 60s TTL window
+    const docsAfter = await store.getDocuments();
+    assert.equal(docsAfter.length, 1);
+    assert.equal(docsAfter[0].headline_summary, "Cache invalidation test");
+  } finally {
+    store.close();
   }
 });

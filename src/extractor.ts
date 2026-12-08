@@ -1587,11 +1587,11 @@ export async function ingestReport(
     : Buffer.from(rawText || JSON.stringify(options.report ?? {}), "utf-8");
   const contentHash = crypto.createHash("sha256").update(hashInput).digest("hex");
 
-  const existing = store.findDocumentByHash(contentHash);
+  const existing = await store.findDocumentByHash(contentHash);
   if (existing) {
     if (sourceUrl && sourceUrl !== existing.source_url) {
-      await store.withWriteLock(() => {
-        store.recordSeenUrl(sourceUrl, existing.id);
+      await store.withWriteLock(async () => {
+        await store.recordSeenUrl(sourceUrl, existing.id);
       });
     }
     return { status: "skipped_duplicate", document_id: existing.id };
@@ -1814,11 +1814,11 @@ export async function ingestReport(
     : null;
   const scopeKeyStr = scopeKeys ? scopeKeys.join(",") : null;
 
-  const { doc, status, insertedCount, rejected, events } = await store.withWriteLock(() => {
-    const dupCheck = store.findDocumentByHash(contentHash);
+  const { doc, status, insertedCount, rejected, events } = await store.withWriteLock(async () => {
+    const dupCheck = await store.findDocumentByHash(contentHash);
     if (dupCheck) {
       if (sourceUrl && sourceUrl !== dupCheck.source_url) {
-        store.recordSeenUrl(sourceUrl, dupCheck.id);
+        await store.recordSeenUrl(sourceUrl, dupCheck.id);
       }
       return {
         doc: dupCheck,
@@ -1839,7 +1839,7 @@ export async function ingestReport(
       : resolvedBulletinType;
 
     // Chronological guard: never let an older delayed report supersede a newer active bulletin
-    const latestActive = store.getLatestActiveDocument(
+    const latestActive = await store.getLatestActiveDocument(
       supersessionSources,
       supersessionScope,
       scopeKeys
@@ -1860,7 +1860,7 @@ export async function ingestReport(
       Number.isFinite(activeIssuedMs) &&
       newIssuedMs < activeIssuedMs
     ) {
-      const archivedDoc = store.insertDocument({
+      const archivedDoc = await store.insertDocument({
         source_system: sourceSystem,
         bulletin_type: resolvedBulletinType,
         scope_key: scopeKeyStr,
@@ -1883,15 +1883,15 @@ export async function ingestReport(
     }
 
     const snapshotAsOfMs = Number.isFinite(newIssuedMs) ? newIssuedMs : Date.now();
-    const previousAlerts = store.snapshotActiveAlerts(
+    const previousAlerts = await store.snapshotActiveAlerts(
       supersessionSources,
       supersessionScope,
       scopeKeys,
       snapshotAsOfMs
     );
-    store.supersedeDocuments(supersessionSources, supersessionScope, scopeKeys);
+    await store.supersedeDocuments(supersessionSources, supersessionScope, scopeKeys);
 
-    const newDoc = store.insertDocument({
+    const newDoc = await store.insertDocument({
       source_system: sourceSystem,
       bulletin_type: resolvedBulletinType,
       scope_key: scopeKeyStr,
@@ -1905,7 +1905,7 @@ export async function ingestReport(
     });
 
     for (const rej of stagedRejected) {
-      store.insertAuditRejected({
+      await store.insertAuditRejected({
         document_id: newDoc.id,
         raw_location_name: rej.rawLocationName,
         admin_level: rej.adminLevel,
@@ -1931,7 +1931,7 @@ export async function ingestReport(
           ? place.name_en
           : null;
 
-      store.insertAlert({
+      await store.insertAlert({
         document_id: newDoc.id,
         source_system: sourceSystem,
         admin_level: item.admin_level,
@@ -1973,7 +1973,7 @@ export async function ingestReport(
       }
     }
 
-    const recordedEvents = store.recordAlertEvents(
+    const recordedEvents = await store.recordAlertEvents(
       newDoc.id,
       sourceSystem,
       resolvedBulletinType,
