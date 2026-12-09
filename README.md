@@ -225,3 +225,7 @@ The repository includes `api/index.ts`, `vercel.json`, and `.vercelignore` for s
 ## Security
 
 See [`SECURITY.md`](SECURITY.md) for supported versions, security architecture, and private vulnerability reporting instructions.
+
+## Roadmap
+
+See [`ROADMAP.md`](ROADMAP.md) for planned work and the self-hosting (Docker) track.
