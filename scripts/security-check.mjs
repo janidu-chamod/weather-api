@@ -180,6 +180,52 @@ function walkAndScan(dir) {
 
 walkAndScan(ROOT);
 
+// 6. The static Vercel pages (/ and /map) are served by the CDN, not Express, so their
+// security headers live in vercel.json. Keep that copy in lockstep with APP_PAGE_CSP.
+const vercelConfigPath = path.join(ROOT, "vercel.json");
+const appSourcePath = path.join(ROOT, "src", "app.ts");
+if (fs.existsSync(vercelConfigPath) && fs.existsSync(appSourcePath)) {
+  const appSource = fs.readFileSync(appSourcePath, "utf8");
+  const cspAssignment = appSource.match(
+    /const APP_PAGE_CSP\s*=\s*([\s\S]*?);\s*\n\s*\n\s*function docsCsp/
+  );
+  const expectedCsp = cspAssignment
+    ? [...cspAssignment[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("")
+    : null;
+
+  if (!expectedCsp) {
+    fail("src/app.ts: could not extract APP_PAGE_CSP to compare it with vercel.json");
+  } else {
+    const vercelConfig = JSON.parse(fs.readFileSync(vercelConfigPath, "utf8"));
+    const pageRules = (vercelConfig.headers || []).filter((rule) => rule.source === "/" || rule.source === "/map");
+    if (pageRules.length !== 2) {
+      fail(`vercel.json: expected security header rules for both "/" and "/map" (found ${pageRules.length})`);
+    }
+    for (const rule of pageRules) {
+      const headers = new Map((rule.headers || []).map((h) => [String(h.key).toLowerCase(), h.value]));
+      const csp = headers.get("content-security-policy");
+      if (!csp) {
+        fail(`vercel.json: header rule for "${rule.source}" is missing Content-Security-Policy`);
+      } else if (csp !== expectedCsp) {
+        fail(
+          `vercel.json: Content-Security-Policy for "${rule.source}" has drifted from APP_PAGE_CSP in src/app.ts`
+        );
+      }
+      for (const key of [
+        "x-content-type-options",
+        "referrer-policy",
+        "x-frame-options",
+        "permissions-policy",
+        "cross-origin-opener-policy",
+      ]) {
+        if (!headers.has(key)) {
+          fail(`vercel.json: header rule for "${rule.source}" is missing ${key}`);
+        }
+      }
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error("Security check failed:");
   for (const err of errors) {
@@ -189,5 +235,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, action SHA pinning, and secret scan all OK."
+  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, action SHA pinning, vercel.json page CSP parity, and secret scan all OK."
 );
