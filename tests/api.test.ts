@@ -27,10 +27,6 @@ function sqlUtcOffset(hoursOffset: number): string {
   return new Date(Date.now() + hoursOffset * 3600_000).toISOString().replace("T", " ").slice(0, 19);
 }
 
-function slstOffset(hoursOffset: number): string {
-  return new Date(Date.now() + (hoursOffset + 5.5) * 3600_000).toISOString().replace("T", " ").slice(0, 16);
-}
-
 async function buildTestStore(): Promise<DisasterStore> {
   const seed: SeedDataset = {
     places: [
@@ -168,7 +164,7 @@ async function withServer(store: DisasterStore, fn: (baseUrl: string) => Promise
   }
 }
 
-test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async () => {
+test("REST, spatial, GeoJSON, and CAP XML endpoints", async () => {
   const store = await buildTestStore();
   await withServer(store, async (base) => {
     const health = await fetch(`${base}/health`).then((r) => r.json());
@@ -181,15 +177,15 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
 
     const openApi = await fetch(`${base}/openapi.json`).then((r) => r.json());
     assert.equal(openApi.openapi, "3.0.3");
-    assert.equal(openApi.components.securitySchemes.bearerAuth.scheme, "bearer");
+    assert.equal(openApi.components.securitySchemes, undefined);
     assert.ok(openApi.paths["/v1/alerts"].get.parameters.some((p: { name: string }) => p.name === "bulletin_type"));
     const verifParam = openApi.paths["/v1/alerts"].get.parameters.find(
       (p: { name: string }) => p.name === "verification_status"
     );
     assert.deepEqual(verifParam?.schema?.enum, ["verified", "unverified_snippet"]);
     assert.ok(openApi.paths["/v1/alerts/point"].get.parameters.some((p: { name: string }) => p.name === "lat"));
-    assert.ok(openApi.paths["/v1/ingest/report"].post.requestBody.required);
-    assert.deepEqual(openApi.paths["/v1/ingest/poll"].post.security, [{ bearerAuth: [] }]);
+    assert.equal("/v1/ingest/report" in openApi.paths, false);
+    assert.equal("/v1/ingest/poll" in openApi.paths, false);
 
     const statusData = await fetch(`${base}/v1/status`).then((r) => r.json());
     assert.equal(statusData.meta.sources.nbro_landslide.status, "degraded");
@@ -233,63 +229,9 @@ test("REST, spatial, GeoJSON, CAP XML, and protected ingest endpoints", async ()
     assert.equal(capText.includes("dmc.lk.local"), false);
     assert.match(capText, /lk-alert-1/);
 
-    // Protected ingest route checks
-    delete process.env.INGEST_API_TOKEN;
-    const disabledResp = await fetch(`${base}/v1/ingest/report`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    assert.equal(disabledResp.status, 503);
-
-    process.env.INGEST_API_TOKEN = "test-secret-token";
-    try {
-      const unauthResp = await fetch(`${base}/v1/ingest/report`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer wrong" },
-        body: "{}",
-      });
-      assert.equal(unauthResp.status, 401);
-
-      const okResp = await fetch(`${base}/v1/ingest/report`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer test-secret-token",
-        },
-        body: JSON.stringify({
-          source_system: "dmc_sitrep",
-          source_url: "https://www.dmc.gov.lk/sitrep.pdf",
-          raw_text: "Colombo | Flood | 50 families affected",
-          report: {
-            issued_at: slstOffset(-1),
-            headline_summary: "Flood sitrep",
-            alerts: [
-              {
-                location_name: "Colombo",
-                admin_level: "district",
-                hazard: "flood",
-                severity: "high",
-                native_level: "50 families affected",
-                reason: "Flash flooding reported.",
-                source_snippet: "Colombo | Flood | 50 families affected",
-                affected_families: 50,
-              },
-            ],
-          },
-        }),
-      });
-      assert.equal(okResp.status, 200);
-      const ingested = await okResp.json();
-      assert.equal(ingested.status, "ingested");
-      assert.equal(ingested.alerts_inserted, 1);
-
-      const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
-      assert.equal(summary.total_alerts, 2);
-      assert.equal(summary.totals.affected_families, 62);
-    } finally {
-      delete process.env.INGEST_API_TOKEN;
-    }
+    // Removed HTTP ingest routes return 404
+    assert.equal((await fetch(`${base}/v1/ingest/report`, { method: "POST" })).status, 404);
+    assert.equal((await fetch(`${base}/v1/ingest/poll`, { method: "POST" })).status, 404);
   });
 });
 
@@ -976,25 +918,7 @@ test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shorel
   };
 
   const store = await DisasterStore.create(seed, null);
-  let releasePoll!: () => void;
-  const pollGate = new Promise<void>((resolve) => {
-    releasePoll = resolve;
-  });
-  let pollStartedResolve!: () => void;
-  const pollStarted = new Promise<void>((resolve) => {
-    pollStartedResolve = resolve;
-  });
-
-  const prevToken = process.env.INGEST_API_TOKEN;
-  process.env.INGEST_API_TOKEN = "test-lock-token";
-
-  const app = createApp(store, {
-    pollRunner: async () => {
-      pollStartedResolve();
-      await pollGate;
-      return [];
-    },
-  });
+  const app = createApp(store);
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const { port } = server.address() as AddressInfo;
@@ -1030,29 +954,12 @@ test("API formats CAP XML ISO-8601 timestamps without (null), snaps tight shorel
     const provRes = await fetch(`${base}/v1/alerts/province?name=Western`).then((r) => r.json());
     assert.equal(provRes.alert_count, 1);
     assert.equal(provRes.alerts[0].river_basin, "Kelani Ganga");
-
-    // 4. Concurrent POST /v1/ingest/poll returns 409 Conflict
-    const firstPollPromise = fetch(`${base}/v1/ingest/poll`, {
-      method: "POST",
-      headers: { Authorization: "Bearer test-lock-token" },
-    });
-    await pollStarted;
-    const secondPoll = await fetch(`${base}/v1/ingest/poll`, {
-      method: "POST",
-      headers: { Authorization: "Bearer test-lock-token" },
-    });
-    assert.equal(secondPoll.status, 409);
-    releasePoll();
-    const firstPoll = await firstPollPromise;
-    assert.equal(firstPoll.status, 200);
   } finally {
-    if (prevToken === undefined) delete process.env.INGEST_API_TOKEN;
-    else process.env.INGEST_API_TOKEN = prevToken;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
-test("shared pollLock coordinates external scheduler with /v1/ingest/poll and seed export preserves seen_urls", async () => {
+test("seed export preserves seen_urls and /v1/status caches active documents", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-ops-"));
   const seedPath = path.join(tmpDir, "disaster-data.json");
   const db1Path = path.join(tmpDir, "db1.sqlite");
@@ -1107,14 +1014,7 @@ test("shared pollLock coordinates external scheduler with /v1/ingest/poll and se
   assert.equal(await store2.hasDocumentUrl(dupUrl), true);
   assert.deepEqual(await store2.getSeenUrls(), [{ url: dupUrl, document_id: 1 }]);
 
-  // Shared pollLock blocks HTTP poll when background scheduler holds lock
-  const sharedLock = { inFlight: true };
-  const prevToken = process.env.INGEST_API_TOKEN;
-  process.env.INGEST_API_TOKEN = "shared-lock-token";
-  const app = createApp(store2, {
-    pollLock: sharedLock,
-    pollRunner: async () => [],
-  });
+  const app = createApp(store2);
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const { port } = server.address() as AddressInfo;
@@ -1128,24 +1028,7 @@ test("shared pollLock coordinates external scheduler with /v1/ingest/poll and se
       statusBody.active_documents.map((d) => d.id),
       [1]
     );
-
-    const blocked = await fetch(`${base}/v1/ingest/poll`, {
-      method: "POST",
-      headers: { Authorization: "Bearer shared-lock-token" },
-    });
-    assert.equal(blocked.status, 409);
-    assert.equal(blocked.headers.get("cache-control"), "no-store");
-
-    sharedLock.inFlight = false;
-    const allowed = await fetch(`${base}/v1/ingest/poll`, {
-      method: "POST",
-      headers: { Authorization: "Bearer shared-lock-token" },
-    });
-    assert.equal(allowed.status, 200);
-    assert.equal(sharedLock.inFlight, false);
   } finally {
-    if (prevToken === undefined) delete process.env.INGEST_API_TOKEN;
-    else process.env.INGEST_API_TOKEN = prevToken;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     store2.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1551,7 +1434,7 @@ test("API localizes clean SI/TA headlines on /v1/alerts, /v1/summary, and /v1/st
   });
 });
 
-test("API validates query enums, supports pagination/district/since filters, /v1/alerts/:id, /v1/documents, ETag 304, security headers, scoped poll, 422 guards, and JSON 400/404", async () => {
+test("API validates query enums, supports pagination/district/since filters, /v1/alerts/:id, /v1/documents, ETag 304, security headers, and JSON 400/404", async () => {
   const store = await buildTestStore();
   await store.insertAlert({
     document_id: 1,
@@ -1580,16 +1463,8 @@ test("API validates query enums, supports pagination/district/since filters, /v1
     source_snippet: "Colombo | Level 1 (Yellow)",
     verification_status: "verified",
   });
-  const prevToken = process.env.INGEST_API_TOKEN;
-  process.env.INGEST_API_TOKEN = "api-v2-test-token";
 
-  let receivedPollOpts: { sources?: string[]; maxNewPerFeed?: number } | undefined;
-  const app = createApp(store, {
-    pollRunner: async (_s, opts) => {
-      receivedPollOpts = { sources: opts?.sources, maxNewPerFeed: opts?.maxNewPerFeed };
-      return [];
-    },
-  });
+  const app = createApp(store);
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const { port } = server.address() as AddressInfo;
@@ -1683,79 +1558,19 @@ test("API validates query enums, supports pagination/district/since filters, /v1
     });
     assert.equal(alertsRes304.status, 304);
 
-    // 8. Unknown /v1/* route returns JSON 404; malformed JSON returns JSON 400
+    // 8. Unknown /v1/* route returns JSON 404
     const unknownRes = await fetch(`${base}/v1/does-not-exist`);
     assert.equal(unknownRes.status, 404);
     assert.match(unknownRes.headers.get("content-type") || "", /application\/json/);
     assert.equal((await unknownRes.json()).detail, "Endpoint not found.");
 
-    const malformedJsonRes = await fetch(`${base}/v1/ingest/report`, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer api-v2-test-token",
-        "Content-Type": "application/json",
-      },
-      body: "{bad json",
-    });
-    assert.equal(malformedJsonRes.status, 400);
-    assert.match((await malformedJsonRes.json()).detail, /Malformed JSON/);
-
-    // 9. POST /v1/ingest/poll supports scoped source_system and max_new_per_feed
-    const badPollRes = await fetch(`${base}/v1/ingest/poll?source_system=invalid_feed`, {
-      method: "POST",
-      headers: { Authorization: "Bearer api-v2-test-token" },
-    });
-    assert.equal(badPollRes.status, 400);
-
-    const scopedPollRes = await fetch(
-      `${base}/v1/ingest/poll?source_system=dmc_sitrep,nbro_landslide&max_new_per_feed=2`,
-      {
-        method: "POST",
-        headers: { Authorization: "Bearer api-v2-test-token" },
-      }
-    );
-    assert.equal(scopedPollRes.status, 200);
-    assert.deepEqual(receivedPollOpts, {
-      sources: ["dmc_sitrep", "nbro_landslide"],
-      maxNewPerFeed: 2,
-    });
-
-    // 10. POST /v1/ingest/report rejects unsafe source_url with 400 and unparseable timestamp with 422
-    const badUrlRes = await fetch(`${base}/v1/ingest/report`, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer api-v2-test-token",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        source_system: "nbro_landslide",
-        source_url: "javascript:alert(1)",
-        report: { issued_at: "2026-12-01 10:00", headline_summary: "Bad URL", alerts: [] },
-      }),
-    });
-    assert.equal(badUrlRes.status, 400);
-
-    const badTsRes = await fetch(`${base}/v1/ingest/report`, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer api-v2-test-token",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        source_system: "nbro_landslide",
-        raw_text: "No valid date anywhere",
-        report: { issued_at: "not-a-timestamp", headline_summary: "Bad timestamp", alerts: [] },
-      }),
-    });
-    assert.equal(badTsRes.status, 422);
-
-    // 11. OpenAPI spec documents new routes
+    // 9. OpenAPI spec documents public routes and omits removed ingest routes
     const openApi = await fetch(`${base}/openapi.json`).then((r) => r.json());
     assert.ok("/v1/alerts/{id}" in openApi.paths);
     assert.ok("/v1/documents" in openApi.paths);
+    assert.equal("/v1/ingest/poll" in openApi.paths, false);
+    assert.equal("/v1/ingest/report" in openApi.paths, false);
   } finally {
-    if (prevToken === undefined) delete process.env.INGEST_API_TOKEN;
-    else process.env.INGEST_API_TOKEN = prevToken;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

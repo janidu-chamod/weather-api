@@ -26,7 +26,6 @@ import {
   pruneCache,
   stripJsonFences,
   validateMetricBounds,
-  validatePublicWebhookUrl,
   verifySnippet,
 } from "../src/extractor.js";
 import {
@@ -56,7 +55,6 @@ import { extractSitrepDistrictTotals, reconcileSitrepAlerts } from "../src/sitre
 import { DisasterStore, getDefaultTtlHours, isDocActive } from "../src/store.js";
 import {
   ExtractedReportSchema,
-  IngestReportRequestSchema,
   type ExtractedAlertItem,
   type PlaceRecord,
   type SeedDataset,
@@ -417,14 +415,6 @@ test("ingestReport handles deduplication, supersession, audit rejection, events,
   migrated.close();
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
-});
-
-test("validatePublicWebhookUrl rejects loopback and private targets", async () => {
-  await assert.rejects(() => validatePublicWebhookUrl("http://127.0.0.1:8080/hook"));
-  await assert.rejects(() => validatePublicWebhookUrl("http://localhost:3000/hook"));
-  await assert.rejects(() => validatePublicWebhookUrl("http://169.254.169.254/latest/meta-data/"));
-  await assert.rejects(() => validatePublicWebhookUrl("http://10.0.0.5/hook"));
-  await assert.rejects(() => validatePublicWebhookUrl("file:///etc/passwd"));
 });
 
 test("stripLegacyFontNoise and preparePromptText clean PDF noise and fair-weather rows", () => {
@@ -3622,7 +3612,7 @@ test("reconcileSitrepAlerts replaces placeholder District Total native_level wit
   assert.match(staged[0].item.native_level, /Wind/i);
 });
 
-test("Gemini overload failover helpers, hardened webhook IP validation, and safe ingest source_url schema", async () => {
+test("Gemini overload failover helpers and adaptive request timeout", async () => {
   assert.equal(isGeminiOverloadedError(new Error('{"error":{"code":503,"status":"UNAVAILABLE"}}')), true);
   assert.equal(isGeminiOverloadedError(new Error("This model is currently experiencing high demand")), true);
   assert.equal(isGeminiOverloadedError(new Error("Request timed out after 30000ms")), true);
@@ -3630,63 +3620,6 @@ test("Gemini overload failover helpers, hardened webhook IP validation, and safe
 
   assert.equal(getGeminiFallbackModel("gemini-3.1-flash-lite"), "gemini-2.5-flash-lite");
   assert.equal(getGeminiFallbackModel("gemini-2.5-flash-lite"), "gemini-3.1-flash-lite");
-
-  // Hardened webhook URL validation (bracketed IPv6, IPv4-mapped decimal/hex, link-local, benchmark, multicast)
-  for (const blocked of [
-    "http://[::1]/hook",
-    "http://[::ffff:127.0.0.1]/hook",
-    "http://[::ffff:7f00:1]/hook",
-    "http://[::ffff:169.254.169.254]/hook",
-    "http://[fe80::1]/hook",
-    "http://[fc00::1]/hook",
-    "http://198.18.0.1/hook",
-    "http://224.0.0.1/hook",
-  ]) {
-    await assert.rejects(() => validatePublicWebhookUrl(blocked), `Expected ${blocked} to be rejected`);
-  }
-
-  // IngestReportRequestSchema restricts non-empty source_url to http(s)
-  const sampleReport = {
-    issued_at: "2026-12-01 10:00",
-    headline_summary: "Sample summary",
-    alerts: [],
-  };
-  assert.equal(
-    IngestReportRequestSchema.safeParse({
-      source_system: "dmc_sitrep",
-      raw_text: "Sample situation report text",
-      source_url: "javascript:alert(1)",
-      report: sampleReport,
-    }).success,
-    false
-  );
-  assert.equal(
-    IngestReportRequestSchema.safeParse({
-      source_system: "dmc_sitrep",
-      raw_text: "Sample situation report text",
-      source_url: "file:///etc/passwd",
-      report: sampleReport,
-    }).success,
-    false
-  );
-  assert.equal(
-    IngestReportRequestSchema.safeParse({
-      source_system: "dmc_sitrep",
-      raw_text: "Sample situation report text",
-      source_url: "https://www.dmc.gov.lk/images/dmcreports/report.pdf",
-      report: sampleReport,
-    }).success,
-    true
-  );
-  assert.equal(
-    IngestReportRequestSchema.safeParse({
-      source_system: "dmc_sitrep",
-      raw_text: "Sample situation report text",
-      source_url: "",
-      report: sampleReport,
-    }).success,
-    true
-  );
 
   // AbortError / deadline exceeded detection and adaptive timeout config
   const abortErr = new Error("The operation was aborted");

@@ -9,7 +9,6 @@ import {
   getGroqModels,
   getOpenrouterApiKey,
   getOpenrouterModel,
-  ingestReport,
 } from "./extractor.js";
 import {
   distanceToGeometry,
@@ -21,10 +20,8 @@ import {
   resolvePlacesByName,
   sanitizeLocalizedHeadline,
 } from "./places.js";
-import { pollOnce } from "./scraper.js";
 import { DisasterStore, toIsoSlst } from "./store.js";
 import {
-  IngestReportRequestSchema,
   SourceSystemSchema,
   type Lang,
   type PlaceRecord,
@@ -285,73 +282,35 @@ function placesOverlap(a: PlaceRecord, b: PlaceRecord): boolean {
   return false;
 }
 
-function verifyIngestAuth(req: Request, res: Response, next: NextFunction) {
-  const configuredToken = (process.env.INGEST_API_TOKEN || "").trim();
-  if (!configuredToken) {
-    return res.status(503).json({
-      detail: "Ingestion HTTP endpoints are disabled until INGEST_API_TOKEN is configured on the server.",
-    });
-  }
-
-  const authHeader = req.header("authorization") || "";
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    return res.status(401).json({ detail: "Missing or invalid Bearer token." });
-  }
-
-  const providedHash = crypto.createHash("sha256").update(match[1].trim(), "utf-8").digest();
-  const expectedHash = crypto.createHash("sha256").update(configuredToken, "utf-8").digest();
-  if (!crypto.timingSafeEqual(providedHash, expectedHash)) {
-    return res.status(401).json({ detail: "Invalid Bearer token." });
-  }
-  next();
-}
-
-export interface PollLock {
-  inFlight: boolean;
-}
-
 export interface CreateAppOptions {
   frontendDir?: string;
-  cacheDir?: string | null;
-  pollRunner?: typeof pollOnce;
-  pollLock?: PollLock;
 }
 
 export function createApp(store: DisasterStore, options: CreateAppOptions = {}) {
   const frontendDir = options.frontendDir ?? path.resolve(process.cwd(), "frontend");
-  const cacheDir = options.cacheDir ?? null;
-  const runPoll = options.pollRunner ?? pollOnce;
-  const pollLock: PollLock = options.pollLock ?? { inFlight: false };
   const app = express();
   app.disable("x-powered-by");
 
-  // Wildcard CORS and CDN edge caching for public read-only endpoints; restricted/no-store on protected ingestion routes
+  // Wildcard CORS and CDN edge caching for public read-only endpoints
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    if (!req.path.startsWith("/v1/ingest")) {
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "*");
-      if (req.method === "OPTIONS") {
-        return res.sendStatus(204);
-      }
-      if (req.method === "GET" && req.path === "/health") {
-        res.setHeader("Cache-Control", "no-store");
-      } else if (
-        req.method === "GET" &&
-        (req.path === "/openapi.json" || req.path.startsWith("/v1/"))
-      ) {
-        res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=60");
-      }
-    } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "*");
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(204);
+    }
+    if (req.method === "GET" && req.path === "/health") {
       res.setHeader("Cache-Control", "no-store");
+    } else if (
+      req.method === "GET" &&
+      (req.path === "/openapi.json" || req.path.startsWith("/v1/"))
+    ) {
+      res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=60");
     }
     next();
   });
-
-  app.use(express.json({ limit: "2mb" }));
 
   if (fs.existsSync(frontendDir)) {
     app.use("/static", express.static(frontendDir));
@@ -443,16 +402,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         { name: "Documents", description: "Ingested official PDF bulletin metadata and per-document alert counts" },
         { name: "Diagnostics", description: "Feed scraper health, active documents, and audit rejection logs" },
         { name: "Health", description: "Service liveness and dataset counters" },
-        { name: "Ingestion", description: "Bearer-protected feed polling and structured report ingestion endpoints" },
       ],
       components: {
-        securitySchemes: {
-          bearerAuth: {
-            type: "http",
-            scheme: "bearer",
-            description: "Set INGEST_API_TOKEN on the server and pass Authorization: Bearer <token>.",
-          },
-        },
         schemas: {
           AlertMetrics: {
             type: "object",
@@ -834,63 +785,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               detail: { type: "string" },
             },
           },
-          IngestReportRequest: {
-            type: "object",
-            required: ["source_system", "report"],
-            properties: {
-              source_system: { type: "string", enum: sourceEnum },
-              source_url: { type: "string", nullable: true },
-              bulletin_type: { type: "string", nullable: true },
-              raw_text: { type: "string" },
-              report: {
-                type: "object",
-                required: ["issued_at", "headline_summary", "alerts"],
-                properties: {
-                  issued_at: { type: "string", example: "2026-11-29 08:00" },
-                  expires_at: { type: "string", nullable: true },
-                  bulletin_type: { type: "string", nullable: true },
-                  headline_summary: { type: "string" },
-                  headline_summary_si: { type: "string", nullable: true },
-                  headline_summary_ta: { type: "string", nullable: true },
-                  alerts: {
-                    type: "array",
-                    items: {
-                      type: "object",
-                      required: [
-                        "location_name",
-                        "admin_level",
-                        "hazard",
-                        "severity",
-                        "native_level",
-                        "reason",
-                        "source_snippet",
-                      ],
-                      properties: {
-                        location_name: { type: "string" },
-                        parent_district: { type: "string", nullable: true },
-                        admin_level: { type: "string", enum: adminLevelEnum },
-                        hazard: { type: "string", enum: hazardEnum },
-                        severity: { type: "string", enum: ["high", "low"] },
-                        native_level: { type: "string" },
-                        reason: { type: "string" },
-                        source_snippet: { type: "string" },
-                        affected_families: { type: "integer", nullable: true },
-                        affected_persons: { type: "integer", nullable: true },
-                        deaths: { type: "integer", nullable: true },
-                        injured: { type: "integer", nullable: true },
-                        missing: { type: "integer", nullable: true },
-                        houses_fully_damaged: { type: "integer", nullable: true },
-                        houses_partially_damaged: { type: "integer", nullable: true },
-                        safety_centers: { type: "integer", nullable: true },
-                        rainfall_mm: { type: "number", nullable: true },
-                        water_level_m: { type: "number", nullable: true },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
         },
       },
       paths: {
@@ -1268,56 +1162,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: "Recent alert state transition events",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/EventsResponse" } } },
               },
-            },
-          },
-        },
-        "/v1/ingest/poll": {
-          post: {
-            tags: ["Ingestion"],
-            summary: "Trigger a protected DMC/NBRO/Meteo feed poll cycle (all feeds or targeted sources)",
-            security: [{ bearerAuth: [] }],
-            parameters: [
-              {
-                name: "source_system",
-                in: "query",
-                schema: { type: "string", enum: sourceEnum },
-                description: "Optional feed source to poll (or comma-separated list).",
-              },
-              {
-                name: "max_new_per_feed",
-                in: "query",
-                schema: { type: "integer", minimum: 1, maximum: 10 },
-                description: "Optional cap on new PDFs processed per feed in this invocation.",
-              },
-            ],
-            responses: {
-              "200": { description: "Feed poll results" },
-              "400": { description: "Invalid source_system or max_new_per_feed parameter" },
-              "401": { description: "Missing or invalid Bearer token" },
-              "409": { description: "A feed poll is already in progress" },
-              "503": { description: "INGEST_API_TOKEN is not configured on the server" },
-            },
-          },
-        },
-        "/v1/ingest/report": {
-          post: {
-            tags: ["Ingestion"],
-            summary: "Ingest a pre-extracted structured report JSON",
-            security: [{ bearerAuth: [] }],
-            requestBody: {
-              required: true,
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/IngestReportRequest" },
-                },
-              },
-            },
-            responses: {
-              "200": { description: "Ingestion status and inserted alert counts" },
-              "400": { description: "Invalid report payload or malformed JSON" },
-              "401": { description: "Missing or invalid Bearer token" },
-              "422": { description: "Report rejected by timestamp or extraction quality guard" },
-              "503": { description: "INGEST_API_TOKEN is not configured on the server" },
             },
           },
         },
@@ -2587,98 +2431,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       created_at: toIsoSlst(e.created_at) ?? e.created_at,
     }));
     res.json({ event_count: events.length, events });
-  });
-
-  // Protected ingestion mutation routes
-  app.post("/v1/ingest/poll", verifyIngestAuth, async (req: Request, res: Response) => {
-    const rawSourceParam =
-      req.query.source_system ??
-      (req.body && typeof req.body === "object"
-        ? (req.body as { source_system?: unknown }).source_system
-        : undefined);
-    let sources: SourceSystem[] | undefined;
-    if (rawSourceParam !== undefined && rawSourceParam !== null && rawSourceParam !== "") {
-      const rawList = Array.isArray(rawSourceParam)
-        ? rawSourceParam
-        : typeof rawSourceParam === "string"
-          ? rawSourceParam.split(",")
-          : null;
-      if (!rawList) {
-        return res.status(400).json({ detail: "Invalid 'source_system' parameter." });
-      }
-      const validated: SourceSystem[] = [];
-      for (const entry of rawList) {
-        const cleaned = typeof entry === "string" ? entry.trim().toLowerCase() : "";
-        if (!cleaned) continue;
-        if (!VALID_SOURCES.has(cleaned as SourceSystem)) {
-          return res.status(400).json({
-            detail: `Invalid 'source_system' value '${String(entry)}'. Allowed values: ${[...VALID_SOURCES].join(", ")}.`,
-          });
-        }
-        if (!validated.includes(cleaned as SourceSystem)) {
-          validated.push(cleaned as SourceSystem);
-        }
-      }
-      if (validated.length > 0) {
-        sources = validated;
-      }
-    }
-
-    const rawMaxNew =
-      req.query.max_new_per_feed ??
-      (req.body && typeof req.body === "object"
-        ? (req.body as { max_new_per_feed?: unknown }).max_new_per_feed
-        : undefined);
-    const maxNewRes = parseOptionalIntRange(rawMaxNew, "max_new_per_feed", 1, 10);
-    if (maxNewRes.error) {
-      return res.status(400).json({ detail: maxNewRes.error });
-    }
-
-    if (pollLock.inFlight) {
-      return res.status(409).json({ detail: "A feed poll is already in progress." });
-    }
-    pollLock.inFlight = true;
-    try {
-      const pollOpts: Parameters<typeof pollOnce>[1] = { cacheDir };
-      if (sources) pollOpts.sources = sources;
-      if (maxNewRes.value !== undefined) pollOpts.maxNewPerFeed = maxNewRes.value;
-      const results = await runPoll(store, pollOpts);
-      res.json({ status: "ok", feeds: results });
-    } catch (err) {
-      res.status(500).json({ detail: err instanceof Error ? err.message : String(err) });
-    } finally {
-      pollLock.inFlight = false;
-    }
-  });
-
-  app.post("/v1/ingest/report", verifyIngestAuth, async (req: Request, res: Response) => {
-    const parsed = IngestReportRequestSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({
-        detail: "Invalid report payload.",
-        issues: parsed.error.issues,
-      });
-    }
-    try {
-      const result = await ingestReport(store, {
-        sourceSystem: parsed.data.source_system,
-        sourceUrl: parsed.data.source_url ?? null,
-        bulletinType: parsed.data.bulletin_type ?? null,
-        rawText: parsed.data.raw_text,
-        report: parsed.data.report,
-        cacheDir,
-      });
-      res.json(result);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (
-        msg.startsWith("Extraction timestamp guard:") ||
-        msg.startsWith("Extraction quality guard:")
-      ) {
-        return res.status(422).json({ detail: msg });
-      }
-      res.status(500).json({ detail: msg });
-    }
   });
 
   app.use("/v1", (_req: Request, res: Response) => {

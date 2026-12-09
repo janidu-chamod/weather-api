@@ -44,10 +44,6 @@ const dbPath = process.env.DISASTER_DB_PATH
     ? path.join(os.tmpdir(), "disaster.sqlite")
     : path.join(rootDir, "data", "disaster.sqlite");
 
-const cacheDir = isVercel
-  ? path.join(os.tmpdir(), "weather-api-cache")
-  : path.join(rootDir, "data", "cache");
-
 const frontendDir = path.join(rootDir, "frontend");
 
 let appPromise: Promise<ReturnType<typeof createApp>> | null = null;
@@ -60,7 +56,7 @@ function getApp() {
         placesPath,
         legacyJsonSeedPath: legacySeedPath,
       });
-      return createApp(store, { frontendDir, cacheDir });
+      return createApp(store, { frontendDir });
     })().catch((err) => {
       appPromise = null;
       throw err;

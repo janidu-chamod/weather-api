@@ -60,7 +60,7 @@ async function startServer() {
     placesPath: PLACES_FILE,
     legacyJsonSeedPath: LEGACY_SEED_FILE,
   });
-  const app = createApp(store, { frontendDir: FRONTEND_DIR, cacheDir: CACHE_DIR, pollLock });
+  const app = createApp(store, { frontendDir: FRONTEND_DIR });
 
   const [docCount, alertCount] = await Promise.all([
     store.getDocumentCount(),

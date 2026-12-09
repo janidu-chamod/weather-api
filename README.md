@@ -71,8 +71,6 @@ For live PDF extraction with full failover, set your provider keys (`GEMINI_API_
 | `DISASTER_DB_PATH` | `data/disaster.sqlite` | Local SQLite fallback database file path (used when `TURSO_DATABASE_URL` is unset) |
 | `DISASTER_DATA_PATH` | `data/disaster-data.json` | Legacy JSON seed path used by `db:migrate-to-turso` and optional local offline fallback |
 | `DATA_RETENTION_DAYS` | `30` | Retention window in days for pruning old superseded documents, alerts, events, and extraction cache |
-| `INGEST_API_TOKEN` | unset | Bearer token protecting `POST /v1/ingest/*` (returns `503` if unset) |
-| `ALERT_WEBHOOK_URL` | – | Optional HTTP/HTTPS POST webhook notified on `new` and `escalated` high-severity alert transitions (SSRF-protected) |
 | `DMC_INSECURE_TLS` | unset | Set to `1` only if you must bypass TLS verification for `dmc.gov.lk` |
 | `SCRAPE_INTERVAL_MINUTES` | `20` (if any LLM key set, else `0`) | Background DMC poll cadence in `server.ts` (`0` disables background polling) |
 
@@ -124,8 +122,6 @@ Interactive OpenAPI 3.0.3 documentation powered by **Scalar** is available at **
 | `GET /v1/places/{p_code}/geometry` | GeoJSON boundary polygon for a place `p_code` with `ETag` caching |
 | `GET /v1/status` | Per-feed scraper status, active DB backend (`turso` / `sqlite`), configured LLM providers (`gemini`, `groq`, `openrouter`), active documents, and recent audit rejections (`lang`) |
 | `GET /v1/events` | Recent alert state transitions (`limit`) |
-| `POST /v1/ingest/poll` | Trigger a live DMC/NBRO/Meteo/Irrigation poll cycle (`source_system`, `max_new_per_feed`; requires `Authorization: Bearer <INGEST_API_TOKEN>`) |
-| `POST /v1/ingest/report` | Ingest a pre-extracted structured report JSON without calling an LLM (requires `Authorization: Bearer <INGEST_API_TOKEN>`) |
 
 ## Persistence & GitHub Workflows
 
@@ -142,4 +138,4 @@ The repository includes `api/index.ts`, `vercel.json`, and `.vercelignore` for s
 
 - `vercel.json` sets `"framework": null`, runs `npm run build` (Tailwind CSS + TypeScript) and copies `frontend/` to `public_vercel/static`, sets `maxDuration: 60` for `api/index.ts`, bundles `data/places.json` and `frontend/**`, and rewrites all routes (`/(.*)`) to `/api`.
 - Add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel Project Settings → Environment Variables so every serverless instance reads live alerts directly from Turso without redeploying.
-- Set Vercel Project Settings **Node.js Version** to `22.x` (declared in `package.json` `engines`) and **Framework Preset** to `Other`; optionally add `INGEST_API_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY` if you invoke `POST /v1/ingest/*` directly.
+- Set Vercel Project Settings **Node.js Version** to `22.x` (declared in `package.json` `engines`) and **Framework Preset** to `Other`. The Vercel deployment is read-only and only needs `TURSO_DATABASE_URL` and a read-only `TURSO_AUTH_TOKEN`.

@@ -1,7 +1,5 @@
 import crypto from "node:crypto";
-import dns from "node:dns/promises";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { GoogleGenAI, ThinkingLevel, Type, type Schema } from "@google/genai";
 import {
@@ -1327,102 +1325,6 @@ export async function extractReportFromPdf(
   );
 }
 
-function isPrivateOrBlockedIp(ip: string): boolean {
-  const cleanIp = ip.trim().replace(/^\[|\]$/g, "").toLowerCase();
-  if (net.isIPv4(cleanIp)) {
-    const parts = cleanIp.split(".").map(Number);
-    if (parts[0] === 0) return true;
-    if (parts[0] === 10) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-    if (parts[0] === 127) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 0 && (parts[2] === 0 || parts[2] === 2)) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true;
-    if (parts[0] === 198 && parts[1] === 51 && parts[2] === 100) return true;
-    if (parts[0] === 203 && parts[1] === 0 && parts[2] === 113) return true;
-    if (parts[0] >= 224) return true;
-    return false;
-  }
-  if (
-    cleanIp === "::1" ||
-    cleanIp === "::" ||
-    /^fe[89ab][0-9a-f]:/.test(cleanIp) ||
-    cleanIp.startsWith("fc") ||
-    cleanIp.startsWith("fd") ||
-    cleanIp.startsWith("ff") ||
-    cleanIp.startsWith("2001:db8:")
-  ) {
-    return true;
-  }
-  if (cleanIp.startsWith("::ffff:")) {
-    const mapped = cleanIp.slice(7);
-    if (net.isIPv4(mapped)) {
-      return isPrivateOrBlockedIp(mapped);
-    }
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
-    if (hexMatch) {
-      const hi = Number.parseInt(hexMatch[1], 16);
-      const lo = Number.parseInt(hexMatch[2], 16);
-      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      return isPrivateOrBlockedIp(ipv4);
-    }
-    return true;
-  }
-  return false;
-}
-
-export async function validatePublicWebhookUrl(rawUrl: string): Promise<URL> {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("Webhook URL must use http or https.");
-  }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
-    throw new Error("Webhook host is not allowed.");
-  }
-  if (net.isIP(host)) {
-    if (isPrivateOrBlockedIp(host)) {
-      throw new Error("Webhook IP address is in a blocked private/loopback range.");
-    }
-    return parsed;
-  }
-  const resolved = await dns.lookup(host, { all: true });
-  if (!resolved.length || resolved.some((entry) => isPrivateOrBlockedIp(entry.address))) {
-    throw new Error("Webhook hostname resolves to a blocked private/loopback IP.");
-  }
-  return parsed;
-}
-
-export async function dispatchWebhook(events: AlertEventRecord[]): Promise<void> {
-  const webhookUrl = (process.env.ALERT_WEBHOOK_URL || "").trim();
-  if (!webhookUrl) return;
-  const important = events.filter(
-    (e) => (e.event_type === "new" || e.event_type === "escalated") && e.new_severity === "high"
-  );
-  if (!important.length) return;
-
-  try {
-    const validatedUrl = await validatePublicWebhookUrl(webhookUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      await fetch(validatedUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ events: important }),
-        redirect: "manual",
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch (err) {
-    console.warn("[extractor] Failed to dispatch alert webhook:", err instanceof Error ? err.message : err);
-  }
-}
-
 const DEFAULT_CACHE_MAX_ENTRIES = 100;
 const DEFAULT_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -2007,7 +1909,6 @@ export async function ingestReport(
   if (options.cacheDir) {
     persistCache(options.cacheDir, contentHash, pdfBytes ?? null, report);
   }
-  await dispatchWebhook(events);
 
   return {
     status: "ingested",
