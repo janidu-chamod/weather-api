@@ -441,6 +441,8 @@ export class DisasterStore {
       dbFilePath,
       legacyJsonSeedPath,
       placesPath,
+      tursoUrl: null,
+      tursoAuthToken: undefined,
     });
   }
 

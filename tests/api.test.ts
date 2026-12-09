@@ -275,8 +275,12 @@ test("Vercel serverless entrypoint api/index.ts serves dashboard, static assets,
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "weather-api-vercel-"));
   const prevVercel = process.env.VERCEL;
   const prevDbPath = process.env.DISASTER_DB_PATH;
+  const prevTursoUrl = process.env.TURSO_DATABASE_URL;
+  const prevTursoToken = process.env.TURSO_AUTH_TOKEN;
   process.env.VERCEL = "1";
   process.env.DISASTER_DB_PATH = path.join(tmpDir, "vercel.sqlite");
+  delete process.env.TURSO_DATABASE_URL;
+  delete process.env.TURSO_AUTH_TOKEN;
 
   try {
     const { default: vercelApp } = await import("../api/index.js");
@@ -327,6 +331,10 @@ test("Vercel serverless entrypoint api/index.ts serves dashboard, static assets,
     else process.env.VERCEL = prevVercel;
     if (prevDbPath === undefined) delete process.env.DISASTER_DB_PATH;
     else process.env.DISASTER_DB_PATH = prevDbPath;
+    if (prevTursoUrl === undefined) delete process.env.TURSO_DATABASE_URL;
+    else process.env.TURSO_DATABASE_URL = prevTursoUrl;
+    if (prevTursoToken === undefined) delete process.env.TURSO_AUTH_TOKEN;
+    else process.env.TURSO_AUTH_TOKEN = prevTursoToken;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
