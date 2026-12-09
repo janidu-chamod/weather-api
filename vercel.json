@@ -1,8 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "npm ci --no-audit --no-fund",
-  "buildCommand": "npm run lint && npm run build && npm test && rm -rf public_vercel && mkdir -p public_vercel && cp -r frontend public_vercel/static",
+  "installCommand": "npm ci --no-audit --no-fund --ignore-scripts",
+  "buildCommand": "npm run security:check && npm run lint && npm run build && npm test && rm -rf public_vercel && mkdir -p public_vercel && cp -r frontend public_vercel/static",
   "outputDirectory": "public_vercel",
   "functions": {
     "api/index.ts": {

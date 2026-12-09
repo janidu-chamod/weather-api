@@ -35,7 +35,7 @@ This service is designed as a **public, read-only** disaster & weather alerts AP
 - **Secrets management:** Never commit `.env` files or hardcode credentials in source code. All keys are loaded from environment variables.
 - **Input validation & parameterized queries:** Query and path parameters are strictly validated against allowlisted enums, integer ranges, coordinate bounds, and ISO-8601 timestamps. Database queries use parameterized statements, and OASIS CAP 1.2 XML output escapes all interpolated fields.
 - **Security headers & rate limiting:** Express removes `X-Powered-By`, sets `X-Content-Type-Options: nosniff` and `Referrer-Policy`, and enforces per-IP rate limiting (`express-rate-limit`, default 300 requests/minute) across static and API routes.
-- **Least-privilege CI/CD workflows:** GitHub Actions workflows explicitly pin `permissions: { contents: read }`.
+- **Supply-chain & CI/CD hardening:** Dependencies in `package.json` are pinned to exact audited versions, `.npmrc` disables third-party lifecycle install scripts (`ignore-scripts=true`), and GitHub Actions workflows enforce `permissions: { contents: read }`, `persist-credentials: false`, secret scanning, lockfile integrity checks, and weekly `npm audit` runs via `.github/workflows/security.yml`.
 - **Upstream TLS verification:** Full TLS certificate verification is enabled by default when fetching official bulletins. Do **not** set `DMC_INSECURE_TLS=1` in production unless explicitly troubleshooting a broken upstream government certificate.
 
 ## Out of Scope & Data Disclaimer

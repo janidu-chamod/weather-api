@@ -1,0 +1,47 @@
+name: Security Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly Monday 04:00 UTC check for newly disclosed dependency vulnerabilities
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  supply-chain-and-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify exact dependency pins, lockfile integrity, workflow hygiene, and secret scan
+        run: npm run security:check
+      - name: Clean install with lifecycle scripts disabled
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      - name: Audit production dependencies (moderate+)
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Audit all dependencies (high+)
+        run: npm audit --audit-level=high
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Review dependency changes in PR
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: moderate
+          comment-summary-in-pr: never

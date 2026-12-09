@@ -1,0 +1,174 @@
+import fs from "node:fs";
+import path from "node:path";
+
+const ROOT = process.cwd();
+const errors = [];
+
+function fail(msg) {
+  errors.push(msg);
+}
+
+// 1. Verify exact pinned versions in package.json (no ^, ~, *, git+, URLs, etc.)
+const pkgPath = path.join(ROOT, "package.json");
+const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+$/;
+
+for (const section of ["dependencies", "devDependencies"]) {
+  const deps = pkg[section] || {};
+  for (const [name, version] of Object.entries(deps)) {
+    if (typeof version !== "string" || !EXACT_SEMVER_RE.test(version)) {
+      fail(`package.json ${section}.${name} must be an exact pinned version (got "${version}")`);
+    }
+  }
+}
+
+// 2. Verify .npmrc blocks lifecycle scripts and saves exact versions
+const npmrcPath = path.join(ROOT, ".npmrc");
+if (!fs.existsSync(npmrcPath)) {
+  fail("Missing .npmrc with ignore-scripts=true and save-exact=true");
+} else {
+  const npmrc = fs.readFileSync(npmrcPath, "utf8");
+  if (!/^ignore-scripts\s*=\s*true\b/m.test(npmrc)) {
+    fail(".npmrc must set ignore-scripts=true to prevent third-party install script execution");
+  }
+  if (!/^save-exact\s*=\s*true\b/m.test(npmrc)) {
+    fail(".npmrc must set save-exact=true to prevent floating dependency ranges");
+  }
+}
+
+// 3. Verify package-lock.json integrity, sync with package.json, and trusted npmjs registry
+const lockPath = path.join(ROOT, "package-lock.json");
+if (!fs.existsSync(lockPath)) {
+  fail("Missing package-lock.json");
+} else {
+  const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  const packages = lock.packages || {};
+  const rootEntry = packages[""] || {};
+
+  for (const section of ["dependencies", "devDependencies"]) {
+    const pkgDeps = pkg[section] || {};
+    const lockDeps = rootEntry[section] || {};
+    for (const [name, version] of Object.entries(pkgDeps)) {
+      if (lockDeps[name] !== version) {
+        fail(
+          `package-lock.json root ${section}.${name} ("${lockDeps[name]}") is out of sync with package.json ("${version}")`
+        );
+      }
+      const lockedPkg = packages[`node_modules/${name}`];
+      if (!lockedPkg || lockedPkg.version !== version) {
+        fail(
+          `package-lock.json node_modules/${name} version ("${lockedPkg?.version}") does not match package.json ("${version}")`
+        );
+      }
+    }
+  }
+
+  for (const [pkgKey, entry] of Object.entries(packages)) {
+    if (!pkgKey || !entry || typeof entry !== "object") continue;
+    if (entry.link) {
+      fail(`package-lock.json contains local symlink package "${pkgKey}"`);
+    }
+    if (entry.resolved) {
+      if (!entry.resolved.startsWith("https://registry.npmjs.org/")) {
+        fail(`package-lock.json package "${pkgKey}" resolves from untrusted URL: ${entry.resolved}`);
+      }
+      if (!entry.integrity || !/^sha(512|256)-/.test(entry.integrity)) {
+        fail(`package-lock.json package "${pkgKey}" is missing a strong SHA integrity hash`);
+      }
+    }
+  }
+}
+
+// 4. Verify GitHub Actions workflows enforce least privilege, persist-credentials: false, --ignore-scripts, and timeouts
+const workflowsDir = path.join(ROOT, ".github", "workflows");
+if (fs.existsSync(workflowsDir)) {
+  const files = fs.readdirSync(workflowsDir).filter((f) => /\.ya?ml$/i.test(f));
+  for (const file of files) {
+    const full = path.join(workflowsDir, file);
+    const rel = path.relative(ROOT, full);
+    const text = fs.readFileSync(full, "utf8");
+
+    if (!/^permissions:\s*$/m.test(text) && !/^\s+permissions:\s*$/m.test(text)) {
+      fail(`${rel}: missing explicit permissions block`);
+    }
+    if (/write-all|contents:\s*write/i.test(text)) {
+      fail(`${rel}: grants excessive write permissions`);
+    }
+    if (/uses:\s*actions\/checkout@/.test(text) && !/persist-credentials:\s*false/.test(text)) {
+      fail(`${rel}: actions/checkout must set persist-credentials: false so GITHUB_TOKEN is not persisted on disk`);
+    }
+    if (/npm\s+install\b/.test(text)) {
+      fail(`${rel}: use "npm ci --ignore-scripts" instead of "npm install"`);
+    }
+    if (/npm\s+ci\b/.test(text) && !/--ignore-scripts/.test(text)) {
+      fail(`${rel}: npm ci must include --ignore-scripts`);
+    }
+    if (/\bnpx\b/.test(text)) {
+      fail(`${rel}: avoid npx in workflows; execute local ./node_modules/.bin/<tool> instead`);
+    }
+    if (!/timeout-minutes:\s*\d+/.test(text)) {
+      fail(`${rel}: jobs should specify timeout-minutes`);
+    }
+  }
+}
+
+// 5. Scan tracked source/config files for accidentally committed secrets or tokens
+const SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "public_vercel",
+  "data",
+  ".playwright-cli",
+  ".aistudio",
+  "public",
+  "coverage",
+]);
+const SKIP_FILES = new Set(["package-lock.json", "security-check.mjs"]);
+const TEXT_EXT_RE = /\.(ts|tsx|js|mjs|cjs|json|yml|yaml|md|html|css|sh|env|example|txt)$/i;
+
+const SECRET_PATTERNS = [
+  { label: "Google API key", re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { label: "OpenRouter API key", re: /\bsk-or-v1-[0-9a-f]{32,}\b/ },
+  { label: "Groq API key", re: /\bgsk_[0-9A-Za-z]{30,}\b/ },
+  { label: "GitHub personal access token", re: /\b(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{30,}\b/ },
+  { label: "GitHub fine-grained PAT", re: /\bgithub_pat_[0-9A-Za-z_]{30,}\b/ },
+  { label: "Private key block", re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
+  { label: "Embedded JWT token", re: /\beyJhbGciOi[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\b/ },
+  { label: "Embedded database credentials", re: /\blibsql:\/\/[^/\s:@]+:[^/\s@]+@/i },
+];
+
+function walkAndScan(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_DIRS.has(entry.name)) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkAndScan(full);
+    } else if (entry.isFile()) {
+      if (SKIP_FILES.has(entry.name)) continue;
+      if (entry.name === ".env" || (entry.name.startsWith(".env.") && entry.name !== ".env.example")) continue;
+      if (!TEXT_EXT_RE.test(entry.name) && entry.name !== ".npmrc" && entry.name !== "Dockerfile") continue;
+      const content = fs.readFileSync(full, "utf8");
+      const rel = path.relative(ROOT, full);
+      for (const { label, re } of SECRET_PATTERNS) {
+        if (re.test(content)) {
+          fail(`${rel}: possible hardcoded ${label} detected`);
+        }
+      }
+    }
+  }
+}
+
+walkAndScan(ROOT);
+
+if (errors.length > 0) {
+  console.error("Security check failed:");
+  for (const err of errors) {
+    console.error(`  - ${err}`);
+  }
+  process.exit(1);
+}
+
+console.log(
+  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, and secret scan all OK."
+);
