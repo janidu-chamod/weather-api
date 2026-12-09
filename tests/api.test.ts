@@ -2307,6 +2307,24 @@ test("Security hardening round 2: fuzzy query limits, non-cacheable 429/errors, 
   assert.equal(fuzzyScore(hugeA, hugeB), 0);
   assert.ok(performance.now() - start < 50);
 
+  // 3b. Crafted max-length input stays cheap (CWE-407): the O(n) overlap
+  // pre-filter must reject gibberish before Levenshtein runs for every place.
+  const gibberish = "zqxjvkw".repeat(15).slice(0, 100);
+  const fuzzyStart = performance.now();
+  for (let i = 0; i < 20; i++) {
+    const matches = resolvePlacesByName(store.allPlaces, gibberish, [
+      "district",
+      "ds_division",
+      "river_basin",
+      "marine_zone",
+    ]);
+    assert.deepEqual(matches, []);
+  }
+  const perCallMs = (performance.now() - fuzzyStart) / 20;
+  assert.ok(perCallMs < 25, `Crafted fuzzy query took ${perCallMs.toFixed(2)}ms per call`);
+  assert.equal(fuzzyScore("zzzzzzzz", "colombo"), 0);
+  assert.ok(fuzzyScore("colomboo", "colombo") >= 80, "Typos must still match");
+
   // 4. Read cache stays strictly bounded (<= 256 entries) even under 350 distinct filter keys
   const cachedStore = await DisasterStore.create(
     {

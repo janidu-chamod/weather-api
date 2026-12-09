@@ -1307,6 +1307,47 @@ function similarityRatio(a: string, b: string): number {
   return ((maxLen - levenshtein(sa, sb)) / maxLen) * 100;
 }
 
+const CHAR_BUCKETS = 36;
+
+function charBucket(code: number): number {
+  if (code >= 97 && code <= 122) return code - 97; // a-z
+  if (code >= 48 && code <= 57) return 26 + (code - 48); // 0-9
+  return -1;
+}
+
+/**
+ * Cheap necessary condition for any alignment scoring >= 50%: at least half of
+ * the shorter string's characters must also be present in the longer string.
+ * This rejects crafted gibberish in O(n) instead of letting Levenshtein run
+ * O(n * m * windows) work for every candidate place.
+ */
+function hasFuzzyOverlap(a: string, b: string): boolean {
+  const counts = new Uint8Array(CHAR_BUCKETS);
+  let lenA = 0;
+  for (let i = 0; i < a.length; i++) {
+    const bucket = charBucket(a.charCodeAt(i));
+    if (bucket >= 0) {
+      counts[bucket] += 1;
+      lenA += 1;
+    }
+  }
+  // Very short inputs are not worth pre-filtering and keep exact behavior.
+  if (lenA < 5) return true;
+  let lenB = 0;
+  let shared = 0;
+  for (let i = 0; i < b.length; i++) {
+    const bucket = charBucket(b.charCodeAt(i));
+    if (bucket < 0) continue;
+    lenB += 1;
+    if (counts[bucket] > 0) {
+      counts[bucket] -= 1;
+      shared += 1;
+    }
+  }
+  const minLen = Math.min(lenA, lenB);
+  return minLen > 0 && shared * 2 >= minLen;
+}
+
 function partialRatio(shorter: string, longer: string): number {
   const a = shorter.length > MAX_FUZZY_INPUT_LEN ? shorter.slice(0, MAX_FUZZY_INPUT_LEN) : shorter;
   const b = longer.length > MAX_FUZZY_INPUT_LEN ? longer.slice(0, MAX_FUZZY_INPUT_LEN) : longer;
@@ -1331,6 +1372,7 @@ export function fuzzyScore(query: string, candidate: string): number {
   const q = query.length > MAX_FUZZY_INPUT_LEN ? query.slice(0, MAX_FUZZY_INPUT_LEN) : query;
   const c = candidate.length > MAX_FUZZY_INPUT_LEN ? candidate.slice(0, MAX_FUZZY_INPUT_LEN) : candidate;
   if (q === c) return 100;
+  if (!hasFuzzyOverlap(q, c)) return 0;
   const base = similarityRatio(q, c);
   const minLen = Math.min(q.length, c.length);
   const maxLen = Math.max(q.length, c.length);
