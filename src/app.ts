@@ -411,6 +411,33 @@ function allowedQueryParamsForPath(pathname: string): readonly string[] | null {
   return null;
 }
 
+// Vercel turns the `:path*` capture in `"source": "/v1/:path*"` into a `path`
+// query parameter on the function destination (e.g. "/v1/alerts/point" arrives
+// as ?path=alerts/point, possibly as repeated segments). Accept it only when it
+// actually describes the request path, so a client cannot use `path` to mint
+// arbitrary cache keys, and reject it when it disagrees with the URL.
+function isInjectedPathParam(value: unknown, requestPath: string): boolean {
+  if (value === undefined) return true;
+  const parts = Array.isArray(value) ? value : [value];
+  if (!parts.every((part) => typeof part === "string")) return false;
+  const joined = parts.join("/").replace(/^\/+|\/+$/g, "");
+  if (!joined) return false;
+  let decodedPath = requestPath;
+  try {
+    decodedPath = decodeURIComponent(requestPath);
+  } catch {
+    // Keep the raw path if it contains an invalid escape
+  }
+  const candidates = new Set<string>();
+  for (const candidate of [requestPath, decodedPath]) {
+    const normalized = candidate.replace(/^\/+|\/+$/g, "").toLowerCase();
+    candidates.add(normalized);
+    candidates.add(normalized.replace(/^v1\//, ""));
+    candidates.add(normalized.replace(/^api\//, ""));
+  }
+  return candidates.has(joined.toLowerCase());
+}
+
 export interface CreateAppOptions {
   frontendDir?: string;
   rateLimitMax?: number;
@@ -500,8 +527,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const allowed = allowedQueryParamsForPath(req.path);
     if (!allowed) return next();
     const allowSet = new Set(allowed);
+    const injectedPathValid = isInjectedPathParam(req.query.path, req.path);
     const unknown = Object.keys(req.query)
-      .filter((name) => !allowSet.has(name))
+      .filter((name) => !allowSet.has(name) && !(name === "path" && injectedPathValid))
       .sort()
       .slice(0, 10)
       .map((name) => name.slice(0, 64));

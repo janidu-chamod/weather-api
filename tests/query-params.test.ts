@@ -80,6 +80,36 @@ test("documented query parameters are still accepted", async () => {
   });
 });
 
+test("the Vercel-injected path capture is accepted only when it matches the URL", async () => {
+  await withServer(async (base) => {
+    // Vercel rewrites /v1/:path* to /api with the capture as ?path=...
+    const accepted = [
+      "/v1/summary?path=summary&lang=si",
+      "/v1/alerts?path=alerts&limit=1",
+      "/v1/alerts/point?path=alerts/point&lat=6.9271&lon=79.8612",
+      "/v1/places/LK1/geometry?path=places/LK1/geometry",
+      "/v1/alerts/point?path=alerts&path=point&lat=6.9271&lon=79.8612",
+    ];
+    for (const url of accepted) {
+      const res = await fetch(`${base}${url}`);
+      assert.notEqual(res.status, 400, `${url} must accept the path capture`);
+    }
+
+    const rejected = [
+      "/v1/summary?path=evil",
+      "/v1/summary?path=alerts",
+      "/v1/summary?path=summary&path=evil",
+      "/v1/summary?path=",
+    ];
+    for (const url of rejected) {
+      const res = await fetch(`${base}${url}`);
+      assert.equal(res.status, 400, `${url} must reject a path capture that does not match`);
+      const body = (await res.json()) as { detail?: string };
+      assert.match(body.detail ?? "", /path/);
+    }
+  });
+});
+
 test("query allow-list matches /openapi.json exactly", async () => {
   await withServer(async (base) => {
     const spec = (await fetch(`${base}/openapi.json`).then((r) => r.json())) as {
