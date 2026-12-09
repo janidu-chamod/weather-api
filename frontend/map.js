@@ -7,6 +7,7 @@ const state = {
   activeTab: "alerts",
   selectedLocationLabel: null,
   selectedQuery: null,
+  selectionRequestSeq: 0,
   currentApiPath: "/v1/alerts?lang=en",
   lastPayload: null,
   map: null,
@@ -279,6 +280,15 @@ function initMap() {
     onEachFeature: (feature, layer) => {
       const p = feature.properties || {};
       const tier = classifyAlertTier(p);
+      // Leaflet's bindPopup stops click propagation to the map, so trigger point selection directly.
+      layer.on("click", (ev) => {
+        if (!ev?.latlng) return;
+        if (ev.originalEvent) {
+          ev.originalEvent._handledByGeoLayer = true;
+        }
+        const { lat, lng } = ev.latlng;
+        queryPoint(lat.toFixed(4), lng.toFixed(4));
+      });
       layer.bindPopup(
         `<div style="font-weight:600;color:#fafafa;margin-bottom:2px;">${esc(p.place)} <span style="font-weight:400;color:#71717a;">(${esc(String(p.admin_level || "").replace(/_/g, " "))})</span></div>` +
           `<div style="color:${tier.stroke};font-size:11.5px;font-weight:600;margin-bottom:4px;">${esc(p.hazard_label || p.hazard)} · ${esc(tier.label)} (${esc(p.native_level || p.severity_label)})</div>` +
@@ -288,10 +298,12 @@ function initMap() {
   }).addTo(state.map);
 
   state.highlightLayer = L.geoJSON([], {
+    interactive: false,
     style: { color: "#38bdf8", weight: 2.5, fillOpacity: 0.14 },
   }).addTo(state.map);
 
   state.map.on("click", async (ev) => {
+    if (ev.originalEvent?._handledByGeoLayer) return;
     const { lat, lng } = ev.latlng;
     await queryPoint(lat.toFixed(4), lng.toFixed(4));
   });
@@ -516,10 +528,12 @@ async function refreshMapAndAlerts() {
 }
 
 async function queryPoint(lat, lon) {
+  const reqSeq = ++state.selectionRequestSeq;
   const banner = document.getElementById("mapBanner");
   const reqPath = `/v1/alerts/point?lat=${lat}&lon=${lon}&lang=${encodeURIComponent(state.lang)}`;
   try {
     const data = await fetchJson(reqPath);
+    if (reqSeq !== state.selectionRequestSeq) return;
     const loc = data.resolved_location || {};
     const isMarine = loc.admin_level === "marine_zone" || (!loc.ds_division && Boolean(loc.marine_zone));
 
@@ -550,6 +564,7 @@ async function queryPoint(lat, lon) {
     if (state.map) {
       if (state.marker) state.map.removeLayer(state.marker);
       state.marker = L.circleMarker([Number(lat), Number(lon)], {
+        interactive: false,
         radius: 6,
         color: "#38bdf8",
         fillColor: "#fafafa",
@@ -559,16 +574,21 @@ async function queryPoint(lat, lon) {
 
       if (pcodeToHighlight) {
         const geom = await fetchJson(`/v1/places/${encodeURIComponent(pcodeToHighlight)}/geometry`);
+        if (reqSeq !== state.selectionRequestSeq) return;
         state.highlightLayer.clearLayers();
         state.highlightLayer.addData(geom);
+      } else if (state.highlightLayer) {
+        state.highlightLayer.clearLayers();
       }
     }
   } catch (err) {
+    if (reqSeq !== state.selectionRequestSeq) return;
     banner.textContent = `Point (${lat}, ${lon}): ${err.message}`;
   }
 }
 
 async function selectPlace(place) {
+  const reqSeq = ++state.selectionRequestSeq;
   const banner = document.getElementById("mapBanner");
   document.getElementById("searchResults").classList.add("hidden");
   document.getElementById("placeSearchInput").value = place.name;
@@ -579,10 +599,12 @@ async function selectPlace(place) {
     if (place.admin_level === "province") {
       reqPath = `/v1/alerts/province?name=${encodeURIComponent(place.name)}&lang=${encodeURIComponent(state.lang)}`;
       data = await fetchJson(reqPath);
+      if (reqSeq !== state.selectionRequestSeq) return;
       state.selectedLocationLabel = `${data.resolved_province.name} Province`;
     } else {
       reqPath = `/v1/alerts/place?name=${encodeURIComponent(place.name)}&lang=${encodeURIComponent(state.lang)}`;
       data = await fetchJson(reqPath);
+      if (reqSeq !== state.selectionRequestSeq) return;
       state.selectedLocationLabel = `${data.resolved_location.name} (${String(data.resolved_location.admin_level).replace(/_/g, " ")})`;
     }
 
@@ -596,12 +618,14 @@ async function selectPlace(place) {
 
     if (state.map && state.highlightLayer) {
       const geom = await fetchJson(`/v1/places/${encodeURIComponent(place.p_code)}/geometry`);
+      if (reqSeq !== state.selectionRequestSeq) return;
       state.highlightLayer.clearLayers();
       state.highlightLayer.addData(geom);
       const bounds = state.highlightLayer.getBounds();
       if (bounds.isValid()) state.map.fitBounds(bounds, { maxZoom: 11, padding: [24, 24] });
     }
   } catch (err) {
+    if (reqSeq !== state.selectionRequestSeq) return;
     banner.textContent = `Could not load alerts for ${place.name}: ${err.message}`;
   }
 }
@@ -616,6 +640,7 @@ async function reloadSelectedQuery() {
 }
 
 function clearSelectionAndReset(resetMapView = false) {
+  state.selectionRequestSeq += 1;
   state.selectedLocationLabel = null;
   state.selectedQuery = null;
   document.getElementById("placeSearchInput").value = "";
@@ -677,34 +702,31 @@ function bindEvents() {
     });
   });
 
+  const resetSelectionAndRefreshAlerts = () => {
+    state.selectionRequestSeq += 1;
+    state.selectedLocationLabel = null;
+    state.selectedQuery = null;
+    refreshMapAndAlerts().catch((err) => {
+      document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
+    });
+  };
+
   document.querySelectorAll(".hazard-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.hazard = btn.dataset.hazard || "";
       updateHazardButtons(state.hazard);
-      state.selectedLocationLabel = null;
-      state.selectedQuery = null;
-      refreshMapAndAlerts().catch((err) => {
-        document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
-      });
+      resetSelectionAndRefreshAlerts();
     });
   });
 
   document.getElementById("severityFilter").addEventListener("change", (e) => {
     state.severity = e.target.value;
-    state.selectedLocationLabel = null;
-    state.selectedQuery = null;
-    refreshMapAndAlerts().catch((err) => {
-      document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
-    });
+    resetSelectionAndRefreshAlerts();
   });
 
   document.getElementById("includeExpiredToggle").addEventListener("change", (e) => {
     state.includeExpired = e.target.checked;
-    state.selectedLocationLabel = null;
-    state.selectedQuery = null;
-    refreshMapAndAlerts().catch((err) => {
-      document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
-    });
+    resetSelectionAndRefreshAlerts();
   });
 
   document.getElementById("resetViewBtn").addEventListener("click", () => {
