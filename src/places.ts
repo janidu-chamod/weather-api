@@ -43,6 +43,9 @@ export const PLACE_ALIASES: Record<string, string[]> = {
   horowupotana: ["horowpathana"],
   horowpothana: ["horowpathana"],
   horowupothana: ["horowpathana"],
+  kabithigollewa: ["kebithigollewa"],
+  kebithigollawa: ["kebithigollewa"],
+  galenbindunuwewa: ["galenbidunuwewa"],
   // Jaffna DS divisions (often cited by their parenthetical town name)
   chankanai: ["valikamamwest"],
   chavakachcheri: ["thenmaradchi"],
@@ -183,6 +186,18 @@ export const PLACE_ALIASES: Record<string, string[]> = {
 // (e.g. "Namaloya" -> Ampara DS division, not the entire Ampara district).
 export const DS_ONLY_ALIASES: Record<string, string[]> = {
   namaloya: ["ampara"],
+  // Major flood gauging stations & flood-driving reservoirs mapped to their host DS division
+  moragaswewa: ["rasnayakapura"],
+  kalawewa: ["ipalogama"],
+  manampitiya: ["thamankaduwa"],
+  thanthirimale: ["mahawilachchiya"],
+  thalgahagoda: ["malimbada"],
+  glencorse: ["seethawaka"],
+  millakanda: ["bulathsinhala"],
+  putupaula: ["kalutara"],
+  peradeniya: ["gangawatakorale"],
+  weragantota: ["mahiyanganaya"],
+  nagalagamstreet: ["colombo"],
 };
 
 export const DS_CAPITAL_ALIASES: Record<string, string[]> = {
@@ -660,6 +675,8 @@ export const RIVER_BASIN_ALIASES: Record<string, string[]> = {
   mahaweliganga: ["mahaweliganga"],
   attanagaluoya: ["attanagaluoya"],
   attanagalluoya: ["attanagaluoya"],
+  aththanagaluoya: ["attanagaluoya"],
+  aththanagalluoya: ["attanagaluoya"],
   attanagallu: ["attanagaluoya"],
   attanagaluoyabasin: ["attanagaluoya"],
   uruwaloya: ["attanagaluoya"],
@@ -667,6 +684,8 @@ export const RIVER_BASIN_ALIASES: Record<string, string[]> = {
   mahaoyabasin: ["mahaoya"],
   deduruoya: ["deduruoya"],
   deduruoyabasin: ["deduruoya"],
+  daduruoya: ["deduruoya"],
+  daduruoyabasin: ["deduruoya"],
   kalaoya: ["kalaoya"],
   kalaoyabasin: ["kalaoya"],
   malwathuoya: ["malwathuoya"],
@@ -683,6 +702,7 @@ export const RIVER_BASIN_ALIASES: Record<string, string[]> = {
   menikganga: ["menikganga"],
   menikriver: ["menikganga"],
   kumbukkanoya: ["kumbukkanoya"],
+  kubukkanoya: ["kumbukkanoya"],
   hedaoya: ["hedaoya"],
   bentharaganga: ["bentharaganga"],
   bentotaganga: ["bentharaganga"],
@@ -699,6 +719,21 @@ export const RIVER_BASIN_ALIASES: Record<string, string[]> = {
   bolgodalake: ["bolgoda"],
 };
 
+export const SUBBASIN_PARENT_BASINS: Record<string, string> = {
+  ambanganga: "mahaweliganga",
+  baduluoya: "mahaweliganga",
+  umaoya: "mahaweliganga",
+  kotmaleoya: "mahaweliganga",
+  kothmaleoya: "mahaweliganga",
+  kudaganga: "kaluganga",
+  maguruganga: "kaluganga",
+  kukuleganga: "kaluganga",
+  gurugodaoya: "kelaniganga",
+  seethawakaganga: "kelaniganga",
+  weoya: "kelaniganga",
+  wakoya: "kelaniganga",
+};
+
 const RIVER_BASIN_PATTERNS: Array<[RegExp, string]> = [
   [/\bkuda\s*ganga\b/i, "kudaganga"],
   [/\bgurugoda\s*oya\b|\bseethawaka\s*ganga\b|\bwe\s*oya\b|\bwak\s*oya\b|\bkehelgamu\s*oya\b|\bmaskeli(?:ya)?\s*oya\b|\bpusselli\s*oya\b/i, "kelaniganga"],
@@ -708,9 +743,9 @@ const RIVER_BASIN_PATTERNS: Array<[RegExp, string]> = [
   [/\bnilwala\b/i, "nilwalaganga"],
   [/\bwalawe\b/i, "walaweganga"],
   [/\bmahaweli\b/i, "mahaweliganga"],
-  [/\battanagall?u\s*oya\b|\buruwal\s*oya\b/i, "attanagaluoya"],
+  [/\ba(?:thth|tt?)anagall?u\s*oya\b|\buruwal\s*oya\b/i, "attanagaluoya"],
   [/\bmaha\s*oya\b/i, "mahaoya"],
-  [/\bdeduru\s*oya\b/i, "deduruoya"],
+  [/\bd[ea]duru\s*oya\b/i, "deduruoya"],
   [/\bkala\s*oya\b/i, "kalaoya"],
   [/\bmalwathu\s*oya\b|\baruvi\s*aru\b/i, "malwathuoya"],
   [/\byan\s*oya\b/i, "yanoya"],
@@ -721,7 +756,7 @@ const RIVER_BASIN_PATTERNS: Array<[RegExp, string]> = [
   [/\bmundeni\s*aru\b/i, "mundeniaru"],
   [/\bkirindi\s*oya\b/i, "kirindioya"],
   [/\bmenik\s*(?:ganga|river)\b/i, "menikganga"],
-  [/\bkumbukkan\s*oya\b/i, "kumbukkanoya"],
+  [/\bkum?bukkan\s*oya\b/i, "kumbukkanoya"],
   [/\bheda\s*oya\b/i, "hedaoya"],
   [/\bbenth?ara\s*ganga\b|\bbentota\s*(?:ganga|river)\b/i, "bentharaganga"],
   [/\bmodaragam\s*aru\b/i, "modaragamaru"],
@@ -740,11 +775,14 @@ export function expandRiverBasinTargets(rawName: string): string[] | null {
     return RIVER_BASIN_ALIASES[norm];
   }
   const matches: string[] = [];
-  // Normalize "Kuda Ganga Sub Basin of Kalu River" so it maps to kudaganga without falsely adding kaluganga
-  const scanText = text.replace(
-    /\bkuda\s*ganga\s+sub[\s-]*basin\s+of\s+kalu\s*(?:river|ganga)\b/gi,
-    "Kuda Ganga"
-  );
+  // Normalize glued DMC filenames (e.g. "forMaha_Oya_Basin") and Kuda Ganga sub-basin phrasing
+  const scanText = text
+    .replace(/[_-]+/g, " ")
+    .replace(/\bfor([A-Z])/g, "for $1")
+    .replace(
+      /\bkuda\s*ganga\s+sub[\s-]*basin\s+of\s+kalu\s*(?:river|ganga)\b/gi,
+      "Kuda Ganga"
+    );
   for (const [re, target] of RIVER_BASIN_PATTERNS) {
     if (re.test(scanText) && !matches.includes(target)) {
       matches.push(target);
@@ -1086,7 +1124,7 @@ export function extractIssuedFromText(rawText: string): string | null {
     if (parsed) return parsed;
   }
   const irrigationMatch = rawText.match(
-    /\bDate\s+(\d{4}[./-]\d{1,2}[./-]\d{1,2})[\s\S]{0,160}?Time\s*[:-]+\s*(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?)/i
+    /\bDate(?:\s*[:-]+\s*|\s+)(\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})[\s\S]{0,160}?\bTime(?:\s*[:-]+\s*|\s+)(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|hrs?|hours?)?|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)|\d{4}\s*(?:hrs?|hours?))/i
   );
   if (irrigationMatch) {
     const parsed = parseReportTimestamp(`${irrigationMatch[1]} ${irrigationMatch[2]}`);

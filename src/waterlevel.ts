@@ -823,7 +823,7 @@ const SUBBASIN_PLACES: Array<{
     label: "Mahaweli Ganga Basin",
   },
   {
-    pattern: /\battanagall?u\s*oya\b/i,
+    pattern: /\ba(?:thth|tt?)anagall?u\s*oya\b/i,
     location_name: "Attanagalu Oya",
     parent_district: null,
     admin_level: "river_basin",
@@ -837,7 +837,7 @@ const SUBBASIN_PLACES: Array<{
     label: "Maha Oya Basin",
   },
   {
-    pattern: /\bdeduru\s*oya\b/i,
+    pattern: /\bd[ea]duru\s*oya\b/i,
     location_name: "Deduru Oya",
     parent_district: null,
     admin_level: "river_basin",
@@ -914,7 +914,7 @@ const SUBBASIN_PLACES: Array<{
     label: "Menik Ganga Basin",
   },
   {
-    pattern: /\bkumbukkan\s*oya\b/i,
+    pattern: /\bkum?bukkan\s*oya\b/i,
     location_name: "Kumbukkan Oya",
     parent_district: null,
     admin_level: "river_basin",

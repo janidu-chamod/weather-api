@@ -41,6 +41,7 @@ import {
   DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
   expandMarineZoneTargets,
+  expandRiverBasinTargets,
   extractIssuedFromText,
   inferBulletinType,
   isIgnorableNonPlaceLocation,
@@ -4228,6 +4229,188 @@ test("sub-basin flood warnings use isolated scope_key and do not supersede main 
   assert.equal(activeAfterWithdrawal.length, 1);
   assert.equal(activeAfterWithdrawal[0].district_name, "Colombo");
 });
+
+test("extractIssuedFromText parses Deduru Oya Date/Time headers without colons", () => {
+  const deduruNo2 = [
+    "My No. DI/Hydro/103(V) Your No. Date 2026.12.08",
+    "Time 11.45 a.m.",
+    "Valid till 11.45 a.m. on 10 of December 2026",
+    "Flood Warning Message : Number 02 Colour – Red",
+  ].join("\n");
+  assert.equal(extractIssuedFromText(deduruNo2), "2026-12-08 06:15:00");
+
+  const deduruNo1 = [
+    "My No. DI/Hydro/103(V) Your No. Date 2026.12.07",
+    "Time 7.00 p.m.",
+    "Valid till 7.00 p.m. on 9 of December 2026",
+  ].join("\n");
+  assert.equal(extractIssuedFromText(deduruNo1), "2026-12-07 13:30:00");
+});
+
+test("expandRiverBasinTargets handles real DMC spelling variants and glued filenames", () => {
+  assert.deepEqual(expandRiverBasinTargets("Daduru Oya Flood Warning"), ["deduruoya"]);
+  assert.deepEqual(expandRiverBasinTargets("Kubukkan Oya Basin"), ["kumbukkanoya"]);
+  assert.deepEqual(expandRiverBasinTargets("Aththanagalu Oya Flood Warning"), ["attanagaluoya"]);
+  assert.deepEqual(
+    expandRiverBasinTargets("Critical_Flood_warning_forMaha_Oya_Basin_2026.pdf"),
+    ["mahaoya"]
+  );
+  assert.deepEqual(expandRiverBasinTargets("Kalu River"), ["kaluganga"]);
+});
+
+test("verifySnippet preserves Yan Oya paraphrased list, Mee Oya cross-district DS list, and Kalu River alias while rejecting hallucinations", () => {
+  const makeBaseItem = (
+    location_name: string,
+    parent_district: string | null,
+    admin_level: "ds_division" | "river_basin",
+    source_snippet: string
+  ) => ({
+    location_name,
+    parent_district,
+    admin_level,
+    hazard: "flood" as const,
+    severity: "low" as const,
+    native_level: "Colour – Amber",
+    reason: "Flood warning.",
+    source_snippet,
+    affected_families: null,
+    affected_persons: null,
+    deaths: null,
+    injured: null,
+    missing: null,
+    houses_fully_damaged: null,
+    houses_partially_damaged: null,
+    safety_centers: null,
+    rainfall_mm: null,
+    water_level_m: null,
+  });
+
+  // 1. Yan Oya: 1-word LLM prefix paraphrase ("Specifically ...") over real verbatim DS list
+  const yanPdf =
+    "In particular, residents of low-lying areas and those travelling through the following Divisional Secretariat Divisions are advised to remain highly vigilant: Kuchchaveli, Padavisripura, Padaviya, Kabithigollewa, Gomarankadawala, Horowpothana, Morawewa, Kahatagasdigiliya, and Galenbindunuwewa, especially in low-lying areas associated with the Yan Oya River.";
+  const yanSnip =
+    "Specifically Kuchchaveli, Padavisripura, Padaviya, Kabithigollewa, Gomarankadawala, Horowpothana, Morawewa, Kahatagasdigiliya, and Galenbindunuwewa";
+
+  const padaviSriPura: PlaceRecord = {
+    p_code: "LK5315",
+    admin_level: "ds_division",
+    name_en: "Padavi Sri Pura",
+    normalized_name: "padavisripura",
+    province_pcode: "LK5",
+    province_name: "Eastern",
+    district_pcode: "LK53",
+    district_name: "Trincomalee",
+    min_lon: 80.7,
+    min_lat: 8.7,
+    max_lon: 80.9,
+    max_lat: 8.9,
+    geometry: makePolygon(80.7, 8.7, 80.9, 8.9),
+  };
+  const kebithigollewa: PlaceRecord = {
+    ...padaviSriPura,
+    p_code: "LK7106",
+    name_en: "Kebithigollewa",
+    normalized_name: "kebithigollewa",
+    province_pcode: "LK7",
+    province_name: "North Central",
+    district_pcode: "LK71",
+    district_name: "Anuradhapura",
+  };
+  const hallucinatedColombo: PlaceRecord = {
+    ...padaviSriPura,
+    p_code: "LK1103",
+    name_en: "Colombo",
+    normalized_name: "colombo",
+    province_pcode: "LK1",
+    province_name: "Western",
+    district_pcode: "LK11",
+    district_name: "Colombo",
+  };
+
+  assert.equal(
+    verifySnippet(yanSnip, yanPdf, {
+      item: makeBaseItem("Padavi Sri Pura", "Trincomalee", "ds_division", yanSnip),
+      place: padaviSriPura,
+    }),
+    "verified"
+  );
+  assert.equal(
+    verifySnippet(yanSnip, yanPdf, {
+      item: makeBaseItem("Kebithigollewa", "Anuradhapura", "ds_division", yanSnip),
+      place: kebithigollewa,
+    }),
+    "verified"
+  );
+  assert.equal(
+    verifySnippet("Specifically Colombo, Padavisripura, Padaviya, Kabithigollewa", yanPdf, {
+      item: makeBaseItem("Colombo", "Colombo", "ds_division", "Specifically Colombo, Padavisripura, Padaviya, Kabithigollewa"),
+      place: hallucinatedColombo,
+    }),
+    "unverified_snippet"
+  );
+
+  // 2. Mee Oya: Kurunegala DS divisions in a multi-DS prose list containing "Puttalam" (DS + district name)
+  const meePdf =
+    "a minor flood situation may arise within the next 24 hours in the low-lying areas of the Mee Oya valley belonging to the Divisional Secretariat divisions of Galgamuwa, Ambanpola, Anamaduwa, Nawagattegama, Mahakumbukkadawala, Karuwalagaswewa, Puttalam, and Vanathavilluwa.";
+  const meeSnip =
+    "Divisional Secretariat divisions of Galgamuwa, Ambanpola, Anamaduwa, Nawagattegama, Mahakumbukkadawala, Karuwalagaswewa, Puttalam, and Vanathavilluwa";
+  const galgamuwa: PlaceRecord = {
+    p_code: "LK6106",
+    admin_level: "ds_division",
+    name_en: "Galgamuwa",
+    normalized_name: "galgamuwa",
+    province_pcode: "LK6",
+    province_name: "North Western",
+    district_pcode: "LK61",
+    district_name: "Kurunegala",
+    min_lon: 80.2,
+    min_lat: 7.9,
+    max_lon: 80.4,
+    max_lat: 8.1,
+    geometry: makePolygon(80.2, 7.9, 80.4, 8.1),
+  };
+  assert.equal(
+    verifySnippet(meeSnip, meePdf, {
+      item: makeBaseItem("Galgamuwa", "Kurunegala", "ds_division", meeSnip),
+      place: galgamuwa,
+    }),
+    "verified"
+  );
+  // Tabular/explicit contradictory district is STILL rejected
+  assert.equal(
+    verifySnippet("Puttalam | Galgamuwa | Level 2", "Puttalam | Galgamuwa | Level 2", {
+      item: makeBaseItem("Galgamuwa", "Kurunegala", "ds_division", "Puttalam | Galgamuwa | Level 2"),
+      place: galgamuwa,
+    }),
+    "unverified_snippet"
+  );
+
+  // 3. River basin alias ("Kalu River" -> "Kalu Ganga")
+  const kaluBasin: PlaceRecord = {
+    p_code: "LK-RIV-KALU",
+    admin_level: "river_basin",
+    name_en: "Kalu Ganga",
+    normalized_name: "kaluganga",
+    province_pcode: "LK-RIV",
+    province_name: "Sri Lanka River Basins",
+    district_pcode: null,
+    district_name: null,
+    min_lon: 79.9,
+    min_lat: 6.4,
+    max_lon: 80.5,
+    max_lat: 6.8,
+    geometry: makePolygon(79.9, 6.4, 80.5, 6.8),
+  };
+  const kaluSnip = "Kuda Ganga Sub Basin of Kalu River";
+  assert.equal(
+    verifySnippet(kaluSnip, kaluSnip, {
+      item: makeBaseItem("Kalu Ganga", null, "river_basin", kaluSnip),
+      place: kaluBasin,
+    }),
+    "verified"
+  );
+});
+
 
 
 

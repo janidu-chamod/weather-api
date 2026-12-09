@@ -1725,3 +1725,320 @@ test("river_basin alerts are included in /v1/alerts district/province filters, /
   });
 });
 
+test("/v1/alerts/place resolves river basins to DS-division flood & water-level alerts, resolves station aliases, and avoids cross-basin leakage", async () => {
+  const issuedSql = sqlUtcOffset(-1);
+  const expiresSql = sqlUtcOffset(47);
+  const seedPlaces: PlaceRecord[] = [
+    {
+      p_code: "LK6",
+      admin_level: "province",
+      name_en: "North Western",
+      normalized_name: "northwestern",
+      province_pcode: "LK6",
+      province_name: "North Western",
+      district_pcode: null,
+      district_name: null,
+      min_lon: 79.7,
+      min_lat: 7.2,
+      max_lon: 80.6,
+      max_lat: 8.3,
+      geometry: makePolygon(79.7, 7.2, 80.6, 8.3),
+    },
+    {
+      p_code: "LK61",
+      admin_level: "district",
+      name_en: "Kurunegala",
+      normalized_name: "kurunegala",
+      province_pcode: "LK6",
+      province_name: "North Western",
+      district_pcode: "LK61",
+      district_name: "Kurunegala",
+      min_lon: 79.9,
+      min_lat: 7.3,
+      max_lon: 80.5,
+      max_lat: 8.1,
+      geometry: makePolygon(79.9, 7.3, 80.5, 8.1),
+    },
+    {
+      p_code: "LK62",
+      admin_level: "district",
+      name_en: "Puttalam",
+      normalized_name: "puttalam",
+      province_pcode: "LK6",
+      province_name: "North Western",
+      district_pcode: "LK62",
+      district_name: "Puttalam",
+      min_lon: 79.7,
+      min_lat: 7.4,
+      max_lon: 80.1,
+      max_lat: 8.3,
+      geometry: makePolygon(79.7, 7.4, 80.1, 8.3),
+    },
+    {
+      p_code: "LK6133",
+      admin_level: "ds_division",
+      name_en: "Wariyapola",
+      normalized_name: "wariyapola",
+      province_pcode: "LK6",
+      province_name: "North Western",
+      district_pcode: "LK61",
+      district_name: "Kurunegala",
+      min_lon: 80.15,
+      min_lat: 7.55,
+      max_lon: 80.32,
+      max_lat: 7.72,
+      geometry: makePolygon(80.15, 7.55, 80.32, 7.72),
+    },
+    {
+      p_code: "LK6124",
+      admin_level: "ds_division",
+      name_en: "Rasnayakapura",
+      normalized_name: "rasnayakapura",
+      province_pcode: "LK6",
+      province_name: "North Western",
+      district_pcode: "LK61",
+      district_name: "Kurunegala",
+      min_lon: 80.0,
+      min_lat: 7.65,
+      max_lon: 80.15,
+      max_lat: 7.8,
+      geometry: makePolygon(80.0, 7.65, 80.15, 7.8),
+    },
+    {
+      p_code: "LK6212",
+      admin_level: "ds_division",
+      name_en: "Karuwalagaswewa",
+      normalized_name: "karuwalagaswewa",
+      province_pcode: "LK6",
+      province_name: "North Western",
+      district_pcode: "LK62",
+      district_name: "Puttalam",
+      min_lon: 79.88,
+      min_lat: 7.95,
+      max_lon: 80.05,
+      max_lat: 8.12,
+      geometry: makePolygon(79.88, 7.95, 80.05, 8.12),
+    },
+    {
+      p_code: "LK-RIV-DEDURU",
+      admin_level: "river_basin",
+      name_en: "Deduru Oya",
+      normalized_name: "deduruoya",
+      province_pcode: "LK-RIV",
+      province_name: "Sri Lanka River Basins",
+      district_pcode: null,
+      district_name: null,
+      min_lon: 79.77,
+      min_lat: 7.33,
+      max_lon: 80.59,
+      max_lat: 7.86,
+      geometry: makePolygon(79.77, 7.33, 80.59, 7.86),
+    },
+    {
+      p_code: "LK-RIV-KALA",
+      admin_level: "river_basin",
+      name_en: "Kala Oya",
+      normalized_name: "kalaoya",
+      province_pcode: "LK-RIV",
+      province_name: "Sri Lanka River Basins",
+      district_pcode: null,
+      district_name: null,
+      min_lon: 79.82,
+      min_lat: 7.9,
+      max_lon: 80.6,
+      max_lat: 8.35,
+      geometry: makePolygon(79.82, 7.9, 80.6, 8.35),
+    },
+    {
+      p_code: "LK-RIV-MI",
+      admin_level: "river_basin",
+      name_en: "Mi Oya",
+      normalized_name: "mioya",
+      province_pcode: "LK-RIV",
+      province_name: "Sri Lanka River Basins",
+      district_pcode: null,
+      district_name: null,
+      min_lon: 79.8,
+      min_lat: 7.85,
+      max_lon: 80.4,
+      max_lat: 8.15,
+      geometry: makePolygon(79.8, 7.85, 80.4, 8.15),
+    },
+  ];
+
+  const store = await DisasterStore.create(
+    {
+      places: seedPlaces,
+      documents: [
+        {
+          id: 1,
+          source_system: "irrigation_flood",
+          bulletin_type: "river_flood_warning",
+          scope_key: "deduruoya",
+          source_url: "https://www.dmc.gov.lk/images/dmcreports/Deduru_Oya_Flood_Warning_-_NO_02.pdf",
+          content_hash: "deduru-no2-hash",
+          issued_at: issuedSql,
+          expires_at: expiresSql,
+          is_superseded: 0,
+          headline_summary: "Major flood warning for Deduru Oya basin.",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+        {
+          id: 2,
+          source_system: "irrigation_hydrology",
+          bulletin_type: "water_level_report",
+          scope_key: null,
+          source_url: "https://www.dmc.gov.lk/images/dmcreports/Water_level_2026.pdf",
+          content_hash: "wl-moragaswewa-hash",
+          issued_at: issuedSql,
+          expires_at: expiresSql,
+          is_superseded: 0,
+          headline_summary: "Water level report: Moragaswewa at Major Flood.",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+        {
+          id: 3,
+          source_system: "irrigation_flood",
+          bulletin_type: "river_flood_warning",
+          scope_key: "kalaoya",
+          source_url: "https://www.dmc.gov.lk/images/dmcreports/Kala_Oya_No_02.pdf",
+          content_hash: "kala-no2-hash",
+          issued_at: issuedSql,
+          expires_at: expiresSql,
+          is_superseded: 0,
+          headline_summary: "Minor flood warning for Kala Oya basin.",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+      ],
+      alerts: [
+        {
+          id: 1,
+          document_id: 1,
+          source_system: "irrigation_flood",
+          admin_level: "ds_division",
+          province_pcode: "LK6",
+          province_name: "North Western",
+          district_pcode: "LK61",
+          district_name: "Kurunegala",
+          ds_pcode: "LK6133",
+          ds_name: "Wariyapola",
+          hazard: "flood",
+          severity: "high",
+          native_level: "Colour – Red",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Deduru Oya major flood warning.",
+          source_snippet: "Wariyapola, Nikaweratiya, Mahawa",
+          verification_status: "verified",
+        },
+        {
+          id: 2,
+          document_id: 2,
+          source_system: "irrigation_hydrology",
+          admin_level: "ds_division",
+          province_pcode: "LK6",
+          province_name: "North Western",
+          district_pcode: "LK61",
+          district_name: "Kurunegala",
+          ds_pcode: "LK6124",
+          ds_name: "Rasnayakapura",
+          hazard: "flood",
+          severity: "high",
+          native_level: "Major Flood",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: 0,
+          water_level_m: 7.03,
+          reason: "Moragaswewa station on Deduru Oya at Major Flood level.",
+          source_snippet: "Deduru Oya | Moragaswewa | m | 4.75 | 6.00 | 7.00 | 7.10 | 7.03 | Major Flood",
+          verification_status: "verified",
+        },
+        {
+          id: 3,
+          document_id: 3,
+          source_system: "irrigation_flood",
+          admin_level: "ds_division",
+          province_pcode: "LK6",
+          province_name: "North Western",
+          district_pcode: "LK62",
+          district_name: "Puttalam",
+          ds_pcode: "LK6212",
+          ds_name: "Karuwalagaswewa",
+          hazard: "flood",
+          severity: "low",
+          native_level: "Colour – Amber",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Kala Oya minor flood warning.",
+          source_snippet: "Rajanganaya, Nochchiyagama, Vanathavilluwa and Karuwalagaswewa",
+          verification_status: "verified",
+        },
+      ],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  await withServer(store, async (base) => {
+    // 1. Deduru Oya AND Daduru Oya alias return both the DS-division warning AND Moragaswewa water-level alert
+    for (const q of ["Deduru Oya", "Daduru Oya"]) {
+      const res = await fetch(`${base}/v1/alerts/place?name=${encodeURIComponent(q)}`).then((r) => r.json());
+      assert.equal(res.resolved_location.p_code, "LK-RIV-DEDURU");
+      assert.equal(res.has_active_warning, true);
+      assert.equal(res.alert_count, 2);
+      assert.ok(res.alerts.every((a: { river_basin: string | null }) => a.river_basin === "Deduru Oya"));
+    }
+
+    // 2. Kala Oya returns Karuwalagaswewa Amber alert with river_basin="Kala Oya"
+    const kalaRes = await fetch(`${base}/v1/alerts/place?name=Kala%20Oya`).then((r) => r.json());
+    assert.equal(kalaRes.resolved_location.p_code, "LK-RIV-KALA");
+    assert.equal(kalaRes.alert_count, 1);
+    assert.equal(kalaRes.alerts[0].ds_division, "Karuwalagaswewa");
+    assert.equal(kalaRes.alerts[0].river_basin, "Kala Oya");
+
+    // 3. Neighboring Mi Oya (whose polygon overlaps Karuwalagaswewa) MUST NOT receive Kala Oya's scoped alert
+    const miRes = await fetch(`${base}/v1/alerts/place?name=Mi%20Oya`).then((r) => r.json());
+    assert.equal(miRes.resolved_location.p_code, "LK-RIV-MI");
+    assert.equal(miRes.alert_count, 0);
+
+    // 4. Station alias Moragaswewa resolves to Rasnayakapura DS division and returns its Major Flood alert
+    const stationRes = await fetch(`${base}/v1/alerts/place?name=Moragaswewa`).then((r) => r.json());
+    assert.equal(stationRes.resolved_location.p_code, "LK6124");
+    assert.equal(stationRes.resolved_location.name, "Rasnayakapura");
+    assert.equal(stationRes.alert_count, 1);
+    assert.equal(stationRes.alerts[0].river_basin, "Deduru Oya");
+
+    // 5. CAP XML preserves DS division name alongside basin name
+    const capXml = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+    assert.match(capXml, /<areaDesc>Wariyapola, Deduru Oya Basin, Kurunegala, North Western<\/areaDesc>/);
+  });
+});
+
+

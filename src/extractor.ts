@@ -21,6 +21,7 @@ import {
   parseReportTimestamp,
   PLACE_ALIASES,
   resolvePlacesByName,
+  RIVER_BASIN_ALIASES,
   sanitizeLocalizedHeadline,
   validityPeriodFromText,
 } from "./places.js";
@@ -641,6 +642,54 @@ function partsCoOccurInWindow(haystack: string, parts: string[], windowChars = 3
   return false;
 }
 
+function partsCoOccurWithAnchor(
+  cleanPdf: string,
+  parts: string[],
+  anchorNeedles: string[],
+  windowChars = 350,
+  minRatio = 0.75
+): boolean {
+  if (parts.length === 0 || anchorNeedles.length === 0) return false;
+  const anchorPositions: number[] = [];
+  for (const needle of anchorNeedles) {
+    if (needle.length < 3) continue;
+    let idx = cleanPdf.indexOf(needle);
+    while (idx !== -1) {
+      anchorPositions.push(idx);
+      if (anchorPositions.length >= 40) break;
+      idx = cleanPdf.indexOf(needle, idx + 1);
+    }
+    if (anchorPositions.length >= 40) break;
+  }
+  if (anchorPositions.length === 0) return false;
+
+  const partPositions = parts.map((part) => {
+    const hits: number[] = [];
+    if (part.length < 3) return hits;
+    let idx = cleanPdf.indexOf(part);
+    while (idx !== -1) {
+      hits.push(idx);
+      if (hits.length >= 40) break;
+      idx = cleanPdf.indexOf(part, idx + 1);
+    }
+    return hits;
+  });
+
+  const requiredCount = Math.max(Math.min(2, parts.length), Math.ceil(parts.length * minRatio));
+  for (const anchorPos of anchorPositions) {
+    const winStart = Math.max(0, anchorPos - windowChars);
+    const winEnd = anchorPos + windowChars;
+    let matchedCount = 0;
+    for (const hits of partPositions) {
+      if (hits.some((p) => p >= winStart && p <= winEnd)) {
+        matchedCount++;
+      }
+    }
+    if (matchedCount >= requiredCount) return true;
+  }
+  return false;
+}
+
 function snippetContainsNumber(snippet: string, value: number, field: string): boolean {
   const escaped = (raw: string) => raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const candidates = new Set<string>();
@@ -726,6 +775,13 @@ function snippetMatchesLocation(
         }
       }
     }
+    if (place.admin_level === "river_basin") {
+      for (const [aliasKey, targets] of Object.entries(RIVER_BASIN_ALIASES)) {
+        if (targets.includes(place.normalized_name)) {
+          candidates.add(aliasKey);
+        }
+      }
+    }
     // Marine stretches like "Puttalam to Colombo" may appear as "Puttalam to Hambantota via Colombo"
     if (place.admin_level === "marine_zone") {
       const endpoints = place.name_en
@@ -759,11 +815,30 @@ function hasContradictoryDistrict(cleanSnip: string, place?: PlaceRecord): boole
   if (cleanSnip.includes(expected) || normalizeName(cleanSnip).includes(normalizeName(expected))) {
     return false;
   }
+  // Multi-DS prose lists (e.g. "Divisional Secretariat divisions of Galgamuwa, Ambanpola, ..., Puttalam, and Vanathavilluwa")
+  // routinely span two districts and list a district-capital DS name like "Puttalam" alongside peer DS divisions.
+  // In those lists, only reject if another district is explicitly qualified as a district ("Puttalam District").
+  const commaCount = (cleanSnip.match(/,/g) || []).length;
+  const isMultiDsProseList =
+    !cleanSnip.includes("|") &&
+    (/\b(?:divisional\s+secretariat|d\/?s\s+divisions?)\b/i.test(cleanSnip) || commaCount >= 2);
+
   // If snippet explicitly names a different Sri Lankan district (and not the DS division itself), reject mismatch
   const placeLower = place.name_en.toLowerCase();
   for (const dist of SL_DISTRICT_NAMES) {
     if (dist === expected || dist === placeLower) continue;
-    if (new RegExp(`\\b${dist.replace(/\s+/g, "\\s+")}\\b`, "i").test(cleanSnip)) {
+    const distPattern = dist.replace(/\s+/g, "\\s+");
+    if (isMultiDsProseList) {
+      if (
+        new RegExp(`\\b${distPattern}\\s+district\\b|\\bdistrict(?:\\s+of)?\\s*[:-]?\\s*${distPattern}\\b`, "i").test(
+          cleanSnip
+        )
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (new RegExp(`\\b${distPattern}\\b`, "i").test(cleanSnip)) {
       return true;
     }
   }
@@ -831,6 +906,47 @@ export function verifySnippet(
       .filter((w) => w.length >= 4);
     if (words.length >= 2 && partsCoOccurInWindow(cleanPdf, words, 350)) {
       matchedInPdf = true;
+    } else if (words.length >= 3 && context) {
+      // Tolerate minor 1-word LLM paraphrase prefixes (e.g. "Specifically Kuchchaveli, Padavisripura, ...")
+      // only when the target location itself literally occurs in the same 350-char PDF window alongside >=75% of snippet words.
+      const anchorNeedles = new Set<string>();
+      const canonTargets = new Set<string>();
+      const addAnchor = (raw: string | null | undefined) => {
+        if (!raw) return;
+        const lower = raw.trim().toLowerCase();
+        if (lower.length >= 4) anchorNeedles.add(lower);
+        const norm = normalizeName(raw);
+        if (norm.length >= 4) {
+          anchorNeedles.add(norm);
+          const canon = canonicalizeSlSpelling(norm);
+          if (canon.length >= 4) canonTargets.add(canon);
+        }
+      };
+      addAnchor(context.item.location_name);
+      addAnchor(context.place?.name_en);
+      addAnchor(context.place?.normalized_name);
+      if (context.place) {
+        for (const [aliasKey, targets] of Object.entries(PLACE_ALIASES)) {
+          if (targets.includes(context.place.normalized_name) && aliasKey.length >= 4) {
+            anchorNeedles.add(aliasKey);
+          }
+        }
+        if (context.place.admin_level === "river_basin") {
+          for (const [aliasKey, targets] of Object.entries(RIVER_BASIN_ALIASES)) {
+            if (targets.includes(context.place.normalized_name) && aliasKey.length >= 4) {
+              anchorNeedles.add(aliasKey);
+            }
+          }
+        }
+      }
+      for (const word of words) {
+        if (canonTargets.has(canonicalizeSlSpelling(word))) {
+          anchorNeedles.add(word);
+        }
+      }
+      if (partsCoOccurWithAnchor(cleanPdf, words, [...anchorNeedles], 350, 0.75)) {
+        matchedInPdf = true;
+      }
     }
   }
 

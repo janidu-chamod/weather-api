@@ -221,6 +221,7 @@ export interface JoinedAlert extends AlertRecord {
   issued_at: string;
   expires_at: string | null;
   bulletin_type: string;
+  scope_key?: string | null;
   headline_summary: string | null;
   headline_summary_si: string | null;
   headline_summary_ta: string | null;

@@ -10,7 +10,9 @@ import {
   type Transaction,
 } from "@libsql/client";
 import {
+  expandRiverBasinTargets,
   HAZARD_LABELS,
+  normalizeName,
   sanitizeLocalizedHeadline,
   SEVERITY_LABELS,
   SL_OFFSET_MINUTES,
@@ -71,6 +73,73 @@ export function getDefaultTtlHours(sourceSystem?: string | null, bulletinType?: 
     return DEFAULT_HYDROLOGY_TTL_HOURS;
   }
   return DEFAULT_ALERT_TTL_HOURS;
+}
+
+const SUBBASIN_DISPLAY_NAMES: Record<string, string> = {
+  ambanganga: "Amban Ganga",
+  baduluoya: "Badulu Oya",
+  umaoya: "Uma Oya",
+  kotmaleoya: "Kotmale Oya",
+  kothmaleoya: "Kotmale Oya",
+  maguruganga: "Maguru Ganga",
+  kukuleganga: "Kukule Ganga",
+};
+
+export function extractAlertBasinSlugs(
+  row: Pick<
+    JoinedAlert,
+    "admin_level" | "ds_pcode" | "ds_name" | "bulletin_type" | "scope_key" | "source_snippet" | "reason"
+  >,
+  placeLookup?: Map<string, PlaceRecord> | ((pCode: string) => PlaceRecord | undefined)
+): string[] {
+  const slugs = new Set<string>();
+  if (row.admin_level === "river_basin") {
+    const place = row.ds_pcode
+      ? typeof placeLookup === "function"
+        ? placeLookup(row.ds_pcode)
+        : placeLookup?.get(row.ds_pcode)
+      : undefined;
+    const slug = place?.normalized_name || normalizeName(row.ds_name || "");
+    if (slug) slugs.add(slug);
+    return [...slugs];
+  }
+
+  const isIrrigationBulletin =
+    row.bulletin_type === "river_flood_warning" ||
+    row.bulletin_type === "river_flood_withdrawal" ||
+    row.bulletin_type === "water_level_report";
+  if (!isIrrigationBulletin) {
+    return [];
+  }
+
+  if (row.scope_key) {
+    for (const part of row.scope_key.split(",")) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const expanded = expandRiverBasinTargets(cleaned);
+      if (expanded?.length) {
+        for (const t of expanded) slugs.add(t);
+      } else {
+        const norm = normalizeName(cleaned);
+        if (norm) slugs.add(norm);
+      }
+    }
+  }
+
+  if (slugs.size === 0 && row.bulletin_type === "water_level_report") {
+    const snippetLead = (row.source_snippet || "").split("|")[0]?.trim() || "";
+    const fromLead = snippetLead ? expandRiverBasinTargets(snippetLead) : null;
+    if (fromLead?.length) {
+      for (const t of fromLead) slugs.add(t);
+    } else if (row.reason) {
+      const fromReason = expandRiverBasinTargets(row.reason);
+      if (fromReason?.length) {
+        for (const t of fromReason) slugs.add(t);
+      }
+    }
+  }
+
+  return [...slugs];
 }
 
 export function toIsoUtc(ts: string | null | undefined): string | null {
@@ -1237,9 +1306,21 @@ export class DisasterStore {
       const marinePlaceName = isMarine
         ? r.ds_name || this.placesByPcode.get(r.ds_pcode || "")?.name_en || r.province_name
         : null;
-      const riverBasinPlaceName = isRiverBasin
+      const riverBasinsByNorm = new Map(this.riverBasins.map((b) => [b.normalized_name, b.name_en]));
+      let riverBasinPlaceName = isRiverBasin
         ? r.ds_name || this.placesByPcode.get(r.ds_pcode || "")?.name_en || r.province_name
         : null;
+      if (!riverBasinPlaceName) {
+        const inferredSlugs = extractAlertBasinSlugs(r, this.placesByPcode);
+        if (inferredSlugs.length > 0) {
+          const names = inferredSlugs
+            .map((slug) => riverBasinsByNorm.get(slug) || SUBBASIN_DISPLAY_NAMES[slug] || null)
+            .filter((name): name is string => Boolean(name));
+          if (names.length > 0) {
+            riverBasinPlaceName = [...new Set(names)].join(", ");
+          }
+        }
+      }
       const placeName =
         r.admin_level === "ds_division"
           ? r.ds_name
@@ -1385,6 +1466,7 @@ export class DisasterStore {
           d.issued_at AS issued_at,
           d.expires_at AS expires_at,
           COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
+          d.scope_key AS scope_key,
           d.headline_summary AS headline_summary,
           d.headline_summary_si AS headline_summary_si,
           d.headline_summary_ta AS headline_summary_ta,

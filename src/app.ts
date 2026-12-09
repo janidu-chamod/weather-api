@@ -19,8 +19,9 @@ import {
   pointInGeometry,
   resolvePlacesByName,
   sanitizeLocalizedHeadline,
+  SUBBASIN_PARENT_BASINS,
 } from "./places.js";
-import { DisasterStore, toIsoSlst } from "./store.js";
+import { DisasterStore, extractAlertBasinSlugs, toIsoSlst } from "./store.js";
 import {
   SourceSystemSchema,
   type Lang,
@@ -1664,20 +1665,43 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       }
 
       for (const a of activeAlerts) {
-        const matches =
-          place.admin_level === "marine_zone"
-            ? (a.admin_level === "marine_zone" && a.ds_pcode === place.p_code) ||
-              (a.admin_level === "province" && a.province_pcode === place.province_pcode)
-            : place.admin_level === "river_basin"
-              ? a.admin_level === "river_basin" && a.ds_pcode === place.p_code
-              : place.admin_level === "district"
-                ? a.district_pcode === place.p_code ||
-                  (a.admin_level === "river_basin" && overlappingBasinPcodes.has(a.ds_pcode || "")) ||
-                  (a.admin_level === "province" && a.province_pcode === place.province_pcode)
-                : a.ds_pcode === place.p_code ||
-                  (a.admin_level === "river_basin" && overlappingBasinPcodes.has(a.ds_pcode || "")) ||
-                  (a.admin_level === "district" && a.district_pcode === place.district_pcode) ||
-                  (a.admin_level === "province" && a.province_pcode === place.province_pcode);
+        let matches = false;
+        if (place.admin_level === "marine_zone") {
+          matches =
+            (a.admin_level === "marine_zone" && a.ds_pcode === place.p_code) ||
+            (a.admin_level === "province" && a.province_pcode === place.province_pcode);
+        } else if (place.admin_level === "river_basin") {
+          if (a.admin_level === "river_basin" && a.ds_pcode === place.p_code) {
+            matches = true;
+          } else if (
+            a.bulletin_type === "river_flood_warning" ||
+            a.bulletin_type === "river_flood_withdrawal" ||
+            a.bulletin_type === "water_level_report"
+          ) {
+            const alertBasins = extractAlertBasinSlugs(a, (pCode) => store.getPlaceByPcode(pCode));
+            if (alertBasins.length > 0) {
+              matches = alertBasins.some(
+                (slug) =>
+                  slug === place.normalized_name ||
+                  SUBBASIN_PARENT_BASINS[slug] === place.normalized_name
+              );
+            } else if (a.hazard === "flood" && a.ds_pcode) {
+              const alertPlace = store.getPlaceByPcode(a.ds_pcode);
+              matches = Boolean(alertPlace && placesOverlap(alertPlace, place));
+            }
+          }
+        } else if (place.admin_level === "district") {
+          matches =
+            a.district_pcode === place.p_code ||
+            (a.admin_level === "river_basin" && overlappingBasinPcodes.has(a.ds_pcode || "")) ||
+            (a.admin_level === "province" && a.province_pcode === place.province_pcode);
+        } else {
+          matches =
+            a.ds_pcode === place.p_code ||
+            (a.admin_level === "river_basin" && overlappingBasinPcodes.has(a.ds_pcode || "")) ||
+            (a.admin_level === "district" && a.district_pcode === place.district_pcode) ||
+            (a.admin_level === "province" && a.province_pcode === place.province_pcode);
+        }
 
         if (matches && !seenIds.has(a.id)) {
           seenIds.add(a.id);
@@ -1880,7 +1904,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           : "";
         const webTag = item.source_url ? `<web>${xmlEscape(item.source_url)}</web>` : "";
         const areaDesc = [
-          item.river_basin || item.marine_zone || item.ds_division,
+          item.ds_division || item.river_basin || item.marine_zone,
+          item.ds_division && item.river_basin ? `${item.river_basin} Basin` : null,
           item.district,
           item.province,
         ]
