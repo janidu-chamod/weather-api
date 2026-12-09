@@ -343,30 +343,38 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return res.type("image/png").sendFile(iconFile);
   });
 
-  app.get("/openapi.json", (_req: Request, res: Response) => {
+  app.get("/openapi.json", (req: Request, res: Response) => {
+    const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const forwardedHost = req.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const host = forwardedHost || req.get("host");
+    const proto = forwardedProto || req.protocol || "https";
+    const serverUrl = host ? `${proto}://${host}` : "/";
+
     const langParam = {
       name: "lang",
       in: "query",
       schema: { type: "string", enum: ["en", "si", "ta"], default: "en" },
-      description: "Response language for hazard labels, severity labels, and localized summaries (English, Sinhala, Tamil).",
+      description:
+        "Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.",
     };
     const includeGeoParam = {
       name: "include_geo",
       in: "query",
       schema: { type: "boolean", default: false },
-      description: "Include GeoJSON boundary geometry on each alert item.",
+      description: "Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.",
     };
     const includeExpiredParam = {
       name: "include_expired",
       in: "query",
       schema: { type: "boolean", default: false },
-      description: "Include alerts from expired bulletins.",
+      description: "Include alerts from expired bulletins (hidden by default).",
     };
     const includeUnverifiedParam = {
       name: "include_unverified",
       in: "query",
       schema: { type: "boolean", default: false },
-      description: "Include alerts whose source snippet could not be strictly verified against the PDF.",
+      description:
+        "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default.",
     };
     const hazardEnum = [
       "flood",
@@ -386,16 +394,118 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "irrigation_flood",
       "meteo_tsunami",
     ];
+    const bulletinTypeEnum = [
+      "sitrep",
+      "drought_sitrep",
+      "landslide_ew",
+      "general_forecast",
+      "heavy_rain_advisory",
+      "thunderstorm_advisory",
+      "marine_advisory",
+      "water_level_report",
+      "river_flood_warning",
+      "river_flood_withdrawal",
+      "tsunami_advisory",
+      "advisory",
+    ];
     const adminLevelEnum = ["province", "district", "ds_division", "marine_zone", "river_basin"];
+
+    const errorRef = (description: string, exampleDetail: string) => ({
+      description,
+      content: {
+        "application/json": {
+          schema: { $ref: "#/components/schemas/ErrorDetail" },
+          example: { detail: exampleDetail },
+        },
+      },
+    });
+    const notModifiedResponse = {
+      description: "Not Modified — `If-None-Match` matched the current response `ETag`.",
+    };
+    const internalErrorResponse = errorRef(
+      "Unexpected server or database error.",
+      "Internal server error."
+    );
+
+    const apiDescription = [
+      "Spatial REST API, GeoJSON layers, and OASIS CAP 1.2 XML feed aggregating public Sri Lanka **DMC**, **NBRO**, **Department of Meteorology**, and **Irrigation Department** advisories with trilingual (`en` / `si` / `ta`) support.",
+      "",
+      "> **Unofficial Feed & Life-Safety Disclaimer:** This API is an **unofficial automated extraction** from public Sri Lankan government PDF bulletins. It is **not** an official government alert channel and must **not** be used as the sole basis for life-safety or evacuation decisions. Always confirm active warnings directly with the Disaster Management Centre (DMC — 117), NBRO, Department of Meteorology, or Irrigation Department. Every alert includes `source_url` pointing to the original PDF, and `/v1/alerts/cap` emits `<status>Draft</status>`.",
+      "",
+      "## Access, CORS & Caching",
+      "",
+      "- **Authentication:** None required — public read-only API (`GET`, `OPTIONS`).",
+      "- **CORS:** Wildcard enabled (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile WebViews.",
+      "- **Cache headers:**",
+      "  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=60`",
+      "  - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)",
+      "  - `/health`: `Cache-Control: no-store`",
+      "- **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.",
+      "",
+      "## Error Codes & Response Format",
+      "",
+      "All error responses use a uniform JSON envelope: `{ \"detail\": \"Human-readable error reason\" }`.",
+      "",
+      "| Status | Meaning | Typical Causes |",
+      "| :--- | :--- | :--- |",
+      "| `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |",
+      "| `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |",
+      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` shorter than 2 chars, missing `q`, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter. |",
+      "| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS divisions and marine zones. |",
+      "| `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |",
+      "| `500` | **Internal Server Error** | Unexpected server or database error. |",
+      "",
+      "## Data Model & Domain Semantics",
+      "",
+      "- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).",
+      "- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: \"river_basin\"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.",
+      "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.",
+      "- **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: \"verified\"` alerts are returned by default; pass `include_unverified=true` to inspect unverified rows.",
+      "- **Feed health (`meta.data_status`):** Every major response includes `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at` / `last_success_at` / `last_error`. If `data_status === \"degraded\"`, at least one upstream government portal recently failed to sync—surface a subtle partial-data notice in your UI.",
+      "- **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (with automatic English fallback). Canonical identifiers (`place`, `district`, `province`, `reason`, `native_level`) stay in English.",
+      "",
+      "## Usage Patterns",
+      "",
+      "### 1. Check active alerts for a user's GPS location",
+      "```bash",
+      "curl \"/v1/alerts/point?lat=6.9271&lon=79.8612&lang=si\"",
+      "```",
+      "Check `has_active_warning`, inspect `resolved_location` (returns DS Division + overlapping `river_basins` on land, or `admin_level: \"marine_zone\"` with `covering_zones` offshore), and render `alerts` sorted by severity.",
+      "",
+      "### 2. Poll efficiently with `ETag` and `/v1/events`",
+      "```bash",
+      "# Save the ETag header from the first request, then revalidate:",
+      "curl -i -H 'If-None-Match: W/\"a1b2c3d4e5f60718\"' \"/v1/alerts?severity=high\"",
+      "# Or track incremental state changes (new / escalated / deescalated / cleared):",
+      "curl \"/v1/events?limit=50\"",
+      "```",
+      "",
+      "### 3. Render a live hazard map (Leaflet / Mapbox / QGIS)",
+      "```bash",
+      "curl \"/v1/alerts/geojson?lang=en\"",
+      "```",
+      "Load directly as a GeoJSON `FeatureCollection`. Style polygons using `feature.properties.severity` and `feature.properties.native_level`, and link popups to `feature.properties.source_url`.",
+      "",
+      "### 4. Consume OASIS CAP 1.2 XML",
+      "```bash",
+      "curl \"/v1/alerts/cap?severity=high\"",
+      "```",
+      "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks.",
+    ].join("\n");
 
     res.json({
       openapi: "3.0.3",
       info: {
         title: "Sri Lanka Disaster & Weather Alerts API",
         version: "2.0.0",
-        description:
-          "Spatial REST API, GeoJSON layers, and OASIS CAP 1.2 XML feed aggregating official Sri Lanka DMC, NBRO, Department of Meteorology, and Irrigation Department advisories with trilingual (EN/SI/TA) support.",
+        description: apiDescription,
       },
+      servers: [
+        {
+          url: serverUrl,
+          description: "Current API origin",
+        },
+      ],
       tags: [
         { name: "Alerts", description: "Spatial point-in-polygon, place/province lookup, filtered lists, GeoJSON, and CAP 1.2 XML feeds" },
         { name: "Summary & Events", description: "National impact KPIs, hazard breakdowns, and alert state transitions" },
@@ -409,6 +519,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           AlertMetrics: {
             type: "object",
             additionalProperties: false,
+            description: "Sparse numeric impact and hydrological metrics extracted from the bulletin; only non-null fields are present.",
             properties: {
               affected_families: { type: "integer", example: 42 },
               affected_persons: { type: "integer", example: 168 },
@@ -428,24 +539,59 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               id: { type: "integer", example: 1042 },
               place: { type: "string", example: "Meegahakiula" },
               admin_level: { type: "string", enum: adminLevelEnum, example: "ds_division" },
-              marine_zone: { type: "string", nullable: true, example: null },
-              river_basin: { type: "string", nullable: true, example: null },
+              marine_zone: {
+                type: "string",
+                nullable: true,
+                description: "Marine zone name when `admin_level` is `marine_zone`; otherwise `null`.",
+                example: null,
+              },
+              river_basin: {
+                type: "string",
+                nullable: true,
+                description:
+                  "River basin name(s) associated with the alert (e.g. `Kala Oya`, `Deduru Oya`, `Kelani Ganga`). Populated on `river_basin` alerts as well as DS-division river flood warnings and gauging-station water-level alerts.",
+                example: null,
+              },
               ds_division: { type: "string", nullable: true, example: "Meegahakiula" },
               district: { type: "string", nullable: true, example: "Badulla" },
               province: { type: "string", example: "Uva" },
               hazard: { type: "string", enum: hazardEnum, example: "landslide" },
-              hazard_label: { type: "string", example: "Landslide" },
-              severity: { type: "string", enum: ["high", "low"], example: "high" },
-              severity_label: { type: "string", example: "High" },
-              native_level: { type: "string", nullable: true, example: "Level 2 (Amber)" },
+              hazard_label: { type: "string", description: "Localized hazard label based on `lang`.", example: "Landslide" },
+              severity: {
+                type: "string",
+                enum: ["high", "low"],
+                description: "Normalized binary severity (`high` | `low`). Use `native_level` for 3-tier Red/Amber/Yellow UI styling.",
+                example: "high",
+              },
+              severity_label: { type: "string", description: "Localized severity label based on `lang`.", example: "High" },
+              native_level: {
+                type: "string",
+                nullable: true,
+                description: "Original agency-native tier (e.g. `Level 3 (Red)`, `Level 2 (Amber)`, `Colour – Red`, `Major Flood`, `Minor Flood`, `Alert`).",
+                example: "Level 2 (Amber)",
+              },
               reason: { type: "string", example: "Be ready to evacuate if rainfall continues." },
               metrics: { $ref: "#/components/schemas/AlertMetrics" },
               source_system: { type: "string", enum: sourceEnum, example: "nbro_landslide" },
-              bulletin_type: { type: "string", example: "landslide_ew" },
-              headline_summary: { type: "string", nullable: true, example: "NBRO landslide early warning issued for Badulla and Kandy districts." },
+              bulletin_type: {
+                type: "string",
+                description: `Document classification (${bulletinTypeEnum.map((b) => `\`${b}\``).join(", ")}, or \`general\`).`,
+                example: "landslide_ew",
+              },
+              headline_summary: {
+                type: "string",
+                nullable: true,
+                description: "Bulletin headline localized to `lang` (`en`/`si`/`ta`) with automatic English fallback.",
+                example: "NBRO landslide early warning issued for Badulla and Kandy districts.",
+              },
               source_url: { type: "string", nullable: true, example: "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf" },
               source_snippet: { type: "string", nullable: true, example: "Badulla District - Meegahakiula DS Division - Level 2 (Amber)" },
-              verification_status: { type: "string", example: "verified" },
+              verification_status: {
+                type: "string",
+                enum: ["verified", "unverified_snippet"],
+                description: "Whether `source_snippet` was strictly verified against the extracted PDF text.",
+                example: "verified",
+              },
               issued_at: {
                 type: "string",
                 format: "date-time",
@@ -459,12 +605,22 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: "ISO-8601 expiry timestamp in Sri Lanka Standard Time (Asia/Colombo, +05:30).",
                 example: "2026-12-08T12:00:00+05:30",
               },
+              geometry: {
+                type: "object",
+                nullable: true,
+                description: "GeoJSON Polygon or MultiPolygon boundary. Present only when `include_geo=true`.",
+              },
             },
           },
           DatasetMeta: {
             type: "object",
             properties: {
-              data_status: { type: "string", enum: ["live", "degraded", "seeded_or_local"], example: "live" },
+              data_status: {
+                type: "string",
+                enum: ["live", "degraded", "seeded_or_local"],
+                description: "`live` when all tracked portals synced cleanly, `degraded` if one or more feeds failed recently, or `seeded_or_local` on local seed snapshots.",
+                example: "live",
+              },
               sources: {
                 type: "object",
                 additionalProperties: {
@@ -477,6 +633,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   },
                 },
               },
+            },
+          },
+          SingleAlertResponse: {
+            type: "object",
+            properties: {
+              alert: { $ref: "#/components/schemas/AlertItem" },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
             },
           },
           AlertsListResponse: {
@@ -524,6 +687,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               meta: { $ref: "#/components/schemas/DatasetMeta" },
             },
           },
+          PlaceRef: {
+            type: "object",
+            properties: {
+              p_code: { type: "string", example: "LK-RIV-KELANI" },
+              name: { type: "string", example: "Kelani Ganga" },
+            },
+          },
+          ResolvedPlaceSummary: {
+            type: "object",
+            properties: {
+              name: { type: "string", example: "Badulla" },
+              admin_level: { type: "string", enum: adminLevelEnum, example: "district" },
+              p_code: { type: "string", example: "LK81" },
+              district: { type: "string", nullable: true, example: "Badulla" },
+              province: { type: "string", example: "Uva" },
+            },
+          },
           PointAlertsResponse: {
             type: "object",
             properties: {
@@ -537,23 +717,33 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
               resolved_location: {
                 type: "object",
+                description:
+                  "Resolved land DS Division (with optional `river_basins`) or offshore Marine Zone (`admin_level: \"marine_zone\"`, `marine_zone`, `marine_pcode`, `p_code`, `covering_zones`).",
                 properties: {
+                  admin_level: {
+                    type: "string",
+                    enum: ["marine_zone"],
+                    description: "Present (`\"marine_zone\"`) when coordinates resolve to offshore waters.",
+                    example: "marine_zone",
+                  },
                   ds_division: { type: "string", nullable: true, example: "Colombo" },
                   ds_pcode: { type: "string", nullable: true, example: "LK1103" },
                   district: { type: "string", nullable: true, example: "Colombo" },
                   district_pcode: { type: "string", nullable: true, example: "LK11" },
                   province: { type: "string", example: "Western" },
                   province_pcode: { type: "string", example: "LK1" },
-                  marine_zone: { type: "string", nullable: true },
+                  marine_zone: { type: "string", nullable: true, example: null },
+                  marine_pcode: { type: "string", nullable: true, example: null },
+                  p_code: { type: "string", nullable: true, description: "Present for marine zone matches.", example: null },
                   river_basins: {
                     type: "array",
-                    items: {
-                      type: "object",
-                      properties: {
-                        p_code: { type: "string", example: "LK-RIV-KELANI" },
-                        name: { type: "string", example: "Kelani Ganga" },
-                      },
-                    },
+                    description: "Overlapping Sri Lankan river basins for land coordinates (omitted if none).",
+                    items: { $ref: "#/components/schemas/PlaceRef" },
+                  },
+                  covering_zones: {
+                    type: "array",
+                    description: "All covering marine zones for offshore coordinates (omitted on land).",
+                    items: { $ref: "#/components/schemas/PlaceRef" },
                   },
                 },
               },
@@ -561,6 +751,90 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               alert_count: { type: "integer", example: 2 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          PlaceAlertsResponse: {
+            type: "object",
+            properties: {
+              query: {
+                type: "object",
+                properties: {
+                  type: { type: "string", example: "place" },
+                  name: { type: "string", example: "Kala Oya" },
+                },
+              },
+              resolved_location: { $ref: "#/components/schemas/ResolvedPlaceSummary" },
+              resolved_locations: {
+                type: "array",
+                description: "Included when the query matches multiple places (e.g. a District and DS Division with the same name).",
+                items: { $ref: "#/components/schemas/ResolvedPlaceSummary" },
+              },
+              has_active_warning: { type: "boolean", example: true },
+              alert_count: { type: "integer", example: 3 },
+              alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          ProvinceAlertsResponse: {
+            type: "object",
+            properties: {
+              query: {
+                type: "object",
+                properties: {
+                  type: { type: "string", example: "province" },
+                  name: { type: "string", example: "Uva" },
+                },
+              },
+              resolved_province: {
+                type: "object",
+                properties: {
+                  name: { type: "string", example: "Uva" },
+                  p_code: { type: "string", example: "LK8" },
+                },
+              },
+              has_active_warning: { type: "boolean", example: true },
+              alert_count: { type: "integer", example: 8 },
+              alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          PlaceSearchResponse: {
+            type: "object",
+            properties: {
+              query: { type: "string", example: "Kandy" },
+              results: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    p_code: { type: "string", example: "LK21" },
+                    name: { type: "string", example: "Kandy" },
+                    admin_level: { type: "string", enum: adminLevelEnum, example: "district" },
+                    district: { type: "string", nullable: true, example: "Kandy" },
+                    province: { type: "string", example: "Central" },
+                  },
+                },
+              },
+            },
+          },
+          PlaceGeometryFeature: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["Feature"], example: "Feature" },
+              properties: {
+                type: "object",
+                properties: {
+                  p_code: { type: "string", example: "LK81" },
+                  name: { type: "string", example: "Badulla" },
+                  admin_level: { type: "string", enum: adminLevelEnum, example: "district" },
+                  district: { type: "string", nullable: true, example: "Badulla" },
+                  province: { type: "string", example: "Uva" },
+                },
+              },
+              geometry: {
+                type: "object",
+                description: "GeoJSON Polygon or MultiPolygon geometry.",
+              },
             },
           },
           DocumentItem: {
@@ -763,12 +1037,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 items: {
                   type: "object",
                   properties: {
-                    type: { type: "string", enum: ["Feature"] },
-                    geometry: { type: "object" },
+                    type: { type: "string", enum: ["Feature"], example: "Feature" },
+                    id: { type: "integer", example: 1042 },
+                    geometry: { type: "object", description: "GeoJSON Polygon or MultiPolygon boundary." },
                     properties: { $ref: "#/components/schemas/AlertItem" },
                   },
                 },
               },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
             },
           },
           HealthResponse: {
@@ -782,8 +1058,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           },
           ErrorDetail: {
             type: "object",
+            required: ["detail"],
             properties: {
-              detail: { type: "string" },
+              detail: { type: "string", example: "Invalid 'lang' value 'fr'. Allowed values: en, si, ta." },
             },
           },
         },
@@ -793,11 +1070,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Health"],
             summary: "Service & dataset health check",
+            description: "Returns liveness status and live dataset counters. Served with `Cache-Control: no-store`.",
             responses: {
               "200": {
                 description: "Service health and active alert counts",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/HealthResponse" } } },
               },
+              "500": internalErrorResponse,
             },
           },
         },
@@ -805,29 +1084,41 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Filter active or historical disaster alerts with optional pagination",
+            description:
+              "Returns active, verified alerts matching any combination of hazard, severity, source, bulletin type, administrative level, location (`district`, `province`, `p_code`), or `since` timestamp. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
-              { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
+              {
+                name: "severity",
+                in: "query",
+                schema: { type: "string", enum: ["high", "low"] },
+                description: "Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.",
+              },
               { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
-              { name: "bulletin_type", in: "query", schema: { type: "string" } },
+              {
+                name: "bulletin_type",
+                in: "query",
+                schema: { type: "string", enum: bulletinTypeEnum },
+                description: "Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).",
+              },
               { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               {
                 name: "district",
                 in: "query",
                 schema: { type: "string", example: "Badulla" },
-                description: "Filter by Sri Lankan District name or p_code.",
+                description: "Filter by Sri Lankan District name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.",
               },
               {
                 name: "province",
                 in: "query",
                 schema: { type: "string", example: "Western" },
-                description: "Filter by Sri Lankan Province name or p_code.",
+                description: "Filter by Sri Lankan Province name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.",
               },
               {
                 name: "p_code",
                 in: "query",
                 schema: { type: "string", example: "LK81" },
-                description: "Filter by exact place p_code (matches DS division, river basin, marine zone, district, or province).",
+                description: "Filter by exact place `p_code` (matches DS division, river basin, marine zone, district, or province).",
               },
               {
                 name: "since",
@@ -844,12 +1135,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "limit",
                 in: "query",
                 schema: { type: "integer", minimum: 1, maximum: 500, example: 20 },
-                description: "Optional page size (omit to return all matching alerts).",
+                description: "Optional page size (`1–500`). Omit to return all matching alerts.",
               },
               {
                 name: "offset",
                 in: "query",
-                schema: { type: "integer", minimum: 0, default: 0 },
+                schema: { type: "integer", minimum: 0, maximum: 100000, default: 0 },
                 description: "Optional zero-based pagination offset.",
               },
               includeExpiredParam,
@@ -859,14 +1150,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             ],
             responses: {
               "200": {
-                description: "Filtered alerts payload with total_count and pagination metadata",
+                description: "Filtered alerts payload with `total_count` and pagination metadata",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/AlertsListResponse" } } },
               },
-              "304": { description: "Not Modified (ETag matched)" },
-              "400": {
-                description: "Invalid query parameter value",
-                content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorDetail" } } },
-              },
+              "304": notModifiedResponse,
+              "400": errorRef(
+                "Invalid query parameter value, range, timestamp, or unrecognized district/province.",
+                "Invalid 'hazard' value 'cyclone'. Allowed values: flood, landslide, heavy_rain, strong_wind, lightning, heat, tsunami, general_disaster."
+              ),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -874,6 +1166,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Retrieve a single alert by numeric ID",
+            description: "Returns `{ alert, meta }` for a single alert ID (including historical/expired rows if still stored). Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               {
                 name: "id",
@@ -886,12 +1179,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             ],
             responses: {
               "200": {
-                description: "Single formatted alert record",
-                content: { "application/json": { schema: { $ref: "#/components/schemas/AlertItem" } } },
+                description: "Single formatted alert wrapped with dataset metadata (`{ alert, meta }`)",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/SingleAlertResponse" } } },
               },
-              "304": { description: "Not Modified (ETag matched)" },
-              "400": { description: "Invalid alert ID or query parameter" },
-              "404": { description: "Alert not found" },
+              "304": notModifiedResponse,
+              "400": errorRef("Invalid alert ID or `lang` parameter.", "Alert id must be a positive integer."),
+              "404": errorRef("Alert ID not found.", "Alert '999999' not found."),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -899,12 +1193,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "List all active high-severity warnings",
+            description: "Convenience endpoint returning all active alerts where `severity = \"high\"`. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [includeGeoParam, includeUnverifiedParam, langParam],
             responses: {
               "200": {
                 description: "Active high-severity alerts",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/AllHighAlertsResponse" } } },
               },
+              "304": notModifiedResponse,
+              "400": errorRef("Invalid `lang` query parameter.", "Invalid 'lang' value 'fr'. Allowed values: en, si, ta."),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -912,69 +1210,76 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Query active alerts at lat/lon coordinates",
+            description:
+              "Performs point-in-polygon resolution across Sri Lanka DS Divisions, overlapping River Basins, and coastal/offshore Marine Zones (with tight shoreline GPS snapping for coastal points) and returns all active warnings covering that coordinate.",
             parameters: [
               {
                 name: "lat",
                 in: "query",
                 required: true,
                 schema: { type: "number", minimum: 2.0, maximum: 16.0, example: 6.9271 },
-                description: "Latitude inside Sri Lanka land and maritime region (2.0–16.0). Example: Colombo 6.9271, Badulla 6.9934.",
+                description: "Latitude inside Sri Lanka land and maritime bounding box (`2.0–16.0`). Example: Colombo `6.9271`, Badulla `6.9934`.",
               },
               {
                 name: "lon",
                 in: "query",
                 required: true,
                 schema: { type: "number", minimum: 70.0, maximum: 92.0, example: 79.8612 },
-                description: "Longitude inside Sri Lanka land and maritime region (70.0–92.0). Example: Colombo 79.8612, Badulla 81.0550.",
+                description: "Longitude inside Sri Lanka land and maritime bounding box (`70.0–92.0`). Example: Colombo `79.8612`, Badulla `81.0550`.",
               },
               includeUnverifiedParam,
               langParam,
             ],
             responses: {
               "200": {
-                description: "Resolved land DS division or marine zone and matching active alerts",
+                description: "Resolved land DS division (with optional river basins) or offshore marine zone and matching active alerts",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/PointAlertsResponse" } } },
               },
-              "400": { description: "Missing or out-of-bounds coordinates" },
-              "404": { description: "Point outside land and marine zone boundaries" },
+              "400": errorRef(
+                "Missing, non-numeric, or out-of-bounds coordinates, or invalid `lang`.",
+                "Coordinates fall outside the Sri Lanka land and maritime bounding box (lat 2.0–16.0, lon 70.0–92.0)."
+              ),
+              "404": errorRef(
+                "Point is inside the bounding box but outside all Sri Lanka land and marine zone polygons.",
+                "Point is outside Sri Lanka land and marine zone boundaries."
+              ),
+              "503": errorRef("Spatial boundary index has not finished initializing.", "Spatial index not initialized."),
+              "500": internalErrorResponse,
             },
           },
         },
         "/v1/alerts/place": {
           get: {
             tags: ["Alerts"],
-            summary: "Query active alerts by District, DS Division, River Basin, or Marine Zone name",
+            summary: "Query active alerts by District, DS Division, River Basin, Gauging Station, or Marine Zone name",
+            description:
+              "Fuzzy lookup with Sri Lankan spelling aliases. Querying a **river basin** (e.g. `Kala Oya`, `Deduru Oya`, `Daduru Oya`, `Kelani Ganga`) returns basin-level alerts plus all active downstream DS-division river flood warnings and gauging-station water-level alerts in that basin and its sub-basins. Querying common **gauging stations or reservoirs** (e.g. `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolves to their host DS Division.",
             parameters: [
               {
                 name: "name",
                 in: "query",
                 required: true,
-                schema: { type: "string", minLength: 2, example: "Badulla" },
+                schema: { type: "string", minLength: 2, example: "Kala Oya" },
                 description:
-                  "District, DS Division, River Basin, or Marine Zone name/stretch (supports fuzzy matching and aliases, e.g. 'Badulla', 'Kelani Ganga', 'Colombo').",
+                  "District, DS Division, River Basin, Gauging Station/Reservoir, or Marine Zone name (minimum 2 characters; supports fuzzy matching and aliases such as `Badulla`, `Kala Oya`, `Deduru Oya`, `Moragaswewa`, `Colombo`).",
               },
               includeUnverifiedParam,
               langParam,
             ],
             responses: {
               "200": {
-                description: "Matched place(s) and active alerts",
-                content: {
-                  "application/json": {
-                    schema: {
-                      type: "object",
-                      properties: {
-                        has_active_warning: { type: "boolean" },
-                        alert_count: { type: "integer" },
-                        alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
-                        meta: { $ref: "#/components/schemas/DatasetMeta" },
-                      },
-                    },
-                  },
-                },
+                description: "Matched place(s) (`resolved_location`, plus `resolved_locations` when multiple places match) and active alerts",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/PlaceAlertsResponse" } } },
               },
-              "400": { description: "Name query too short" },
-              "404": { description: "No matching place found" },
+              "400": errorRef(
+                "Query parameter `name` is shorter than 2 characters or `lang` is invalid.",
+                "Query parameter 'name' must be at least 2 characters."
+              ),
+              "404": errorRef(
+                "No Sri Lankan District, DS Division, River Basin, or Marine Zone matched `name`.",
+                "Could not match 'Atlantis' to a Sri Lankan District, DS Division, River Basin, or Marine Zone."
+              ),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -982,6 +1287,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Query active alerts by Province name",
+            description: "Returns all active alerts inside the matched Sri Lankan Province, including overlapping river basin warnings.",
             parameters: [
               {
                 name: "name",
@@ -994,9 +1300,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               langParam,
             ],
             responses: {
-              "200": { description: "Matched province and active alerts" },
-              "400": { description: "Name query too short" },
-              "404": { description: "Unknown province" },
+              "200": {
+                description: "Matched province (`resolved_province`) and active alerts",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/ProvinceAlertsResponse" } } },
+              },
+              "400": errorRef(
+                "Query parameter `name` is shorter than 2 characters or `lang` is invalid.",
+                "Query parameter 'name' must be at least 2 characters."
+              ),
+              "404": errorRef("Unknown Sri Lankan Province name.", "Could not match 'Unknown' to a Sri Lankan Province."),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1004,11 +1317,18 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "GeoJSON FeatureCollection of matching alerts",
+            description:
+              "Returns an RFC 7946 `FeatureCollection` of active alert polygons with alert fields in `properties` and dataset `meta` at the root. Ready for Leaflet, Mapbox GL, or QGIS. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
               { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
-              { name: "bulletin_type", in: "query", schema: { type: "string" } },
+              {
+                name: "bulletin_type",
+                in: "query",
+                schema: { type: "string", enum: bulletinTypeEnum },
+                description: "Filter by bulletin classification.",
+              },
               { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               includeExpiredParam,
               includeUnverifiedParam,
@@ -1016,9 +1336,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             ],
             responses: {
               "200": {
-                description: "GeoJSON FeatureCollection",
+                description: "GeoJSON FeatureCollection with alert polygon features and `meta`",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/GeoJsonFeatureCollection" } } },
               },
+              "304": notModifiedResponse,
+              "400": errorRef(
+                "Invalid filter or `lang` query parameter.",
+                "Invalid 'admin_level' value 'city'. Allowed values: province, district, ds_division, marine_zone, river_basin."
+              ),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1026,6 +1352,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Unofficial OASIS CAP 1.2 XML alert document of active alerts",
+            description:
+              "Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert. Marked `<status>Draft</status>` with an unofficial extraction `<note>`.",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
@@ -1034,10 +1362,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             ],
             responses: {
               "200": {
-                description: "OASIS CAP 1.2 XML <alert> document",
+                description: "OASIS CAP 1.2 XML `<alert>` document",
                 content: { "application/xml": { schema: { type: "string" } } },
               },
-              "400": { description: "Invalid query parameter value" },
+              "400": errorRef(
+                "Invalid query parameter value.",
+                "Invalid 'severity' value 'critical'. Allowed values: high, low."
+              ),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1045,15 +1377,22 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Documents"],
             summary: "List active or historical ingested disaster bulletins",
+            description:
+              "Returns ingested PDF bulletin records with source URLs, SLST timestamps, trilingual summaries, and per-document alert counts. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
-              { name: "bulletin_type", in: "query", schema: { type: "string" } },
+              {
+                name: "bulletin_type",
+                in: "query",
+                schema: { type: "string", enum: bulletinTypeEnum },
+                description: "Filter by bulletin classification.",
+              },
               includeExpiredParam,
               {
                 name: "include_superseded",
                 in: "query",
                 schema: { type: "boolean", default: false },
-                description: "Include bulletins superseded by newer issues.",
+                description: "Include older bulletins superseded by newer issues.",
               },
               {
                 name: "limit",
@@ -1067,8 +1406,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: "Ingested bulletins with per-document alert counts",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/DocumentsResponse" } } },
               },
-              "304": { description: "Not Modified (ETag matched)" },
-              "400": { description: "Invalid query parameter value" },
+              "304": notModifiedResponse,
+              "400": errorRef(
+                "Invalid `source_system`, `lang`, or `limit` parameter.",
+                "Query parameter 'limit' must be an integer between 1 and 200."
+              ),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1076,13 +1419,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Summary & Events"],
             summary: "Aggregate national KPIs, hazard counts, and district breakdown",
+            description:
+              "Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, plus active document metadata. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [includeUnverifiedParam, langParam],
             responses: {
               "200": {
-                description: "National impact totals, hazard counts, source counts, and active documents",
+                description: "National impact totals, hazard counts, source counts, district breakdown, and active documents",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/SummaryResponse" } } },
               },
-              "304": { description: "Not Modified (ETag matched)" },
+              "304": notModifiedResponse,
+              "400": errorRef("Invalid `lang` query parameter.", "Invalid 'lang' value 'fr'. Allowed values: en, si, ta."),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1090,17 +1437,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Places"],
             summary: "Fuzzy search Sri Lankan Provinces, Districts, DS Divisions, River Basins, and Marine Zones",
+            description:
+              "Autocomplete and fuzzy lookup across all loaded Sri Lankan administrative boundaries, river basins, and marine zones, including common spelling aliases and gauging-station aliases.",
             parameters: [
               {
                 name: "q",
                 in: "query",
                 required: true,
                 schema: { type: "string", example: "Kandy" },
+                description: "Search term (e.g. `Kandy`, `Kala Oya`, `Moragaswewa`, `Mannar`).",
               },
               {
                 name: "level",
                 in: "query",
                 schema: { type: "string", enum: adminLevelEnum },
+                description: "Optional administrative level filter.",
               },
               {
                 name: "limit",
@@ -1109,8 +1460,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
             ],
             responses: {
-              "200": { description: "Matching administrative places" },
-              "400": { description: "Missing query parameter 'q'" },
+              "200": {
+                description: "Matching Sri Lankan places ranked by exact/prefix match and administrative granularity",
+                content: { "application/json": { schema: { $ref: "#/components/schemas/PlaceSearchResponse" } } },
+              },
+              "400": errorRef("Missing `q` query parameter or invalid `level`.", "Query parameter 'q' is required."),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1118,18 +1473,27 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Places"],
             summary: "GeoJSON boundary for a place p_code",
+            description:
+              "Returns an RFC 7946 GeoJSON `Feature` (`Content-Type: application/geo+json`) for the given `p_code`. Cached for 24 hours (`Cache-Control: public, max-age=86400`) with strong `ETag` / `304` support.",
             parameters: [
               {
                 name: "p_code",
                 in: "path",
                 required: true,
                 schema: { type: "string", example: "LK81" },
+                description: "Place `p_code` returned by `/v1/places/search` or `/v1/alerts/point` (e.g. `LK81`, `LK1103`, `LK-RIV-KELANI`).",
               },
             ],
             responses: {
-              "200": { description: "GeoJSON Feature with ETag caching headers" },
-              "304": { description: "Not Modified (ETag matched)" },
-              "404": { description: "Unknown place p_code" },
+              "200": {
+                description: "GeoJSON Feature with `ETag` and 24-hour `Cache-Control` headers",
+                content: {
+                  "application/geo+json": { schema: { $ref: "#/components/schemas/PlaceGeometryFeature" } },
+                },
+              },
+              "304": notModifiedResponse,
+              "404": errorRef("Unknown place `p_code`.", "Unknown place p_code 'LK9999'."),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1137,13 +1501,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Diagnostics"],
             summary: "Feed scraper health, configured LLM providers & audit rejection diagnostics",
+            description:
+              "Operational telemetry showing per-source sync health, database backend, active documents, and recently rejected extraction rows. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [langParam],
             responses: {
               "200": {
                 description: "Source status metadata, configured LLM providers, active documents, and recent audit rejections",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/StatusResponse" } } },
               },
-              "304": { description: "Not Modified (ETag matched)" },
+              "304": notModifiedResponse,
+              "400": errorRef("Invalid `lang` query parameter.", "Invalid 'lang' value 'fr'. Allowed values: en, si, ta."),
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1151,11 +1519,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Summary & Events"],
             summary: "Recent alert state transitions",
+            description:
+              "Returns the latest alert lifecycle transitions (`new`, `escalated`, `deescalated`, `cleared`) ordered newest-first. Ideal for polling bots and notification services.",
             parameters: [
               {
                 name: "limit",
                 in: "query",
                 schema: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+                description: "Number of recent events to return (`1–200`, clamped automatically).",
               },
             ],
             responses: {
@@ -1163,6 +1534,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: "Recent alert state transition events",
                 content: { "application/json": { schema: { $ref: "#/components/schemas/EventsResponse" } } },
               },
+              "500": internalErrorResponse,
             },
           },
         },
@@ -1184,6 +1556,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
+      --scalar-custom-header-height: 56px;
       --scalar-font: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
       --scalar-font-code: "JetBrains Mono", ui-monospace, monospace;
       --scalar-background-1: #09090b;

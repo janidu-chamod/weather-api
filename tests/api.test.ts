@@ -2041,4 +2041,102 @@ test("/v1/alerts/place resolves river basins to DS-division flood & water-level 
   });
 });
 
+test("OpenAPI spec matches live endpoint schemas, error codes, and developer guidance", async () => {
+  const store = await buildTestStore();
+  await withServer(store, async (base) => {
+    const spec = await fetch(`${base}/openapi.json`).then((r) => r.json());
+    const docsHtml = await fetch(`${base}/docs`).then((r) => r.text());
+
+    // Servers points to the live origin
+    assert.equal(spec.servers?.[0]?.url, base);
+
+    // Rich top-level guide sections for Scalar sidebar
+    const desc: string = spec.info?.description ?? "";
+    assert.match(desc, /Unofficial Feed & Life-Safety Disclaimer/);
+    assert.match(desc, /## Access, CORS & Caching/);
+    assert.match(desc, /## Error Codes & Response Format/);
+    assert.match(desc, /## Data Model & Domain Semantics/);
+    assert.match(desc, /## Usage Patterns/);
+    assert.match(desc, /native_level/);
+    assert.match(desc, /Kala\+Oya/);
+
+    // /v1/alerts/{id} documents the real { alert, meta } wrapper
+    assert.equal(
+      spec.paths["/v1/alerts/{id}"].get.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/SingleAlertResponse"
+    );
+    assert.ok(spec.components.schemas.SingleAlertResponse.properties.alert);
+    assert.ok(spec.components.schemas.SingleAlertResponse.properties.meta);
+
+    // Previously empty or incomplete 200 schemas are now fully defined
+    assert.equal(
+      spec.paths["/v1/alerts/place"].get.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/PlaceAlertsResponse"
+    );
+    assert.ok(spec.components.schemas.PlaceAlertsResponse.properties.resolved_location);
+    assert.ok(spec.components.schemas.PlaceAlertsResponse.properties.resolved_locations);
+
+    assert.equal(
+      spec.paths["/v1/alerts/province"].get.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/ProvinceAlertsResponse"
+    );
+    assert.equal(
+      spec.paths["/v1/places/search"].get.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/PlaceSearchResponse"
+    );
+    assert.equal(
+      spec.paths["/v1/places/{p_code}/geometry"].get.responses["200"].content["application/geo+json"].schema.$ref,
+      "#/components/schemas/PlaceGeometryFeature"
+    );
+
+    // GeoJSON FeatureCollection includes meta & feature id
+    assert.ok(spec.components.schemas.GeoJsonFeatureCollection.properties.meta);
+    assert.ok(spec.components.schemas.GeoJsonFeatureCollection.properties.features.items.properties.id);
+
+    // AlertItem includes optional geometry & verification_status enum; PointAlertsResponse includes marine fields
+    assert.ok(spec.components.schemas.AlertItem.properties.geometry);
+    assert.deepEqual(spec.components.schemas.AlertItem.properties.verification_status.enum, [
+      "verified",
+      "unverified_snippet",
+    ]);
+    assert.ok(spec.components.schemas.PointAlertsResponse.properties.resolved_location.properties.marine_pcode);
+    assert.ok(spec.components.schemas.PointAlertsResponse.properties.resolved_location.properties.covering_zones);
+
+    // bulletin_type query param exposes canonical enum values
+    const btParam = spec.paths["/v1/alerts"].get.parameters.find(
+      (p: { name: string }) => p.name === "bulletin_type"
+    );
+    assert.ok(Array.isArray(btParam?.schema?.enum));
+    assert.ok(btParam.schema.enum.includes("river_flood_warning"));
+    assert.ok(btParam.schema.enum.includes("water_level_report"));
+
+    // ErrorDetail schema wired on 400 / 404 / 503 responses + 304 on ETag routes
+    assert.equal(
+      spec.paths["/v1/alerts/point"].get.responses["503"].content["application/json"].schema.$ref,
+      "#/components/schemas/ErrorDetail"
+    );
+    assert.equal(
+      spec.paths["/v1/alerts/all"].get.responses["400"].content["application/json"].schema.$ref,
+      "#/components/schemas/ErrorDetail"
+    );
+    assert.ok(spec.paths["/v1/alerts/all"].get.responses["304"]);
+    assert.ok(spec.paths["/v1/alerts/geojson"].get.responses["304"]);
+    assert.equal(
+      spec.paths["/v1/alerts/geojson"].get.responses["400"].content["application/json"].schema.$ref,
+      "#/components/schemas/ErrorDetail"
+    );
+    assert.equal(
+      spec.paths["/v1/summary"].get.responses["400"].content["application/json"].schema.$ref,
+      "#/components/schemas/ErrorDetail"
+    );
+    assert.equal(
+      spec.paths["/v1/status"].get.responses["400"].content["application/json"].schema.$ref,
+      "#/components/schemas/ErrorDetail"
+    );
+
+    // /docs configures Scalar custom header height so sticky topbar does not cover sidebar
+    assert.match(docsHtml, /--scalar-custom-header-height:\s*56px/);
+  });
+});
+
 
