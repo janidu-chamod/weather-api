@@ -97,6 +97,18 @@ if (fs.existsSync(workflowsDir)) {
     if (/uses:\s*actions\/checkout@/.test(text) && !/persist-credentials:\s*false/.test(text)) {
       fail(`${rel}: actions/checkout must set persist-credentials: false so GITHUB_TOKEN is not persisted on disk`);
     }
+    // Tags and branches are mutable; pin every third-party action to an immutable commit SHA.
+    for (const line of text.split("\n")) {
+      const match = line.match(/^\s*-?\s*uses:\s*([^\s#]+)/);
+      if (!match) continue;
+      const ref = match[1];
+      if (ref.startsWith("./") || ref.startsWith("docker://")) continue;
+      const at = ref.lastIndexOf("@");
+      const sha = at === -1 ? "" : ref.slice(at + 1);
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        fail(`${rel}: action "${ref}" must be pinned to a full 40-character commit SHA`);
+      }
+    }
     if (/npm\s+install\b/.test(text)) {
       fail(`${rel}: use "npm ci --ignore-scripts" instead of "npm install"`);
     }
@@ -170,5 +182,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, and secret scan all OK."
+  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, action SHA pinning, and secret scan all OK."
 );

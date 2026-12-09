@@ -196,6 +196,7 @@ test("REST, spatial, GeoJSON, and CAP XML endpoints", async () => {
     const statusData = await fetch(`${base}/v1/status`).then((r) => r.json());
     assert.equal(statusData.meta.sources.nbro_landslide.status, "degraded");
     assert.equal(statusData.meta.db_backend, "sqlite");
+    assert.equal(statusData.meta.llm_providers, undefined);
 
     const allHigh = await fetch(`${base}/v1/alerts/all`).then((r) => r.json());
     assert.equal(allHigh.alert_count, 1);
@@ -1494,12 +1495,36 @@ test("API validates query enums, supports pagination/district/since filters, /v1
   const base = `http://127.0.0.1:${port}`;
 
   try {
-    // 1. Security headers (without X-Frame-Options) and disabled x-powered-by
+    // 1. Browser-hardening headers and disabled x-powered-by
     const healthRes = await fetch(`${base}/health`);
     assert.equal(healthRes.headers.get("x-content-type-options"), "nosniff");
     assert.equal(healthRes.headers.get("referrer-policy"), "no-referrer");
     assert.equal(healthRes.headers.get("x-powered-by"), null);
-    assert.equal(healthRes.headers.get("x-frame-options"), null);
+    assert.equal(healthRes.headers.get("x-frame-options"), "DENY");
+    assert.match(healthRes.headers.get("content-security-policy") || "", /default-src 'none'/);
+    assert.match(healthRes.headers.get("permissions-policy") || "", /camera=\(\)/);
+    assert.equal(healthRes.headers.get("cross-origin-opener-policy"), "same-origin");
+    assert.equal(healthRes.headers.get("access-control-allow-headers"), "Content-Type, If-None-Match");
+    assert.match(healthRes.headers.get("access-control-expose-headers") || "", /ETag/);
+    assert.equal(healthRes.headers.get("strict-transport-security"), null);
+
+    // HSTS is only emitted on HTTPS (including trusted proxy termination).
+    const httpsHealth = await fetch(`${base}/health`, {
+      headers: { "X-Forwarded-Proto": "https" },
+    });
+    assert.match(httpsHealth.headers.get("strict-transport-security") || "", /max-age=31536000/);
+
+    // HTML pages get a CSP that allows their own assets and blocks framing.
+    const homeRes = await fetch(`${base}/`);
+    assert.match(homeRes.headers.get("content-security-policy") || "", /script-src 'self'/);
+    assert.equal(homeRes.headers.get("x-frame-options"), "DENY");
+
+    // Scalar is CDN-hosted with SRI and a per-request nonce for inline scripts.
+    const docsCspRes = await fetch(`${base}/docs`);
+    assert.match(docsCspRes.headers.get("content-security-policy") || "", /nonce-/);
+    const docsCspHtml = await docsCspRes.text();
+    assert.match(docsCspHtml, /integrity="sha384-[A-Za-z0-9+/=]+"/);
+    assert.match(docsCspHtml, /crossorigin="anonymous"/);
 
     // 2. Strict enum / range / timestamp validation returns 400 with helpful detail
     for (const badPath of [

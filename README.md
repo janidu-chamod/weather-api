@@ -36,7 +36,7 @@ Most alert and document endpoints support `?lang=en|si|ta` for localized `hazard
 | `GET /v1/summary` | National impact totals (`affected_families`, `affected_persons`, `deaths`, `injured`, `missing`, `houses_fully_damaged`, `houses_partially_damaged`, `safety_centers`), hazard/source counts, and district breakdown (`include_unverified`, `lang`) with `ETag` support |
 | `GET /v1/places/search` | Fuzzy autocomplete for Sri Lankan Provinces, Districts, DS Divisions, River Basins, and Marine Zones (`q`, `level`, `limit`) |
 | `GET /v1/places/{p_code}/geometry` | GeoJSON `Feature` boundary (`application/geo+json`) for a place `p_code` with `ETag` and 24-hour caching |
-| `GET /v1/status` | Per-feed scraper status, active DB backend (`turso` / `sqlite`), configured LLM providers, active documents, and recent audit rejections (`lang`) with `ETag` support |
+| `GET /v1/status` | Per-feed scraper status, active DB backend (`turso` / `sqlite`), active documents, and recent audit rejections (`lang`) with `ETag` support |
 | `GET /v1/events` | Recent alert lifecycle transitions (`new`, `escalated`, `deescalated`, `cleared`) ordered newest-first (`limit`) |
 
 ## Error Codes & Response Format
@@ -196,7 +196,7 @@ npx tsx src/cli-scrape.ts --source nbro_landslide
 npx tsx src/cli-scrape.ts --loop
 ```
 
-Check feed health, active database backend (`turso` or `sqlite`), configured LLM providers, and recent audit rejections at any time:
+Check feed health, active database backend (`turso` or `sqlite`), and recent audit rejections at any time:
 
 ```bash
 curl http://localhost:3000/v1/status

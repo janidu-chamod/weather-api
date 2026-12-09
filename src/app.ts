@@ -4,14 +4,6 @@ import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import {
-  getGeminiApiKey,
-  getGeminiModel,
-  getGroqApiKey,
-  getGroqModels,
-  getOpenrouterApiKey,
-  getOpenrouterModel,
-} from "./extractor.js";
-import {
   distanceToGeometry,
   DS_ONLY_ALIASES,
   extractParenNorms,
@@ -286,6 +278,33 @@ function placesOverlap(a: PlaceRecord, b: PlaceRecord): boolean {
 
 const MAX_FILTER_PARAM_LEN = 64;
 
+// Strict policy for machine-readable API responses: nothing should ever be rendered.
+const API_CSP =
+  "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+// Policy for the dashboard and map pages. Inline styles are required by Tailwind/Leaflet.
+const APP_PAGE_CSP =
+  "default-src 'self'; " +
+  "script-src 'self' https://unpkg.com; " +
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; " +
+  "font-src 'self' https://fonts.gstatic.com; " +
+  "img-src 'self' data: https://server.arcgisonline.com https://unpkg.com; " +
+  "connect-src 'self'; " +
+  "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+function docsCsp(nonce: string): string {
+  return (
+    "default-src 'self'; " +
+    `script-src 'self' 'nonce-${nonce}' https://cdn.jsdelivr.net; ` +
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+    "font-src 'self' https://fonts.gstatic.com; " +
+    "img-src 'self' data: https://cdn.jsdelivr.net; " +
+    "connect-src 'self' https://cdn.jsdelivr.net; " +
+    "worker-src 'self' blob:; " +
+    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+  );
+}
+
 function resolveTrustProxy(option?: boolean | number | string): boolean | number | string {
   if (option !== undefined) return option;
   const raw = (process.env.TRUST_PROXY || "").trim().toLowerCase();
@@ -351,9 +370,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Content-Security-Policy", API_CSP);
+    res.setHeader(
+      "Permissions-Policy",
+      "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    );
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "*");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-None-Match");
+    res.setHeader("Access-Control-Expose-Headers", "ETag, RateLimit, RateLimit-Policy");
+    res.setHeader("Access-Control-Max-Age", "86400");
+    if (req.secure || req.header("x-forwarded-proto") === "https") {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
     if (req.method === "OPTIONS") {
       return res.sendStatus(204);
     }
@@ -400,6 +431,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       return res.json({ service: "Sri Lanka Disaster & Weather Alerts API", docs: "/docs" });
     }
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Content-Security-Policy", APP_PAGE_CSP);
     return res.sendFile(indexFilePath);
   });
 
@@ -408,6 +440,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       return res.redirect("/");
     }
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Content-Security-Policy", APP_PAGE_CSP);
     return res.sendFile(mapFilePath);
   });
 
@@ -1049,22 +1082,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                     type: "object",
                     properties: {
                       db_backend: { type: "string", enum: ["turso", "sqlite"], example: "turso" },
-                      llm_providers: {
-                        type: "object",
-                        properties: {
-                          mode: { type: "string", example: "auto" },
-                          gemini: { type: "boolean", example: true },
-                          gemini_model: { type: "string", example: "gemini-3.1-flash-lite" },
-                          groq: { type: "boolean", example: true },
-                          groq_models: {
-                            type: "array",
-                            items: { type: "string" },
-                            example: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3-32b"],
-                          },
-                          openrouter: { type: "boolean", example: true },
-                          openrouter_model: { type: "string", example: "openrouter/free" },
-                        },
-                      },
                     },
                   },
                 ],
@@ -1099,7 +1116,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                     raw_location_name: { type: "string" },
                     admin_level: { type: "string" },
                     rejection_reason: { type: "string" },
-                    source_snippet: { type: "string", nullable: true },
                   },
                 },
               },
@@ -1652,7 +1668,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   });
 
   app.get("/docs", (_req: Request, res: Response) => {
+    const nonce = crypto.randomBytes(18).toString("base64");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Content-Security-Policy", docsCsp(nonce));
     res.type("html").send(`<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -1827,10 +1845,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   </header>
   <script
     id="api-reference"
+    nonce="${nonce}"
     data-url="/openapi.json"
     data-configuration='{"theme":"default","darkMode":true,"forceDarkModeState":"dark","hideDarkModeToggle":true,"hideClientButton":true,"withDefaultFonts":false,"layout":"modern","defaultHttpClient":{"targetKey":"shell","clientKey":"curl"}}'
   ></script>
-  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.30"></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.30/dist/browser/standalone.js"
+    integrity="sha384-Jz11CLP4zULF177wyc775WIKaD4BZOlG6lgfymXOaEo2lTTa92P6T6XXRBGRbcTe"
+    crossorigin="anonymous"
+  ></script>
   <button
     id="scrollTopBtn"
     type="button"
@@ -1843,7 +1866,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       <path d="M12 19V5" />
     </svg>
   </button>
-  <script>
+  <script nonce="${nonce}">
     (function () {
       const btn = document.getElementById("scrollTopBtn");
       if (!btn) return;
@@ -2992,22 +3015,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       raw_location_name: r.raw_location_name,
       admin_level: r.admin_level,
       rejection_reason: r.rejection_reason,
-      source_snippet: r.source_snippet,
     }));
 
     return sendJsonWithEtag(req, res, {
       meta: {
         ...meta,
         db_backend: store.dbBackend,
-        llm_providers: {
-          mode: (process.env.LLM_PROVIDER || "auto").trim().toLowerCase() || "auto",
-          gemini: Boolean(getGeminiApiKey()),
-          gemini_model: getGeminiModel(),
-          groq: Boolean(getGroqApiKey()),
-          groq_models: getGroqModels(),
-          openrouter: Boolean(getOpenrouterApiKey()),
-          openrouter_model: getOpenrouterModel(),
-        },
       },
       active_documents: activeDocs,
       audit_rejected_count: activeRejected.length,

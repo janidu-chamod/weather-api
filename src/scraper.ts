@@ -198,8 +198,8 @@ export function selectUnseenBatch(
 
 export function assertAllowedDmcUrl(rawUrl: string): URL {
   const parsed = new URL(rawUrl, BASE_URL);
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`Disallowed protocol '${parsed.protocol}' for DMC feed URL.`);
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Disallowed protocol '${parsed.protocol}' for DMC feed URL; HTTPS is required.`);
   }
   if (!ALLOWED_DMC_HOSTS.has(parsed.hostname.toLowerCase())) {
     throw new Error(`Disallowed host '${parsed.hostname}'; expected dmc.gov.lk.`);

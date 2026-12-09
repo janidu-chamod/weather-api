@@ -118,9 +118,10 @@ test("selectUnseenBatch prioritizes distinct bulletin types before repeats", () 
   assert.equal(hydroSelected[0].url, "https://www.dmc.gov.lk/f1.pdf");
 });
 
-test("assertAllowedDmcUrl enforces dmc.gov.lk host allowlist", () => {
+test("assertAllowedDmcUrl enforces dmc.gov.lk host allowlist and HTTPS", () => {
   assert.equal(assertAllowedDmcUrl("https://www.dmc.gov.lk/test.pdf").hostname, "www.dmc.gov.lk");
   assert.throws(() => assertAllowedDmcUrl("https://evil.example.com/test.pdf"));
+  assert.throws(() => assertAllowedDmcUrl("http://www.dmc.gov.lk/test.pdf"), /HTTPS/i);
   assert.throws(() => assertAllowedDmcUrl("http://127.0.0.1/test.pdf"));
   assert.throws(() => assertAllowedDmcUrl("file:///etc/passwd"));
 });
