@@ -14,7 +14,7 @@ Node.js 22+, TypeScript, Express 5, and **Turso / libSQL (`@libsql/client`)** se
   - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)
   - `/static/*`: `Cache-Control: public, max-age=0, s-maxage=86400, stale-while-revalidate=86400` + `X-Content-Type-Options: nosniff` (CDN-served, no function invocation)
   - `/health`: `Cache-Control: no-store`
-- **Strict query parameters:** undocumented parameter names are rejected with `400` rather than silently ignored, so typos are visible and arbitrary names cannot create unbounded CDN cache keys.
+- **Strict query parameters:** undocumented parameter names are rejected with `400` rather than silently ignored, so typos are visible and arbitrary names cannot create unbounded CDN cache keys. The platform-reserved `path` parameter injected by the Vercel rewrite is ignored.
 - **Conditional requests (`ETag` / `304`):** Pass the previous `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when data has not changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.
 
 ## API Endpoints
