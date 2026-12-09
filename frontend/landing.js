@@ -339,8 +339,23 @@ function bindPlaygroundEvents() {
   });
 }
 
+function bindScrollTopButton() {
+  const btn = document.getElementById("scrollTopBtn");
+  if (!btn) return;
+  const toggle = () => {
+    btn.classList.toggle("is-visible", window.scrollY > 280);
+  };
+  window.addEventListener("scroll", toggle, { passive: true });
+  btn.addEventListener("click", () => {
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+  });
+  toggle();
+}
+
 (function initLanding() {
   bindPlaygroundEvents();
+  bindScrollTopButton();
   hydrateLiveTelemetry();
   runPlayground(pgState.currentPath);
 })();

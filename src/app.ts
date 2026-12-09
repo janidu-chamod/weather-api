@@ -1433,6 +1433,54 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       .docs-topbar { padding: 0 14px; }
       .docs-nav { display: none; }
     }
+    .scroll-top-btn {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 60;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(17, 17, 20, 0.88);
+      color: #e4e4e7;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 160ms ease, transform 160ms ease, background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    .scroll-top-btn svg {
+      width: 18px;
+      height: 18px;
+    }
+    .scroll-top-btn.is-visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+    .scroll-top-btn:hover {
+      background: #27272a;
+      border-color: rgba(255, 255, 255, 0.28);
+      color: #fafafa;
+      transform: translateY(-2px);
+    }
+    .scroll-top-btn:focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 2px;
+    }
+    @media (max-width: 639px) {
+      .scroll-top-btn { right: 16px; bottom: 16px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .scroll-top-btn { transition: none; }
+    }
   </style>
 </head>
 <body>
@@ -1456,6 +1504,54 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     data-configuration='{"theme":"default","darkMode":true,"forceDarkModeState":"dark","hideDarkModeToggle":true,"hideClientButton":true,"withDefaultFonts":false,"layout":"modern","defaultHttpClient":{"targetKey":"shell","clientKey":"curl"}}'
   ></script>
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.30"></script>
+  <button
+    id="scrollTopBtn"
+    type="button"
+    class="scroll-top-btn"
+    aria-label="Scroll to top"
+    title="Scroll to top"
+  >
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="m5 12 7-7 7 7" />
+      <path d="M12 19V5" />
+    </svg>
+  </button>
+  <script>
+    (function () {
+      const btn = document.getElementById("scrollTopBtn");
+      if (!btn) return;
+      let activeContainer = null;
+      const isPrimaryContainer = (el) => {
+        if (!el || el === document || el === document.documentElement || el === document.body) return false;
+        return el.scrollHeight > el.clientHeight && el.clientWidth > window.innerWidth * 0.45;
+      };
+      const updateVisibility = () => {
+        const winScrolled = window.scrollY || document.documentElement.scrollTop || 0;
+        const containerScrolled = activeContainer ? activeContainer.scrollTop : 0;
+        btn.classList.toggle("is-visible", Math.max(winScrolled, containerScrolled) > 280);
+      };
+      window.addEventListener("scroll", updateVisibility, { passive: true });
+      document.addEventListener(
+        "scroll",
+        (ev) => {
+          if (isPrimaryContainer(ev.target)) {
+            activeContainer = ev.target;
+          }
+          updateVisibility();
+        },
+        { capture: true, passive: true }
+      );
+      btn.addEventListener("click", () => {
+        const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const behavior = reduced ? "auto" : "smooth";
+        window.scrollTo({ top: 0, behavior });
+        if (activeContainer && activeContainer.scrollTop > 0) {
+          activeContainer.scrollTo({ top: 0, behavior });
+        }
+      });
+      updateVisibility();
+    })();
+  </script>
 </body>
 </html>`);
   });
