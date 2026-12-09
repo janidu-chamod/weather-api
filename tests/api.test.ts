@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createApp } from "../src/app.js";
-import { extractParenNorms, normalizeName } from "../src/places.js";
+import {
+  extractParenNorms,
+  fuzzyScore,
+  normalizeName,
+  resolvePlacesByName,
+} from "../src/places.js";
 import { DisasterStore, loadPlacesFromFile, toIsoSlst } from "../src/store.js";
 import type { SeedDataset } from "../src/types.js";
 
@@ -2056,8 +2061,8 @@ test("OpenAPI spec matches live endpoint schemas, error codes, and developer gui
     const spec = await fetch(`${base}/openapi.json`).then((r) => r.json());
     const docsHtml = await fetch(`${base}/docs`).then((r) => r.text());
 
-    // Servers points to the live origin
-    assert.equal(spec.servers?.[0]?.url, base);
+    // Servers uses relative root '/' by default so cached specs cannot be poisoned by proxy headers
+    assert.equal(spec.servers?.[0]?.url, "/");
 
     // Rich top-level guide sections for Scalar sidebar
     const desc: string = spec.info?.description ?? "";
@@ -2202,11 +2207,106 @@ test("Security hardening: rate limiting returns 429, normalization stays linear-
   assert.ok(elapsedMs < 50, `Expected linear-time normalization (<50ms), got ${elapsedMs.toFixed(2)}ms`);
 
   // 3. GitHub Actions workflows explicitly restrict token permissions to contents: read
-  for (const wf of [".github/workflows/ci.yml", ".github/workflows/scrape-and-sync.yml"]) {
+  for (const wf of [
+    ".github/workflows/ci.yml",
+    ".github/workflows/scrape-and-sync.yml",
+    ".github/workflows/security.yml",
+  ]) {
     const content = fs.readFileSync(path.resolve(process.cwd(), wf), "utf8");
     assert.match(content, /^permissions:\s*\n\s+contents:\s+read\b/m);
   }
 });
+
+test("Security hardening round 2: fuzzy query limits, non-cacheable 429/errors, trust-proxy XFF spoofing defense, OpenAPI host isolation, and bounded readCache", async () => {
+  const store = await buildTestStore();
+
+  // 1. Direct server ignores spoofed X-Forwarded-For and marks 429 responses Cache-Control: no-store
+  const limitedApp = createApp(store, { rateLimitMax: 2, rateLimitWindowMs: 60_000, trustProxy: false });
+  const limitedServer = await new Promise<ReturnType<typeof limitedApp.listen>>((resolve) => {
+    const s = limitedApp.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const addr = limitedServer.address() as AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const r1 = await fetch(`${base}/v1/summary`, { headers: { "X-Forwarded-For": "203.0.113.1" } });
+    assert.equal(r1.status, 200);
+    assert.match(r1.headers.get("cache-control") || "", /s-maxage=300/);
+
+    const r2 = await fetch(`${base}/v1/summary`, { headers: { "X-Forwarded-For": "203.0.113.2" } });
+    assert.equal(r2.status, 200);
+
+    // Rotating X-Forwarded-For MUST NOT bypass the rate limit; 429 MUST NOT be publicly cached
+    const r3 = await fetch(`${base}/v1/summary`, { headers: { "X-Forwarded-For": "203.0.113.3" } });
+    assert.equal(r3.status, 429);
+    assert.equal(r3.headers.get("cache-control"), "no-store");
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      limitedServer.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+
+  // 2. OpenAPI spec ignores untrusted X-Forwarded-Host / X-Forwarded-Proto, and long queries return 400 + no-store
+  await withServer(store, async (base) => {
+    const specResp = await fetch(`${base}/openapi.json`, {
+      headers: {
+        "X-Forwarded-Host": "evil.example",
+        "X-Forwarded-Proto": "javascript",
+      },
+    });
+    assert.equal(specResp.status, 200);
+    const specText = await specResp.text();
+    assert.equal(specText.includes("evil.example"), false);
+    const specJson = JSON.parse(specText) as { servers: Array<{ url: string }> };
+    assert.equal(specJson.servers[0]?.url, "/");
+
+    const longInput = "a".repeat(250);
+    for (const url of [
+      `${base}/v1/alerts/place?name=${longInput}`,
+      `${base}/v1/alerts/province?name=${longInput}`,
+      `${base}/v1/places/search?q=${longInput}`,
+      `${base}/v1/alerts?p_code=${longInput}`,
+      `${base}/v1/documents?bulletin_type=${longInput}`,
+    ]) {
+      const resp = await fetch(url);
+      assert.equal(resp.status, 400, `Expected 400 for ${url}`);
+      assert.equal(resp.headers.get("cache-control"), "no-store");
+    }
+  });
+
+  // 3. Direct fuzzy matcher stays fast on multi-kilobyte inputs
+  const hugeA = "x".repeat(5_000);
+  const hugeB = "y".repeat(5_000);
+  const start = performance.now();
+  assert.deepEqual(resolvePlacesByName(store.allPlaces, hugeA, ["ds_division"]), []);
+  assert.equal(fuzzyScore(hugeA, hugeB), 0);
+  assert.ok(performance.now() - start < 50);
+
+  // 4. Read cache stays strictly bounded (<= 256 entries) even under 350 distinct filter keys
+  const cachedStore = await DisasterStore.create(
+    {
+      places: [],
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    { url: null, readCacheTtlMs: 60_000 }
+  );
+  try {
+    for (let i = 0; i < 350; i++) {
+      await cachedStore.queryFilteredAlerts({ p_code: `LK99${i}` });
+    }
+    assert.ok(
+      cachedStore.readCacheSize <= 256,
+      `Expected readCacheSize <= 256, got ${cachedStore.readCacheSize}`
+    );
+  } finally {
+    cachedStore.close();
+  }
+});
+
 
 
 

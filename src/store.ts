@@ -365,6 +365,7 @@ export class DisasterStore {
   private readonly client: Client;
   private readonly txStorage = new AsyncLocalStorage<Transaction>();
   private readonly readCacheTtlMs: number;
+  private readonly maxReadCacheEntries = 256;
   private readonly readCache = new Map<string, { expiresAt: number; value: unknown }>();
   private placesCache: PlaceRecord[] = [];
   private placesByPcode = new Map<string, PlaceRecord>();
@@ -564,21 +565,44 @@ export class DisasterStore {
     return this.client.execute({ sql, args });
   }
 
+  get readCacheSize(): number {
+    return this.readCache.size;
+  }
+
   clearReadCache(): void {
     this.readCache.clear();
   }
 
   private async cachedRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
-    if (this.readCacheTtlMs <= 0 || this.txStorage.getStore()) {
+    if (this.readCacheTtlMs <= 0 || this.txStorage.getStore() || key.length > 256) {
       return loader();
     }
     const now = Date.now();
     const cached = this.readCache.get(key);
-    if (cached && cached.expiresAt > now) {
-      return cached.value as T;
+    if (cached) {
+      if (cached.expiresAt > now) {
+        // Refresh insertion order for LRU eviction
+        this.readCache.delete(key);
+        this.readCache.set(key, cached);
+        return cached.value as T;
+      }
+      this.readCache.delete(key);
     }
     const value = await loader();
-    this.readCache.set(key, { expiresAt: now + this.readCacheTtlMs, value });
+    const writeNow = Date.now();
+    if (this.readCache.size >= this.maxReadCacheEntries) {
+      for (const [entryKey, entry] of this.readCache) {
+        if (entry.expiresAt <= writeNow) {
+          this.readCache.delete(entryKey);
+        }
+      }
+      while (this.readCache.size >= this.maxReadCacheEntries) {
+        const oldestKey = this.readCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.readCache.delete(oldestKey);
+      }
+    }
+    this.readCache.set(key, { expiresAt: writeNow + this.readCacheTtlMs, value });
     return value;
   }
 

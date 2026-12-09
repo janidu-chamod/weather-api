@@ -15,6 +15,7 @@ import {
   distanceToGeometry,
   DS_ONLY_ALIASES,
   extractParenNorms,
+  MAX_PLACE_QUERY_LEN,
   normalizeName,
   PLACE_ALIASES,
   pointInGeometry,
@@ -283,17 +284,49 @@ function placesOverlap(a: PlaceRecord, b: PlaceRecord): boolean {
   return false;
 }
 
+const MAX_FILTER_PARAM_LEN = 64;
+
+function resolveTrustProxy(option?: boolean | number | string): boolean | number | string {
+  if (option !== undefined) return option;
+  const raw = (process.env.TRUST_PROXY || "").trim().toLowerCase();
+  if (raw) {
+    if (raw === "false" || raw === "0" || raw === "off" || raw === "no") return false;
+    if (raw === "true" || raw === "on" || raw === "yes") return 1;
+    if (raw === "loopback" || raw === "linklocal" || raw === "uniquelocal") return raw;
+    const hops = Number.parseInt(raw, 10);
+    if (Number.isFinite(hops) && hops > 0 && hops <= 10) return hops;
+  }
+  if (process.env.VERCEL === "1") return 1;
+  return false;
+}
+
+function resolveOpenApiServerUrl(): string {
+  const configured = (process.env.PUBLIC_BASE_URL || "").trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore invalid PUBLIC_BASE_URL and fall back to relative root
+    }
+  }
+  return "/";
+}
+
 export interface CreateAppOptions {
   frontendDir?: string;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
+  trustProxy?: boolean | number | string;
 }
 
 export function createApp(store: DisasterStore, options: CreateAppOptions = {}) {
   const frontendDir = options.frontendDir ?? path.resolve(process.cwd(), "frontend");
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", 1);
+  app.set("trust proxy", resolveTrustProxy(options.trustProxy));
 
   const envRateLimitMax = Number.parseInt(process.env.RATE_LIMIT_MAX || "", 10);
   const rateLimitMax =
@@ -306,10 +339,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     limit: rateLimitMax,
     standardHeaders: "draft-8",
     legacyHeaders: false,
-    message: { detail: "Too many requests. Please slow down and try again shortly." },
+    handler: (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(429).json({
+        detail: "Too many requests. Please slow down and try again shortly.",
+      });
+    },
   });
 
-  // Wildcard CORS and CDN edge caching for public read-only endpoints
+  // Security headers and wildcard CORS for public read-only endpoints
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -319,6 +357,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (req.method === "OPTIONS") {
       return res.sendStatus(204);
     }
+    next();
+  });
+
+  // Enforce per-IP rate limiting before setting any public Cache-Control headers
+  app.use(publicRateLimiter);
+
+  // CDN edge caching for successful public read-only responses (never cache 4xx/5xx errors)
+  app.use((req, res, next) => {
     if (req.method === "GET" && req.path === "/health") {
       res.setHeader("Cache-Control", "no-store");
     } else if (
@@ -326,11 +372,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       (req.path === "/openapi.json" || req.path.startsWith("/v1/"))
     ) {
       res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=60");
+      const origWriteHead = res.writeHead.bind(res);
+      res.writeHead = ((statusCode: number, ...args: unknown[]) => {
+        if (statusCode >= 400) {
+          res.setHeader("Cache-Control", "no-store");
+        }
+        return (origWriteHead as (...a: unknown[]) => Response)(statusCode, ...args);
+      }) as typeof res.writeHead;
     }
     next();
   });
-
-  app.use(publicRateLimiter);
 
   const hasFrontendDir = fs.existsSync(frontendDir);
   if (hasFrontendDir) {
@@ -367,12 +418,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     return res.type("image/png").sendFile(iconFilePath);
   });
 
-  app.get("/openapi.json", (req: Request, res: Response) => {
-    const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
-    const forwardedHost = req.get("x-forwarded-host")?.split(",")[0]?.trim();
-    const host = forwardedHost || req.get("host");
-    const proto = forwardedProto || req.protocol || "https";
-    const serverUrl = host ? `${proto}://${host}` : "/";
+  app.get("/openapi.json", (_req: Request, res: Response) => {
+    // Use a relative server URL (or explicitly configured PUBLIC_BASE_URL) so publicly cached
+    // OpenAPI specs cannot be poisoned by untrusted X-Forwarded-Host / X-Forwarded-Proto headers.
+    const serverUrl = resolveOpenApiServerUrl();
 
     const langParam = {
       name: "lang",
@@ -2064,6 +2113,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (name.length < 2) {
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
     }
+    if (name.length > MAX_PLACE_QUERY_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'name' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
+      });
+    }
 
     const places = resolvePlacesByName(store.allPlaces, name, [
       "district",
@@ -2205,6 +2259,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const lang = langRes.value;
     if (name.length < 2) {
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
+    }
+    if (name.length > MAX_PLACE_QUERY_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'name' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
+      });
     }
 
     const [province] = resolvePlacesByName(store.allPlaces, name, ["province"]);
@@ -2459,6 +2518,27 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         ? req.query.p_code.trim().toUpperCase()
         : undefined;
 
+    if (bulletinType && bulletinType.length > MAX_FILTER_PARAM_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'bulletin_type' must be at most ${MAX_FILTER_PARAM_LEN} characters.`,
+      });
+    }
+    if (districtRaw && districtRaw.length > MAX_PLACE_QUERY_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'district' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
+      });
+    }
+    if (provinceRaw && provinceRaw.length > MAX_PLACE_QUERY_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'province' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
+      });
+    }
+    if (pCodeRaw && pCodeRaw.length > MAX_FILTER_PARAM_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'p_code' must be at most ${MAX_FILTER_PARAM_LEN} characters.`,
+      });
+    }
+
     let districtPcode: string | undefined;
     let districtPlace: PlaceRecord | undefined;
     if (districtRaw) {
@@ -2580,6 +2660,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       typeof req.query.bulletin_type === "string" && req.query.bulletin_type.trim()
         ? req.query.bulletin_type.trim()
         : undefined;
+    if (bulletinType && bulletinType.length > MAX_FILTER_PARAM_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'bulletin_type' must be at most ${MAX_FILTER_PARAM_LEN} characters.`,
+      });
+    }
     const includeExpired = parseBool(req.query.include_expired);
     const includeSuperseded = parseBool(req.query.include_superseded);
     const limit = limitRes.value ?? 50;
@@ -2763,6 +2848,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     if (!q.trim()) {
       return res.status(400).json({ detail: "Query parameter 'q' is required." });
+    }
+    if (q.trim().length > MAX_PLACE_QUERY_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'q' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
+      });
     }
 
     const normQ = normalizeName(q);

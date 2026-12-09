@@ -1274,9 +1274,15 @@ export function inferBulletinType(
 }
 
 // --- Pure-JS Fuzzy Matching ---
+const MAX_FUZZY_INPUT_LEN = 64;
+const MAX_PARTIAL_WINDOWS = 40;
+export const MAX_PLACE_QUERY_LEN = 100;
+
 function levenshtein(a: string, b: string): number {
-  const m = a.length;
-  const n = b.length;
+  const sa = a.length > MAX_FUZZY_INPUT_LEN ? a.slice(0, MAX_FUZZY_INPUT_LEN) : a;
+  const sb = b.length > MAX_FUZZY_INPUT_LEN ? b.slice(0, MAX_FUZZY_INPUT_LEN) : b;
+  const m = sa.length;
+  const n = sb.length;
   if (m === 0) return n;
   if (n === 0) return m;
   let prev = new Array<number>(n + 1);
@@ -1285,7 +1291,7 @@ function levenshtein(a: string, b: string): number {
   for (let i = 1; i <= m; i++) {
     curr[0] = i;
     for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const cost = sa[i - 1] === sb[j - 1] ? 0 : 1;
       curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
     }
     [prev, curr] = [curr, prev];
@@ -1294,32 +1300,42 @@ function levenshtein(a: string, b: string): number {
 }
 
 function similarityRatio(a: string, b: string): number {
-  const maxLen = Math.max(a.length, b.length);
+  const sa = a.length > MAX_FUZZY_INPUT_LEN ? a.slice(0, MAX_FUZZY_INPUT_LEN) : a;
+  const sb = b.length > MAX_FUZZY_INPUT_LEN ? b.slice(0, MAX_FUZZY_INPUT_LEN) : b;
+  const maxLen = Math.max(sa.length, sb.length);
   if (maxLen === 0) return 100;
-  return ((maxLen - levenshtein(a, b)) / maxLen) * 100;
+  return ((maxLen - levenshtein(sa, sb)) / maxLen) * 100;
 }
 
 function partialRatio(shorter: string, longer: string): number {
-  if (shorter.length === 0) return 0;
-  if (shorter.length > longer.length) return partialRatio(longer, shorter);
-  if (longer.includes(shorter)) return 100;
+  const a = shorter.length > MAX_FUZZY_INPUT_LEN ? shorter.slice(0, MAX_FUZZY_INPUT_LEN) : shorter;
+  const b = longer.length > MAX_FUZZY_INPUT_LEN ? longer.slice(0, MAX_FUZZY_INPUT_LEN) : longer;
+  if (a.length === 0) return 0;
+  if (a.length > b.length) return partialRatio(b, a);
+  if (b.includes(a)) return 100;
+  const win = a.length;
+  const maxOffset = Math.min(b.length - win, MAX_PARTIAL_WINDOWS);
   let best = 0;
-  const win = shorter.length;
-  for (let i = 0; i <= longer.length - win; i++) {
-    const score = similarityRatio(shorter, longer.slice(i, i + win));
-    if (score > best) best = score;
+  for (let i = 0; i <= maxOffset; i++) {
+    const score = similarityRatio(a, b.slice(i, i + win));
+    if (score > best) {
+      best = score;
+      if (best >= 99.9) break;
+    }
   }
   return best;
 }
 
 export function fuzzyScore(query: string, candidate: string): number {
   if (!query || !candidate) return 0;
-  if (query === candidate) return 100;
-  const base = similarityRatio(query, candidate);
-  const minLen = Math.min(query.length, candidate.length);
-  const maxLen = Math.max(query.length, candidate.length);
+  const q = query.length > MAX_FUZZY_INPUT_LEN ? query.slice(0, MAX_FUZZY_INPUT_LEN) : query;
+  const c = candidate.length > MAX_FUZZY_INPUT_LEN ? candidate.slice(0, MAX_FUZZY_INPUT_LEN) : candidate;
+  if (q === c) return 100;
+  const base = similarityRatio(q, c);
+  const minLen = Math.min(q.length, c.length);
+  const maxLen = Math.max(q.length, c.length);
   if (maxLen / Math.max(1, minLen) >= 1.5) {
-    return Math.max(base, partialRatio(query, candidate) * 0.9);
+    return Math.max(base, partialRatio(q, c) * 0.9);
   }
   return base;
 }
@@ -1331,6 +1347,7 @@ export function resolvePlacesByName(
   parentDistrict: string | null = null,
   fuzzyCutoff = 80
 ): PlaceRecord[] {
+  if (name.trim().length > MAX_PLACE_QUERY_LEN) return [];
   const normTarget = normalizeName(name);
   if (!normTarget) return [];
 
