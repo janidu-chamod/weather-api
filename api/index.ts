@@ -66,6 +66,7 @@ function getApp() {
 }
 
 const entryApp = express();
+entryApp.disable("x-powered-by");
 entryApp.use((req, res, next) => {
   getApp()
     .then((app) => app(req, res, next))
