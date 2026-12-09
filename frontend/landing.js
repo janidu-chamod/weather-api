@@ -222,12 +222,9 @@ function updateLangButtons(activeLang) {
 
 async function hydrateLiveTelemetry() {
   try {
-    const [summary, status] = await Promise.all([
-      fetch("/v1/summary").then((r) => r.json()),
-      fetch("/v1/status").then((r) => r.json()),
-    ]);
+    const summary = await fetch("/v1/summary").then((r) => r.json());
 
-    const sources = status.meta?.sources || {};
+    const sources = summary.meta?.sources || {};
     const sourceEntries = Object.entries(sources);
     const totalFeeds = sourceEntries.length || 6;
     const liveFeeds = sourceEntries.filter(([, info]) => info.status === "live").length;

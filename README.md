@@ -10,7 +10,7 @@ Node.js 22+, TypeScript, Express 5, and **Turso / libSQL (`@libsql/client`)** se
 - **Authentication:** None required — public read-only API (`GET`, `OPTIONS`).
 - **CORS:** Wildcard enabled (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile apps.
 - **Cache headers:**
-  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=60`
+  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=600, stale-while-revalidate=60`
   - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)
   - `/health`: `Cache-Control: no-store`
 - **Conditional requests (`ETag` / `304`):** Pass the previous `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when data has not changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.
@@ -205,7 +205,7 @@ curl http://localhost:3000/v1/status
 ## Persistence & GitHub Workflows
 
 - `data/places.json` holds the static 414 Sri Lanka boundary polygons (Provinces, Districts, DS Divisions, River Basins, Marine Zones) and is loaded into RAM at startup—never written by bots and never stored in Turso.
-- Live operational tables (`documents`, `alerts`, `audit_rejected`, `system_status`, `alert_events`, `seen_urls`, `failed_urls`) are stored in **Turso** (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`). In remote mode, `DisasterStore` uses a short 30-second in-memory read cache (invalidated immediately on writes) combined with Vercel CDN `s-maxage=300` caching to minimize Turso row reads and bandwidth.
+- Live operational tables (`documents`, `alerts`, `audit_rejected`, `system_status`, `alert_events`, `seen_urls`, `failed_urls`) are stored in **Turso** (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`). In remote mode, `DisasterStore` uses a short 30-second in-memory read cache (invalidated immediately on writes) combined with Vercel CDN `s-maxage=600` caching to minimize Turso row reads and bandwidth.
 - `data/disaster.sqlite` (`-wal`, `-shm`) and `data/cache/` are local-only runtime artifacts ignored by `.gitignore`.
 - `.github/workflows/ci.yml` runs `npm ci --no-audit --no-fund`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
 - `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts` via `workflow_dispatch` (triggered every 30 minutes by an external cron / Cloudflare Worker) writing directly to Turso using `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `GEMINI_API_KEY` (or `GOOGLE_AI_API_KEY`), `GROQ_API_KEY`, and `OPENROUTER_API_KEY`—with **zero Git bot commits** and **zero unnecessary Vercel rebuilds**.
@@ -215,7 +215,8 @@ curl http://localhost:3000/v1/status
 
 The repository includes `api/index.ts`, `vercel.json`, and `.vercelignore` for serverless Node.js 22 deployment on Vercel:
 
-- `vercel.json` sets `"framework": null`, runs `npm run build` (Tailwind CSS + TypeScript) and copies `frontend/` to `public_vercel/static`, sets `maxDuration: 60` for `api/index.ts`, bundles `data/places.json` and `frontend/**`, and rewrites all routes (`/(.*)`) to `/api`.
+- `vercel.json` sets `"framework": null`, runs `npm run build` (Tailwind CSS + TypeScript), then publishes `public_vercel/`: `frontend/` is copied to `public_vercel/static`, while `index.html` and `map.html` are also copied to the output root so `/` and `/map` are served straight from the CDN with **zero function invocations**. `maxDuration: 60` is set for `api/index.ts`, which bundles `data/places.json` and `frontend/**`; `/favicon.ico` is rewritten to a static PNG, and the remaining routes (`/(.*)`) are rewritten to `/api`.
+- `headers` in `vercel.json` re-apply the page CSP / `Referrer-Policy` / `X-Frame-Options` / `Permissions-Policy` / `COOP` headers to the now-static `/` and `/map` responses, and give that HTML `s-maxage=3600` (a deploy purges the edge cache).
 - Add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel Project Settings → Environment Variables so every serverless instance reads live alerts directly from Turso without redeploying.
 - Set Vercel Project Settings **Node.js Version** to `22.x` (declared in `package.json` `engines`) and **Framework Preset** to `Other`. The Vercel deployment is read-only and only needs `TURSO_DATABASE_URL` and a read-only `TURSO_AUTH_TOKEN`.
 

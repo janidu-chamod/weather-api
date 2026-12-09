@@ -1046,7 +1046,7 @@ test("seed export preserves seen_urls and /v1/status caches active documents", a
 
   try {
     const statusRes = await fetch(`${base}/v1/status`);
-    assert.match(statusRes.headers.get("cache-control") || "", /s-maxage=300/);
+    assert.match(statusRes.headers.get("cache-control") || "", /s-maxage=600/);
     const statusBody = (await statusRes.json()) as { active_documents: Array<{ id: number }> };
     assert.deepEqual(
       statusBody.active_documents.map((d) => d.id),
@@ -2256,7 +2256,7 @@ test("Security hardening round 2: fuzzy query limits, non-cacheable 429/errors, 
 
     const r1 = await fetch(`${base}/v1/summary`, { headers: { "X-Forwarded-For": "203.0.113.1" } });
     assert.equal(r1.status, 200);
-    assert.match(r1.headers.get("cache-control") || "", /s-maxage=300/);
+    assert.match(r1.headers.get("cache-control") || "", /s-maxage=600/);
 
     const r2 = await fetch(`${base}/v1/summary`, { headers: { "X-Forwarded-For": "203.0.113.2" } });
     assert.equal(r2.status, 200);

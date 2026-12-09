@@ -402,7 +402,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       req.method === "GET" &&
       (req.path === "/openapi.json" || req.path.startsWith("/v1/"))
     ) {
-      res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=60");
+      res.setHeader("Cache-Control", "public, max-age=0, s-maxage=600, stale-while-revalidate=60");
       const origWriteHead = res.writeHead.bind(res);
       res.writeHead = ((statusCode: number, ...args: unknown[]) => {
         if (statusCode >= 400) {
@@ -548,7 +548,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "- **Authentication:** None required — public read-only API (`GET`, `OPTIONS`).",
       "- **CORS:** Wildcard origin (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile WebViews. Allowed request headers: `Content-Type`, `If-None-Match`; exposed response headers: `ETag`, `RateLimit`, `RateLimit-Policy`; preflight results cached for 24 hours.",
       "- **Cache headers:**",
-      "  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=60`",
+      "  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=600, stale-while-revalidate=60`",
       "  - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)",
       "  - `/health`, error responses (`4xx` / `5xx`, including `429`): `Cache-Control: no-store`",
       "- **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.",
@@ -646,7 +646,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           },
           CacheControl: {
             description: "HTTP cache policy for CDN edge and browser clients.",
-            schema: { type: "string", example: "public, max-age=0, s-maxage=300, stale-while-revalidate=60" },
+            schema: { type: "string", example: "public, max-age=0, s-maxage=600, stale-while-revalidate=60" },
           },
         },
         schemas: {
