@@ -116,10 +116,36 @@ function highlightXml(xml) {
   );
 }
 
+function sanitizeSameOriginApiUrl(raw) {
+  const fallback = new URL("/v1/summary", window.location.origin);
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return fallback;
+  const candidate = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  if (candidate.startsWith("//") || candidate.startsWith("/\\")) return fallback;
+  try {
+    const parsed = new URL(candidate, window.location.origin);
+    if (
+      parsed.origin !== window.location.origin ||
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    ) {
+      return fallback;
+    }
+    const p = parsed.pathname;
+    if (!p.startsWith("/v1/") && p !== "/health" && p !== "/openapi.json") {
+      return fallback;
+    }
+    parsed.hash = "";
+    return parsed;
+  } catch {
+    return fallback;
+  }
+}
+
 function buildPathWithLang(basePath, lang, supportsLang) {
-  if (!supportsLang) return basePath;
-  const url = new URL(basePath, window.location.origin);
-  url.searchParams.set("lang", lang);
+  const url = sanitizeSameOriginApiUrl(basePath);
+  if (supportsLang) {
+    url.searchParams.set("lang", lang);
+  }
   return `${url.pathname}${url.search}`;
 }
 
@@ -131,13 +157,14 @@ async function runPlayground(customPath = null) {
   const sizeEl = document.getElementById("pgPayloadSize");
   const rawLink = document.getElementById("pgRawLink");
 
-  let reqPath = (customPath ?? input.value).trim();
-  if (!reqPath.startsWith("/")) reqPath = `/${reqPath}`;
-  // Restrict playground fetches to same-origin API paths
-  if (reqPath.startsWith("//")) reqPath = "/v1/summary";
+  const safeUrl = sanitizeSameOriginApiUrl(customPath ?? input.value);
+  const reqPath = `${safeUrl.pathname}${safeUrl.search}`;
   pgState.currentPath = reqPath;
   input.value = reqPath;
-  rawLink.href = reqPath;
+  // Mutate pathname & search on the same-origin anchor so protocol/origin can never be tainted
+  rawLink.pathname = safeUrl.pathname;
+  rawLink.search = safeUrl.search;
+  rawLink.hash = "";
 
   statusEl.textContent = "Fetching...";
   statusEl.className = "text-zinc-400";

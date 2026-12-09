@@ -874,8 +874,18 @@ export function sanitizeLocalizedHeadline(
 }
 
 export function normalizeName(name: string): string {
-  const withoutParens = name.replace(/\(.*?\)/g, "");
-  const withoutTrailingDigits = withoutParens.replace(/\s+\d+$/, "");
+  const bounded = name.length > 256 ? name.slice(0, 256) : name;
+  const withoutParens = bounded.replace(/\([^()]*\)/g, "");
+  let end = withoutParens.length;
+  while (end > 0) {
+    const code = withoutParens.charCodeAt(end - 1);
+    if (code < 48 || code > 57) break;
+    end -= 1;
+  }
+  const withoutTrailingDigits =
+    end < withoutParens.length && end > 0 && /\s/.test(withoutParens[end - 1])
+      ? withoutParens.slice(0, end).trimEnd()
+      : withoutParens;
   return withoutTrailingDigits.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
@@ -897,8 +907,9 @@ export function canonicalizeSlSpelling(norm: string): string {
 }
 
 export function extractParenNorms(name: string): string[] {
+  const bounded = name.length > 256 ? name.slice(0, 256) : name;
   const results: string[] = [];
-  for (const match of name.matchAll(/\(([^)]+)\)/g)) {
+  for (const match of bounded.matchAll(/\(([^()]+)\)/g)) {
     const norm = match[1].toLowerCase().replace(/[^a-z0-9]/g, "");
     if (norm.length >= 3 && !results.includes(norm)) {
       results.push(norm);

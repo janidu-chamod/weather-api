@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createApp } from "../src/app.js";
+import { extractParenNorms, normalizeName } from "../src/places.js";
 import { DisasterStore, loadPlacesFromFile, toIsoSlst } from "../src/store.js";
 import type { SeedDataset } from "../src/types.js";
 
@@ -2153,5 +2154,51 @@ test("OpenAPI spec matches live endpoint schemas, error codes, and developer gui
     );
   });
 });
+
+test("Security hardening: rate limiting returns 429, normalization stays linear-time, GeoJSON preserves content-type, and workflows declare read-only permissions", async () => {
+  // 1. Rate limiting protects routes including /, /map, /favicon.ico, and /v1/*
+  const store = await buildTestStore();
+  const limitedApp = createApp(store, { rateLimitMax: 2, rateLimitWindowMs: 60_000 });
+  const server = await new Promise<ReturnType<typeof limitedApp.listen>>((resolve) => {
+    const s = limitedApp.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const addr = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const first = await fetch(`${base}/v1/places/LK1127/geometry`);
+    assert.equal(first.status, 200);
+    assert.match(first.headers.get("content-type") || "", /application\/geo\+json/);
+    assert.ok(first.headers.get("etag"));
+    assert.ok(first.headers.get("ratelimit") || first.headers.get("ratelimit-limit"));
+
+    const second = await fetch(`${base}/health`);
+    assert.equal(second.status, 200);
+
+    const third = await fetch(`${base}/`);
+    assert.equal(third.status, 429);
+    const rateLimitedBody = (await third.json()) as { detail: string };
+    assert.match(rateLimitedBody.detail, /Too many requests/i);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+
+  // 2. normalizeName and extractParenNorms run in linear time on pathological inputs
+  assert.equal(normalizeName("Kandy (Four Gravets) 2"), "kandy");
+  assert.deepEqual(extractParenNorms("Kandy (Four Gravets) (Central)"), ["fourgravets", "central"]);
+  const pathological = "(".repeat(50_000) + " ".repeat(50_000) + "a";
+  const startMs = performance.now();
+  assert.equal(normalizeName(pathological), "");
+  assert.deepEqual(extractParenNorms(pathological), []);
+  const elapsedMs = performance.now() - startMs;
+  assert.ok(elapsedMs < 50, `Expected linear-time normalization (<50ms), got ${elapsedMs.toFixed(2)}ms`);
+
+  // 3. GitHub Actions workflows explicitly restrict token permissions to contents: read
+  for (const wf of [".github/workflows/ci.yml", ".github/workflows/scrape-and-sync.yml"]) {
+    const content = fs.readFileSync(path.resolve(process.cwd(), wf), "utf8");
+    assert.match(content, /^permissions:\s*\n\s+contents:\s+read\b/m);
+  }
+});
+
 
 

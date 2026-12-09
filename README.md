@@ -53,6 +53,7 @@ All error responses return JSON in a uniform envelope:
 | `304` | **Not Modified** | `If-None-Match` matched the current `ETag` — reuse your cached payload |
 | `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` ISO timestamp, `name` shorter than 2 chars, missing `q`, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter |
 | `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS Divisions and marine zones |
+| `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute); back off and honor `RateLimit` headers |
 | `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only) |
 | `500` | **Internal Server Error** | Unexpected server or database error |
 

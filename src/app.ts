@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
+import rateLimit from "express-rate-limit";
 import {
   getGeminiApiKey,
   getGeminiModel,
@@ -140,8 +141,7 @@ function sendJsonWithEtag(req: Request, res: Response, payload: unknown): Respon
   if (etagMatches(req.header("if-none-match"), etag)) {
     return res.sendStatus(304);
   }
-  res.type("application/json");
-  return res.send(body);
+  return res.json(payload);
 }
 
 function resolveLocalizedHeadline(
@@ -285,12 +285,29 @@ function placesOverlap(a: PlaceRecord, b: PlaceRecord): boolean {
 
 export interface CreateAppOptions {
   frontendDir?: string;
+  rateLimitMax?: number;
+  rateLimitWindowMs?: number;
 }
 
 export function createApp(store: DisasterStore, options: CreateAppOptions = {}) {
   const frontendDir = options.frontendDir ?? path.resolve(process.cwd(), "frontend");
   const app = express();
   app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+
+  const envRateLimitMax = Number.parseInt(process.env.RATE_LIMIT_MAX || "", 10);
+  const rateLimitMax =
+    options.rateLimitMax ??
+    (Number.isFinite(envRateLimitMax) && envRateLimitMax > 0 ? envRateLimitMax : 300);
+  const rateLimitWindowMs = options.rateLimitWindowMs ?? 60_000;
+
+  const publicRateLimiter = rateLimit({
+    windowMs: rateLimitWindowMs,
+    limit: rateLimitMax,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { detail: "Too many requests. Please slow down and try again shortly." },
+  });
 
   // Wildcard CORS and CDN edge caching for public read-only endpoints
   app.use((req, res, next) => {
@@ -313,34 +330,41 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     next();
   });
 
-  if (fs.existsSync(frontendDir)) {
+  app.use(publicRateLimiter);
+
+  const hasFrontendDir = fs.existsSync(frontendDir);
+  if (hasFrontendDir) {
     app.use("/static", express.static(frontendDir));
   }
 
+  const indexFilePath = path.join(frontendDir, "index.html");
+  const mapFilePath = path.join(frontendDir, "map.html");
+  const iconFilePath = path.join(frontendDir, "images", "sri-lanka.png");
+  const hasIndexFile = hasFrontendDir && fs.existsSync(indexFilePath);
+  const hasMapFile = hasFrontendDir && fs.existsSync(mapFilePath);
+  const hasIconFile = hasFrontendDir && fs.existsSync(iconFilePath);
+
   app.get("/", (_req: Request, res: Response) => {
-    const indexFile = path.join(frontendDir, "index.html");
-    if (!fs.existsSync(indexFile)) {
+    if (!hasIndexFile) {
       return res.json({ service: "Sri Lanka Disaster & Weather Alerts API", docs: "/docs" });
     }
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-    return res.sendFile(indexFile);
+    return res.sendFile(indexFilePath);
   });
 
   app.get("/map", (_req: Request, res: Response) => {
-    const mapFile = path.join(frontendDir, "map.html");
-    if (!fs.existsSync(mapFile)) {
+    if (!hasMapFile) {
       return res.redirect("/");
     }
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-    return res.sendFile(mapFile);
+    return res.sendFile(mapFilePath);
   });
 
   app.get("/favicon.ico", (_req: Request, res: Response) => {
-    const iconFile = path.join(frontendDir, "images", "sri-lanka.png");
-    if (!fs.existsSync(iconFile)) {
+    if (!hasIconFile) {
       return res.sendStatus(204);
     }
-    return res.type("image/png").sendFile(iconFile);
+    return res.type("image/png").sendFile(iconFilePath);
   });
 
   app.get("/openapi.json", (req: Request, res: Response) => {
@@ -457,6 +481,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "| `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |",
       "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` shorter than 2 chars, missing `q`, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter. |",
       "| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS divisions and marine zones. |",
+      "| `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |",
       "| `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |",
       "| `500` | **Internal Server Error** | Unexpected server or database error. |",
       "",
@@ -2842,7 +2867,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     res.setHeader("ETag", etag);
     res.setHeader("Cache-Control", "public, max-age=86400");
     res.setHeader("Content-Type", "application/geo+json");
-    return res.send(JSON.stringify(feature));
+    return res.json(feature);
   });
 
   app.get("/v1/status", async (req: Request, res: Response) => {
