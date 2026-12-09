@@ -29,7 +29,7 @@ export const DMC_FEEDS: FeedDefinition[] = [
   },
   {
     source_system: "irrigation_hydrology",
-    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=6&Itemid=277&limit=5&lang=en`,
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=6&Itemid=277&limit=20&lang=en`,
   },
   {
     source_system: "meteo_tsunami",
@@ -37,7 +37,7 @@ export const DMC_FEEDS: FeedDefinition[] = [
   },
   {
     source_system: "irrigation_flood",
-    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=8&limit=5&lang=en`,
+    url: `${BASE_URL}/index.php?option=com_dmcreports&view=reports&report_type_id=8&limit=10&lang=en`,
   },
 ];
 
@@ -664,25 +664,52 @@ export async function pollOnce(
         }
       }
       let unseen = unseenCandidates;
-      if (
-        unseen.length > 0 &&
-        (sourceSystem === "irrigation_hydrology" ||
-          sourceSystem === "meteo_tsunami" ||
-          sourceSystem === "irrigation_flood")
-      ) {
-        const latestIssued = await store.getLatestIssuedAtBySource(sourceSystem);
-        if (latestIssued) {
-          const latestIssuedMs = Date.parse(
-            latestIssued.replace(" ", "T") + (latestIssued.endsWith("Z") ? "" : "Z")
-          );
-          if (Number.isFinite(latestIssuedMs)) {
-            unseen = unseen.filter((item) => {
-              const utc = parseReportTimestamp(item.published_at.replace("T", " "));
-              if (!utc) return true;
-              const itemMs = Date.parse(utc.replace(" ", "T") + "Z");
-              return !Number.isFinite(itemMs) || itemMs >= latestIssuedMs - 24 * 3600_000;
-            });
+      const toUtcMs = (ts: string | null): number =>
+        ts ? Date.parse(ts.replace(" ", "T") + (ts.endsWith("Z") ? "" : "Z")) : NaN;
+      const itemPublishedMs = (item: FeedItem): number => {
+        const utc = parseReportTimestamp(item.published_at.replace("T", " "));
+        return utc ? Date.parse(utc.replace(" ", "T") + "Z") : NaN;
+      };
+
+      if (unseen.length > 0 && sourceSystem === "irrigation_hydrology") {
+        const [latestWaterIssued, latestFloodIssued] = await Promise.all([
+          store.getLatestIssuedAtBySource("irrigation_hydrology", ["water_level_report"]),
+          store.getLatestIssuedAtBySource(
+            ["irrigation_flood", "irrigation_hydrology"],
+            ["river_flood_warning", "river_flood_withdrawal"]
+          ),
+        ]);
+        const latestWaterMs = toUtcMs(latestWaterIssued);
+        const latestFloodMs = toUtcMs(latestFloodIssued);
+        unseen = unseen.filter((item) => {
+          const itemMs = itemPublishedMs(item);
+          if (!Number.isFinite(itemMs)) return true;
+          const bType = resolveBulletinType(sourceSystem, item.title, item.url);
+          if (bType === "river_flood_warning" || bType === "river_flood_withdrawal") {
+            return !Number.isFinite(latestFloodMs) || itemMs >= latestFloodMs - 48 * 3600_000;
           }
+          return !Number.isFinite(latestWaterMs) || itemMs >= latestWaterMs - 24 * 3600_000;
+        });
+      } else if (unseen.length > 0 && sourceSystem === "irrigation_flood") {
+        const latestFloodIssued = await store.getLatestIssuedAtBySource(
+          ["irrigation_flood", "irrigation_hydrology"],
+          ["river_flood_warning", "river_flood_withdrawal"]
+        );
+        const latestFloodMs = toUtcMs(latestFloodIssued);
+        if (Number.isFinite(latestFloodMs)) {
+          unseen = unseen.filter((item) => {
+            const itemMs = itemPublishedMs(item);
+            return !Number.isFinite(itemMs) || itemMs >= latestFloodMs - 48 * 3600_000;
+          });
+        }
+      } else if (unseen.length > 0 && sourceSystem === "meteo_tsunami") {
+        const latestIssued = await store.getLatestIssuedAtBySource(sourceSystem);
+        const latestIssuedMs = toUtcMs(latestIssued);
+        if (Number.isFinite(latestIssuedMs)) {
+          unseen = unseen.filter((item) => {
+            const itemMs = itemPublishedMs(item);
+            return !Number.isFinite(itemMs) || itemMs >= latestIssuedMs - 24 * 3600_000;
+          });
         }
       }
       if (!unseen.length) {
@@ -693,7 +720,9 @@ export async function pollOnce(
         continue;
       }
 
-      unseen = selectUnseenBatch(sourceSystem, unseen, maxNew);
+      const feedMaxNew =
+        options.maxNewPerFeed ?? (sourceSystem === "irrigation_hydrology" ? 12 : maxNew);
+      unseen = selectUnseenBatch(sourceSystem, unseen, feedMaxNew);
 
       // Oldest first so the newest bulletin stays active under granular supersession
       const batch = [...unseen].reverse();
@@ -719,8 +748,13 @@ export async function pollOnce(
             throw new Error("Downloaded payload is not a valid PDF");
           }
           const bulletinType = resolveBulletinType(sourceSystem, item.title, item.url);
+          const ingestSourceSystem: SourceSystem =
+            sourceSystem === "irrigation_hydrology" &&
+            (bulletinType === "river_flood_warning" || bulletinType === "river_flood_withdrawal")
+              ? "irrigation_flood"
+              : sourceSystem;
           const result = await ingester(store, {
-            sourceSystem,
+            sourceSystem: ingestSourceSystem,
             sourceUrl: item.url,
             pdfBytes: pdfResp.buffer,
             bulletinType,

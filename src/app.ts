@@ -1863,7 +1863,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     const infoBlocks = alerts
       .map((item) => {
-        const category = item.source_system === "meteo_advisory" ? "Met" : "Geo";
+        const category =
+          item.source_system === "meteo_advisory" ||
+          item.source_system === "irrigation_hydrology" ||
+          item.source_system === "irrigation_flood" ||
+          item.hazard === "flood"
+            ? "Met"
+            : "Geo";
         const urgency = item.severity === "high" ? "Immediate" : "Expected";
         const sev = item.severity === "high" ? "Severe" : "Moderate";
         const certainty = item.source_system === "dmc_sitrep" ? "Observed" : "Likely";
@@ -1996,10 +2002,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         : undefined;
 
     let districtPcode: string | undefined;
+    let districtPlace: PlaceRecord | undefined;
     if (districtRaw) {
       const byCode = store.getPlaceByPcode(districtRaw.toUpperCase());
       if (byCode?.admin_level === "district") {
         districtPcode = byCode.p_code;
+        districtPlace = byCode;
       } else {
         const [matched] = resolvePlacesByName(store.allPlaces, districtRaw, ["district"]);
         if (!matched) {
@@ -2008,14 +2016,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           });
         }
         districtPcode = matched.p_code;
+        districtPlace = matched;
       }
     }
 
     let provincePcode: string | undefined;
+    let provincePlace: PlaceRecord | undefined;
     if (provinceRaw) {
       const byCode = store.getPlaceByPcode(provinceRaw.toUpperCase());
       if (byCode?.admin_level === "province") {
         provincePcode = byCode.p_code;
+        provincePlace = byCode;
       } else {
         const [matched] = resolvePlacesByName(store.allPlaces, provinceRaw, ["province"]);
         if (!matched) {
@@ -2024,8 +2035,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           });
         }
         provincePcode = matched.p_code;
+        provincePlace = matched;
       }
     }
+
+    const canIncludeBasins = !adminRes.value || adminRes.value === "river_basin";
+    const districtOverlappingBasins =
+      canIncludeBasins && districtPlace
+        ? store.riverBasins
+            .filter((basin) => placesOverlap(districtPlace!, basin))
+            .map((basin) => basin.p_code)
+        : undefined;
+    const provinceOverlappingBasins =
+      canIncludeBasins && provincePlace
+        ? store.riverBasins
+            .filter((basin) => placesOverlap(provincePlace!, basin))
+            .map((basin) => basin.p_code)
+        : undefined;
 
     const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
@@ -2041,6 +2067,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         verification_status: verRes.value,
         district_pcode: districtPcode,
         province_pcode: provincePcode,
+        district_overlapping_basin_pcodes: districtOverlappingBasins,
+        province_overlapping_basin_pcodes: provinceOverlappingBasins,
         p_code: pCodeRaw,
         sinceMs: sinceRes.ms,
         include_expired: includeExpired,
@@ -2188,6 +2216,28 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       }
     >();
 
+    const districtPlaces = store.allPlaces.filter((p) => p.admin_level === "district");
+    const addDistrictAlert = (
+      districtName: string,
+      provinceName: string,
+      alert: (typeof activeAlerts)[number]
+    ) => {
+      const dKey = `${districtName}::${provinceName}`;
+      const dEntry = districtMap.get(dKey) ?? {
+        district: districtName,
+        province: provinceName,
+        alert_count: 0,
+        high_count: 0,
+        affected_families: 0,
+        deaths: 0,
+      };
+      dEntry.alert_count += 1;
+      if (alert.severity === "high") dEntry.high_count += 1;
+      dEntry.affected_families += alert.affected_families ?? 0;
+      dEntry.deaths += alert.deaths ?? 0;
+      districtMap.set(dKey, dEntry);
+    };
+
     for (const a of activeAlerts) {
       if (a.severity === "high") highSeverityCount += 1;
       totals.affected_families += a.affected_families ?? 0;
@@ -2213,20 +2263,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       sourceMap.set(sKey, sEntry);
 
       if (a.district_name) {
-        const dKey = `${a.district_name}::${a.province_name}`;
-        const dEntry = districtMap.get(dKey) ?? {
-          district: a.district_name,
-          province: a.province_name,
-          alert_count: 0,
-          high_count: 0,
-          affected_families: 0,
-          deaths: 0,
-        };
-        dEntry.alert_count += 1;
-        if (a.severity === "high") dEntry.high_count += 1;
-        dEntry.affected_families += a.affected_families ?? 0;
-        dEntry.deaths += a.deaths ?? 0;
-        districtMap.set(dKey, dEntry);
+        addDistrictAlert(a.district_name, a.province_name, a);
+      } else if (a.admin_level === "river_basin" && a.ds_pcode) {
+        const basinPlace = store.getPlaceByPcode(a.ds_pcode);
+        if (basinPlace) {
+          for (const dPlace of districtPlaces) {
+            if (placesOverlap(dPlace, basinPlace)) {
+              addDistrictAlert(dPlace.name_en, dPlace.province_name, a);
+            }
+          }
+        }
       }
     }
 

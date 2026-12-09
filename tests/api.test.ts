@@ -781,7 +781,16 @@ test("API serves river_basin point intersection, place lookup, search, GeoJSON, 
 
     const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
     assert.equal(summary.total_alerts, 1);
-    assert.deepEqual(summary.by_district, []);
+    assert.deepEqual(summary.by_district, [
+      {
+        district: "Colombo",
+        province: "Western",
+        alert_count: 1,
+        high_count: 1,
+        affected_families: 0,
+        deaths: 0,
+      },
+    ]);
   });
 });
 
@@ -1616,3 +1625,103 @@ test("static data/places.json loads all 414 polygons and read-cache invalidates 
     store.close();
   }
 });
+
+test("river_basin alerts are included in /v1/alerts district/province filters, /v1/summary by_district, and CAP Met category", async () => {
+  const placesPath = path.resolve(process.cwd(), "data", "places.json");
+  const allPlaces = loadPlacesFromFile(placesPath);
+  const kelani = allPlaces.find((p) => p.p_code === "LK-RIV-KELANI");
+  assert.ok(kelani, "Expected LK-RIV-KELANI in data/places.json");
+
+  const store = await DisasterStore.create(
+    {
+      places: allPlaces,
+      documents: [
+        {
+          id: 1,
+          source_system: "irrigation_flood",
+          bulletin_type: "river_flood_warning",
+          scope_key: "kelaniganga",
+          source_url: "https://www.dmc.gov.lk/kelani.pdf",
+          content_hash: "kelani-hash",
+          issued_at: sqlUtcOffset(-1),
+          expires_at: sqlUtcOffset(47),
+          is_superseded: 0,
+          headline_summary: "Extended flood warning for Kelani Ganga Basin.",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+      ],
+      alerts: [
+        {
+          id: 1,
+          document_id: 1,
+          source_system: "irrigation_flood",
+          admin_level: "river_basin",
+          province_pcode: "LK-RIV",
+          province_name: "River Basins",
+          district_pcode: null,
+          district_name: null,
+          ds_pcode: kelani.p_code,
+          ds_name: kelani.name_en,
+          hazard: "flood",
+          severity: "high",
+          native_level: "Colour – Red",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Kelani Ganga basin major flood warning.",
+          source_snippet: "Kelani Ganga Basin",
+          verification_status: "verified",
+        },
+      ],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  await withServer(store, async (base) => {
+    // /v1/alerts?district=Colombo includes overlapping Kelani Ganga basin alert
+    const colomboAlerts = await fetch(`${base}/v1/alerts?district=Colombo`).then((r) => r.json());
+    assert.equal(colomboAlerts.alert_count, 1);
+    assert.equal(colomboAlerts.alerts[0].admin_level, "river_basin");
+    assert.equal(colomboAlerts.alerts[0].river_basin, "Kelani Ganga");
+
+    // Non-overlapping district (Jaffna) does NOT receive Kelani Ganga alert
+    const jaffnaAlerts = await fetch(`${base}/v1/alerts?district=Jaffna`).then((r) => r.json());
+    assert.equal(jaffnaAlerts.alert_count, 0);
+
+    // Explicit admin_level=district excludes river_basin rows
+    const districtOnly = await fetch(`${base}/v1/alerts?district=Colombo&admin_level=district`).then((r) =>
+      r.json()
+    );
+    assert.equal(districtOnly.alert_count, 0);
+
+    // /v1/alerts?province=Western includes overlapping Kelani Ganga basin alert
+    const westernAlerts = await fetch(`${base}/v1/alerts?province=Western`).then((r) => r.json());
+    assert.equal(westernAlerts.alert_count, 1);
+    assert.equal(westernAlerts.alerts[0].river_basin, "Kelani Ganga");
+
+    // /v1/summary includes Colombo in by_district while keeping total_alerts === 1
+    const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
+    assert.equal(summary.total_alerts, 1);
+    const colomboBucket = summary.by_district.find((d: { district: string }) => d.district === "Colombo");
+    assert.ok(colomboBucket, "Colombo should appear in /v1/summary by_district for overlapping Kelani Ganga alert");
+    assert.equal(colomboBucket.alert_count, 1);
+    assert.equal(colomboBucket.high_count, 1);
+
+    // /v1/alerts/cap classifies flood alerts under CAP category 'Met'
+    const capXml = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+    assert.match(capXml, /<category>Met<\/category>/);
+    assert.doesNotMatch(capXml, /<category>Geo<\/category>/);
+  });
+});
+

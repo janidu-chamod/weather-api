@@ -131,23 +131,109 @@ function nativeLevelRank(nativeLevel: string | null | undefined): number {
   return 0;
 }
 
-function deriveIrrigationFloodScopeKeys(
+const SUBBASIN_HEADER_RE =
+  /\b([a-z]{3,}(?:\s+[a-z]{2,}){0,2})\s+(ganga|oya|aru|river)\s+sub[\s-]*basin(?:\s+(?:in|of)\s+(?:the\s+)?([a-z]{3,}(?:\s+[a-z]{2,}){0,2})\s+(?:ganga|oya|aru|river)(?:\s+basin)?)?/gi;
+
+const SUBBASIN_NOISE_FIRST_WORDS = new Set([
+  "for",
+  "the",
+  "in",
+  "of",
+  "to",
+  "from",
+  "and",
+  "warning",
+  "message",
+  "flood",
+  "withdrawal",
+  "extended",
+  "extension",
+  "areas",
+  "basin",
+]);
+
+function extractExplicitSubBasins(text: string): {
+  subBasins: string[];
+  parentBasins: Set<string>;
+} {
+  const cleaned = text.replace(/[_-]+/g, " ");
+  const subBasins = new Set<string>();
+  const parentBasins = new Set<string>();
+  SUBBASIN_HEADER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SUBBASIN_HEADER_RE.exec(cleaned)) !== null) {
+    const rawWords = match[1].trim().split(/\s+/);
+    while (rawWords.length > 1 && SUBBASIN_NOISE_FIRST_WORDS.has(rawWords[0].toLowerCase())) {
+      rawWords.shift();
+    }
+    const baseName = rawWords.join(" ").trim();
+    if (!baseName || SUBBASIN_NOISE_FIRST_WORDS.has(baseName.toLowerCase())) continue;
+    const waterType = match[2].toLowerCase() === "river" ? "ganga" : match[2].toLowerCase();
+    const key = normalizeName(`${baseName} ${waterType}`);
+    if (key.length >= 5) {
+      subBasins.add(key);
+    }
+    if (match[3]) {
+      for (const parent of expandRiverBasinTargets(`${match[3]} river`) || []) {
+        parentBasins.add(parent);
+      }
+    }
+  }
+  return { subBasins: [...subBasins], parentBasins };
+}
+
+export function deriveIrrigationFloodScopeKeys(
   stagedAlerts: Array<{ place: PlaceRecord; item: ExtractedAlertItem }>,
   rawText: string,
   sourceUrl: string | null,
   headline: string
 ): string[] | null {
-  const basins = new Set<string>();
-  for (const { place, item } of stagedAlerts) {
+  const headerText = `${(sourceUrl || "").replace(/[_-]+/g, " ")} ${headline} ${rawText.slice(0, 600)}`;
+  const { subBasins: explicitSubBasins, parentBasins: excludedParents } =
+    extractExplicitSubBasins(headerText);
+
+  const basins = new Set<string>(explicitSubBasins);
+  const directRiverBasinAlerts = new Set<string>();
+  for (const { place } of stagedAlerts) {
     if (place.admin_level === "river_basin") {
+      directRiverBasinAlerts.add(place.normalized_name);
       basins.add(place.normalized_name);
     }
-    for (const target of expandRiverBasinTargets(`${item.location_name} ${item.reason} ${item.source_snippet}`) || []) {
-      basins.add(target);
+  }
+
+  const stripSubBasinParentPhrase = (input: string): string =>
+    input
+      .replace(/[_-]+/g, " ")
+      .replace(
+        /\b[a-z]{3,}(?:\s+[a-z]{2,}){0,2}\s+(?:ganga|oya|aru|river)\s+sub[\s-]*basin\s+(?:in|of)\s+(?:the\s+)?[a-z]{3,}(?:\s+[a-z]{2,}){0,2}\s+(?:ganga|oya|aru|river)(?:\s+basin)?\b/gi,
+        ""
+      );
+
+  const addIfNotExcludedParent = (target: string): void => {
+    if (
+      explicitSubBasins.length > 0 &&
+      excludedParents.has(target) &&
+      !directRiverBasinAlerts.has(target)
+    ) {
+      return;
+    }
+    basins.add(target);
+  };
+
+  for (const { item } of stagedAlerts) {
+    const cleanedItem = stripSubBasinParentPhrase(
+      `${item.location_name} ${item.reason} ${item.source_snippet}`
+    );
+    for (const target of expandRiverBasinTargets(cleanedItem) || []) {
+      addIfNotExcludedParent(target);
     }
   }
-  for (const target of expandRiverBasinTargets(`${sourceUrl || ""} ${headline} ${rawText.slice(0, 4000)}`) || []) {
-    basins.add(target);
+
+  const cleanedDoc = stripSubBasinParentPhrase(
+    `${sourceUrl || ""} ${headline} ${rawText.slice(0, 4000)}`
+  );
+  for (const target of expandRiverBasinTargets(cleanedDoc) || []) {
+    addIfNotExcludedParent(target);
   }
   return basins.size > 0 ? [...basins].sort() : null;
 }
@@ -186,8 +272,15 @@ export function enforceFeedSeverity(
   }
 
   if (sourceSystem === "irrigation_hydrology" || bulletinType === "water_level_report") {
-    if (level.includes("major flood") || level.includes("minor flood") || /\bred\b/.test(level)) return "high";
-    if (level.includes("alert") || /\bamber\b/.test(level) || /\byellow\b/.test(level)) return "low";
+    if (level.includes("major flood") || /\bred\b/.test(level)) return "high";
+    if (
+      level.includes("minor flood") ||
+      level.includes("alert") ||
+      /\bamber\b/.test(level) ||
+      /\byellow\b/.test(level)
+    ) {
+      return "low";
+    }
     return item.severity;
   }
 

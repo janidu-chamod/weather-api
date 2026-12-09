@@ -70,11 +70,12 @@ function classifyAlertTier(alert) {
   const native = String(alert?.native_level || "").toLowerCase();
   const sev = String(alert?.severity || "").toLowerCase();
 
-  // Explicit Amber levels (NBRO Level 2 / Irrigation Colour – Amber) get vivid orange-amber
+  // Explicit Amber levels (NBRO Level 2 / Irrigation Colour – Amber / Minor Flood) get vivid orange-amber
   if (
     native.includes("level 2") ||
     native.includes("amber") ||
-    native.includes("orange")
+    native.includes("orange") ||
+    native.includes("minor flood")
   ) {
     return {
       rank: 1,

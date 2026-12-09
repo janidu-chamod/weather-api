@@ -166,7 +166,18 @@ function isMissingReadingToken(tok: string): boolean {
 }
 
 function dedupeRiverLabel(label: string): string {
-  const words = label.trim().split(/\s+/);
+  const trimmed = label.trim();
+  if (!trimmed) return "";
+  // Collapse glued duplicate labels produced by PDF merged cells (e.g. "Kelani GangaKelani Ganga", "Yan OyaYan Oya")
+  if (trimmed.length >= 6 && trimmed.length % 2 === 0) {
+    const mid = trimmed.length / 2;
+    const leftHalf = trimmed.slice(0, mid);
+    const rightHalf = trimmed.slice(mid);
+    if (leftHalf.toLowerCase() === rightHalf.toLowerCase()) {
+      return leftHalf.trim();
+    }
+  }
+  const words = trimmed.split(/\s+/);
   if (words.length >= 2 && words.length % 2 === 0) {
     const half = words.length / 2;
     const left = words.slice(0, half).join(" ");
@@ -175,7 +186,7 @@ function dedupeRiverLabel(label: string): string {
       return left;
     }
   }
-  return label.trim();
+  return trimmed;
 }
 
 function resolveStationFromCells(leftCells: string[]): { station: RiverStationPlace; riverName: string } | null {
@@ -241,6 +252,10 @@ function formatSnippet(cells: string[]): string {
   return parts.join(" | ");
 }
 
+function isReadingOrMissingToken(tok: string): boolean {
+  return parseFloatToken(tok) !== null || isMissingReadingToken(tok);
+}
+
 function isStationDataRow(cells: string[]): boolean {
   const uIdx = cells.findIndex((c) => parseUnitToken(c) !== null);
   if (uIdx < 0) return false;
@@ -254,6 +269,15 @@ function isStationDataRow(cells: string[]): boolean {
   return false;
 }
 
+const PLAIN_STATION_ROW_RE =
+  /^(.*?)\s+(m(?:\s+msl)?|ft(?:\s+msl)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(.+)$/i;
+
+function isHydrologyHeaderText(joined: string): boolean {
+  return /\b(?:gauging\s+station|alert\s+level|minor\s+flood|major\s+flood|water\s+level|remarks|rainfall|date\s*:|time\s*:|river\s+basin|tributory|prepared\s+by|checked\s+by|director\s*\()\b/i.test(
+    joined
+  );
+}
+
 function getHydrologyNeighborTokens(rawLine: string): string[] {
   if (!rawLine.includes("|")) return [];
   const cells = rawLine.split("|").map((c) => c.trim());
@@ -261,28 +285,136 @@ function getHydrologyNeighborTokens(rawLine: string): string[] {
   const nonEmpty = cells.filter(Boolean);
   if (!nonEmpty.length) return [];
   const joined = nonEmpty.join(" ");
-  if (
-    /\b(?:gauging\s+station|alert\s+level|minor\s+flood|major\s+flood|water\s+level|remarks|rainfall|date\s*:|time\s*:|river\s+basin|tributory)\b/i.test(
-      joined
-    )
-  ) {
+  if (isHydrologyHeaderText(joined)) {
     return [];
   }
   return nonEmpty.filter((tok) => parseFloatToken(tok) === null);
 }
 
-export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
-  if (!isWaterLevelReportText(rawText)) return null;
+function getPlainNeighborTokens(rawLine: string): string[] {
+  const trimmed = rawLine.trim();
+  if (!trimmed || trimmed.includes("|") || PLAIN_STATION_ROW_RE.test(trimmed)) return [];
+  if (/^\(RB\s*\d+\)$/i.test(trimmed) || isHydrologyHeaderText(trimmed)) return [];
+  if (parseFloatToken(trimmed) !== null) return [];
+  return [trimmed];
+}
 
-  const tableSection = rawText.includes("[STRUCTURED TABLES]")
-    ? rawText.split("[STRUCTURED TABLES]").slice(1).join("\n")
-    : rawText;
+interface ParsedStationMeasurement {
+  unit: "m" | "ft";
+  alertLvl: number;
+  minorLvl: number;
+  majorLvl: number;
+  currentLevel: number | null;
+  rainfallMm: number | null;
+  remarksAndTrend: string;
+}
 
+function parseStationRightCells(
+  unit: "m" | "ft",
+  rawRight: string[]
+): ParsedStationMeasurement | null {
+  // First 3 numeric cells after unit are Alert, Minor Flood, Major Flood levels
+  const thresholds: number[] = [];
+  let cursor = 0;
+  while (cursor < rawRight.length && thresholds.length < 3) {
+    const tok = rawRight[cursor];
+    if (tok === "") {
+      cursor += 1;
+      continue;
+    }
+    const val = parseFloatToken(tok);
+    if (val === null) break;
+    thresholds.push(val);
+    cursor += 1;
+  }
+  if (thresholds.length < 3) return null;
+
+  const [alertLvl, minorLvl, majorLvl] = thresholds;
+  const tail = rawRight.slice(cursor);
+  const nonEmpty = tail
+    .map((tok, idx) => ({ tok, idx }))
+    .filter((entry) => entry.tok !== "");
+
+  // Peel trailing rainfall token from the right when it follows remarks/status,
+  // follows 2+ reading tokens, or sits across 2+ blank Remarks/Trend columns.
+  let rainfallMm: number | null = null;
+  let bodyTokens = nonEmpty.map((entry) => entry.tok);
+  if (nonEmpty.length >= 2) {
+    const last = nonEmpty[nonEmpty.length - 1];
+    const prev = nonEmpty[nonEmpty.length - 2];
+    const hasNonReadingBeforeLast = nonEmpty
+      .slice(0, -1)
+      .some((entry) => !isReadingOrMissingToken(entry.tok));
+    const emptyGapBeforeLast = last.idx - prev.idx - 1;
+    if (
+      isReadingOrMissingToken(last.tok) &&
+      (hasNonReadingBeforeLast || nonEmpty.length >= 3 || emptyGapBeforeLast >= 2)
+    ) {
+      rainfallMm = parseFloatToken(last.tok);
+      bodyTokens = nonEmpty.slice(0, -1).map((entry) => entry.tok);
+    }
+  }
+
+  // Up to 2 hourly readings (T-1 and latest) — skip PDF spacer columns so latest is never shifted out
+  const readings: Array<number | null> = [];
+  let bodyCursor = 0;
+  while (bodyCursor < bodyTokens.length && readings.length < 2) {
+    const tok = bodyTokens[bodyCursor];
+    if (!isReadingOrMissingToken(tok)) break;
+    readings.push(parseFloatToken(tok));
+    bodyCursor += 1;
+  }
+
+  const currentLevel = readings[1] ?? readings[0] ?? null;
+  const remarksAndTrend = bodyTokens.slice(bodyCursor).join(" ").trim();
+
+  return {
+    unit,
+    alertLvl,
+    minorLvl,
+    majorLvl,
+    currentLevel,
+    rainfallMm,
+    remarksAndTrend,
+  };
+}
+
+function parsePlainStationRow(
+  rawLine: string
+): { directLeft: string[]; measurement: ParsedStationMeasurement; rawSnippet: string } | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed || trimmed.includes("|")) return null;
+  const match = trimmed.match(PLAIN_STATION_ROW_RE);
+  if (!match) return null;
+
+  const [, leftRaw, unitRaw, alertStr, minorStr, majorStr, tailRaw] = match;
+  const unit = parseUnitToken(unitRaw);
+  if (!unit) return null;
+
+  const tailTokens = tailRaw.trim().split(/\s+/).filter(Boolean);
+  // Normalize multi-word status labels so token counts stay consistent
+  const rawRight = [alertStr, minorStr, majorStr, ...tailTokens];
+  const measurement = parseStationRightCells(unit, rawRight);
+  if (!measurement) return null;
+
+  return {
+    directLeft: leftRaw.trim() ? [leftRaw.trim()] : [],
+    measurement,
+    rawSnippet: trimmed,
+  };
+}
+
+interface ExtractedStationCandidate {
+  directLeft: string[];
+  getNeighbors: () => { prev: string[]; next: string[] };
+  measurement: ParsedStationMeasurement;
+  snippetCells: string[];
+  rawLine: string;
+}
+
+function collectStructuredTableCandidates(tableSection: string): ExtractedStationCandidate[] {
   const lines = tableSection.split("\n");
-  let parsedStations = 0;
-  const alerts: ExtractedAlertItem[] = [];
-  const highlights: string[] = [];
-  const seenStationDs = new Set<string>();
+  const candidates: ExtractedStationCandidate[] = [];
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const rawLine = lines[lineIdx];
@@ -291,71 +423,90 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     const unitIdx = cells.findIndex((c) => parseUnitToken(c) !== null);
     if (unitIdx < 0) continue;
     const unit = parseUnitToken(cells[unitIdx])!;
+    const measurement = parseStationRightCells(unit, cells.slice(unitIdx + 1));
+    if (!measurement) continue;
 
-    // Keep empty column slots after unitIdx so a blank T-1 cell never shifts rainfall into currentLevel
-    const rawRight = cells.slice(unitIdx + 1);
-
-    // First 3 numeric cells after unit are Alert, Minor Flood, Major Flood levels
-    const thresholds: number[] = [];
-    let cursor = 0;
-    while (cursor < rawRight.length && thresholds.length < 3) {
-      const tok = rawRight[cursor];
-      if (tok === "") {
-        cursor += 1;
-        continue;
-      }
-      const val = parseFloatToken(tok);
-      if (val === null) break;
-      thresholds.push(val);
-      cursor += 1;
-    }
-    if (thresholds.length < 3) continue;
-
-    const [alertLvl, minorLvl, majorLvl] = thresholds;
-
-    // Next up to 2 column slots: level at T-1 and current level (each can be numeric, blank, "-", or "NR"/"N/A")
-    const readings: Array<number | null> = [];
-    while (cursor < rawRight.length && readings.length < 2) {
-      const tok = rawRight[cursor];
-      if (tok === "" || isMissingReadingToken(tok)) {
-        readings.push(null);
-        cursor += 1;
-      } else {
-        const val = parseFloatToken(tok);
-        if (val === null) break;
-        readings.push(val);
-        cursor += 1;
-      }
-    }
-
-    const currentLevel = readings[1] ?? readings[0] ?? null;
-
-    const remaining = rawRight.slice(cursor).filter((c) => c !== "");
-    let rainfallMm: number | null = null;
-    if (remaining.length > 0) {
-      const maybeRf = parseFloatToken(remaining[remaining.length - 1]);
-      if (maybeRf !== null) {
-        rainfallMm = maybeRf;
-        remaining.pop();
-      }
-    }
-
-    const remarksAndTrend = remaining.join(" ").trim();
-    const status = classifyStatus(remarksAndTrend, currentLevel, alertLvl, minorLvl, majorLvl);
-
-    const directLeft = cells.slice(0, unitIdx);
-    let resolved = directLeft.length > 0 ? resolveStationFromCells(directLeft) : null;
-    let snippetCells = cells;
     let cachedNeighbors: { prev: string[]; next: string[] } | null = null;
-    const getNeighbors = () => {
-      if (!cachedNeighbors) {
-        cachedNeighbors = {
-          prev: lineIdx > 0 ? getHydrologyNeighborTokens(lines[lineIdx - 1]) : [],
-          next: lineIdx + 1 < lines.length ? getHydrologyNeighborTokens(lines[lineIdx + 1]) : [],
-        };
-      }
-      return cachedNeighbors;
-    };
+    candidates.push({
+      directLeft: cells.slice(0, unitIdx),
+      getNeighbors: () => {
+        if (!cachedNeighbors) {
+          cachedNeighbors = {
+            prev: lineIdx > 0 ? getHydrologyNeighborTokens(lines[lineIdx - 1]) : [],
+            next: lineIdx + 1 < lines.length ? getHydrologyNeighborTokens(lines[lineIdx + 1]) : [],
+          };
+        }
+        return cachedNeighbors;
+      },
+      measurement,
+      snippetCells: cells,
+      rawLine,
+    });
+  }
+
+  return candidates;
+}
+
+function collectPlainTextCandidates(plainSection: string): ExtractedStationCandidate[] {
+  const lines = plainSection.split("\n");
+  const candidates: ExtractedStationCandidate[] = [];
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const rawLine = lines[lineIdx];
+    const parsed = parsePlainStationRow(rawLine);
+    if (!parsed) continue;
+
+    let cachedNeighbors: { prev: string[]; next: string[] } | null = null;
+    candidates.push({
+      directLeft: parsed.directLeft,
+      getNeighbors: () => {
+        if (!cachedNeighbors) {
+          cachedNeighbors = {
+            prev: lineIdx > 0 ? getPlainNeighborTokens(lines[lineIdx - 1]) : [],
+            next: lineIdx + 1 < lines.length ? getPlainNeighborTokens(lines[lineIdx + 1]) : [],
+          };
+        }
+        return cachedNeighbors;
+      },
+      measurement: parsed.measurement,
+      snippetCells: [parsed.rawSnippet],
+      rawLine,
+    });
+  }
+
+  return candidates;
+}
+
+export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
+  if (!isWaterLevelReportText(rawText)) return null;
+
+  const hasStructuredTables = rawText.includes("[STRUCTURED TABLES]");
+  const tableSection = hasStructuredTables
+    ? rawText.split("[STRUCTURED TABLES]").slice(1).join("\n")
+    : "";
+  const plainSection = hasStructuredTables
+    ? rawText.split("[STRUCTURED TABLES]")[0]
+    : rawText;
+
+  // Parse [STRUCTURED TABLES] first, then merge any stations dropped by PDF table extraction from plain text
+  const candidates: ExtractedStationCandidate[] = [
+    ...(hasStructuredTables ? collectStructuredTableCandidates(tableSection) : []),
+    ...collectPlainTextCandidates(plainSection),
+  ];
+
+  let parsedStations = 0;
+  const alerts: ExtractedAlertItem[] = [];
+  const highlights: string[] = [];
+  const seenAllStations = new Set<string>();
+
+  for (const candidate of candidates) {
+    const { directLeft, getNeighbors, measurement, rawLine } = candidate;
+    const { unit, alertLvl, minorLvl, majorLvl, currentLevel, rainfallMm, remarksAndTrend } = measurement;
+    const status = classifyStatus(remarksAndTrend, currentLevel, alertLvl, minorLvl, majorLvl);
+    const severity: "high" | "low" = status === "Major Flood" ? "high" : "low";
+
+    let resolved = directLeft.length > 0 ? resolveStationFromCells(directLeft) : null;
+    let snippetCells = candidate.snippetCells;
 
     if (!resolved) {
       const { prev: prevTokens, next: nextTokens } = getNeighbors();
@@ -365,7 +516,7 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
           resolveStationFromCells([...prevTokens, ...directLeft, ...nextTokens]) ||
           resolveStationFromCells([...directLeft, neighborTokens.join(" ")]);
         if (resolved) {
-          snippetCells = [...prevTokens, ...cells, ...nextTokens];
+          snippetCells = [...prevTokens, ...candidate.snippetCells, ...nextTokens];
         }
       }
     }
@@ -379,7 +530,7 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
         if (neighborTokens.length > 0) {
           riverFallback = resolveRiverBasinFromCells([...prevTokens, ...directLeft, ...nextTokens]);
           if (riverFallback) {
-            snippetCells = [...prevTokens, ...cells, ...nextTokens];
+            snippetCells = [...prevTokens, ...candidate.snippetCells, ...nextTokens];
           }
         }
       }
@@ -398,8 +549,12 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
         .map((c) => c.trim())
         .filter((c) => c && !/^\(RB\s*\d+\)$/i.test(c) && !/^-?\d+(?:\.\d+)?$/.test(c));
       const rawStationLabel = candidateLabels[candidateLabels.length - 1] || "Unknown Gauging Station";
+      const unmappedKey = `unmapped::${normalizeName(rawStationLabel) || rawStationLabel.toLowerCase()}`;
+      if (seenAllStations.has(unmappedKey)) continue;
+      seenAllStations.add(unmappedKey);
+
       const unmatchedSnippetCells =
-        directLeft.some((c) => c.trim()) ? cells : [...prevTokens, ...cells, ...nextTokens];
+        directLeft.some((c) => c.trim()) ? candidate.snippetCells : [...prevTokens, ...candidate.snippetCells, ...nextTokens];
       const waterLevelMeters =
         currentLevel === null
           ? null
@@ -423,7 +578,7 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
         parent_district: null,
         admin_level: "ds_division",
         hazard: "flood",
-        severity: status === "Alert" ? "low" : "high",
+        severity,
         native_level: status,
         reason: `Unmapped gauging station '${rawStationLabel}' reached ${status} level at ${readingText}${trendSuffix} (threshold ${relevantThreshold.toFixed(2)} ${unit}).`,
         source_snippet: formatSnippet(unmatchedSnippetCells),
@@ -442,6 +597,12 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
       continue;
     }
 
+    const dedupeKey = resolved
+      ? `${resolved.station.dsDivision}::${resolved.station.stationName}`
+      : `basin::${riverFallback!.basinName}::${riverFallback!.stationLabel}`;
+    if (seenAllStations.has(dedupeKey)) continue;
+    seenAllStations.add(dedupeKey);
+
     parsedStations += 1;
     if (currentLevel === null) continue;
     if (status === "Normal") continue;
@@ -454,12 +615,6 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
     const relevantThreshold =
       status === "Major Flood" ? majorLvl : status === "Minor Flood" ? minorLvl : alertLvl;
 
-    const dedupeKey = resolved
-      ? `${resolved.station.dsDivision}::${resolved.station.stationName}`
-      : `basin::${riverFallback!.basinName}::${riverFallback!.stationLabel}`;
-    if (seenStationDs.has(dedupeKey)) continue;
-    seenStationDs.add(dedupeKey);
-
     const readingText =
       unit === "ft" ? `${currentLevel.toFixed(2)} ft (${waterLevelMeters.toFixed(2)} m)` : `${waterLevelMeters.toFixed(2)} m`;
     const trendSuffix = trend ? `, ${trend}` : "";
@@ -471,7 +626,7 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
         parent_district: resolved.station.district,
         admin_level: "ds_division",
         hazard: "flood",
-        severity: status === "Alert" ? "low" : "high",
+        severity,
         native_level: status,
         reason,
         source_snippet: formatSnippet(snippetCells),
@@ -498,7 +653,7 @@ export function parseWaterLevelReport(rawText: string): ExtractedReport | null {
         parent_district: null,
         admin_level: "river_basin",
         hazard: "flood",
-        severity: status === "Alert" ? "low" : "high",
+        severity,
         native_level: status,
         reason,
         source_snippet: formatSnippet(snippetCells),
@@ -785,6 +940,41 @@ const SUBBASIN_PLACES: Array<{
     parent_district: null,
     admin_level: "river_basin",
     label: "Uruboku Oya Basin",
+  },
+  {
+    pattern: /\bmodaragam\s*aru\b/i,
+    location_name: "Modaragam Aru",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Modaragam Aru Basin",
+  },
+  {
+    pattern: /\bkanagarayan\s*aru\b/i,
+    location_name: "Kanagarayan Aru",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Kanagarayan Aru Basin",
+  },
+  {
+    pattern: /\bthiruppu\s*moddai\s*aru\b/i,
+    location_name: "Thiruppu Moddai Aru",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Thiruppu Moddai Aru Basin",
+  },
+  {
+    pattern: /\bnavakiri\s*aru\b/i,
+    location_name: "Navakiri Aru",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Navakiri Aru Basin",
+  },
+  {
+    pattern: /\bbolgoda(?:\s+lake)?\b/i,
+    location_name: "Bolgoda",
+    parent_district: null,
+    admin_level: "river_basin",
+    label: "Bolgoda Basin",
   },
 ];
 

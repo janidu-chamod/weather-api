@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DMC_FEEDS,
   assertAllowedDmcUrl,
   checkFeeds,
   extractPdfLinks,
@@ -467,3 +468,69 @@ test("extractPdfLinks skips image uploads and pollOnce handles extensionless ima
   );
 });
 
+test("irrigation_hydrology uses limit=20, separates 48h flood cutoff from 24h water-level cutoff, and routes misfiled flood warnings to irrigation_flood", async () => {
+  const hydroFeed = DMC_FEEDS.find((f) => f.source_system === "irrigation_hydrology");
+  const floodFeed = DMC_FEEDS.find((f) => f.source_system === "irrigation_flood");
+  assert.ok(hydroFeed && hydroFeed.url.includes("limit=20"));
+  assert.ok(floodFeed && floodFeed.url.includes("limit=10"));
+
+  const store = await makeEmptyStore();
+  // Existing recent water-level report at 2026-12-09 13:00 UTC (18:30 SLST)
+  await store.insertDocument({
+    source_system: "irrigation_hydrology",
+    bulletin_type: "water_level_report",
+    source_url: "https://www.dmc.gov.lk/images/dmcreports/Water_level_latest.pdf",
+    content_hash: "wl-latest-hash",
+    issued_at: "2026-12-09 13:00:00",
+    expires_at: "2026-12-09 19:00:00",
+    headline_summary: "Latest water level report",
+    headline_summary_si: null,
+    headline_summary_ta: null,
+  });
+
+  // Feed page contains:
+  // - 1 older water-level report (30h old -> skipped by 24h water-level cutoff)
+  // - 1 misfiled river flood warning (36h old -> KEPT because flood cutoff is separate & 48h, and routed to irrigation_flood)
+  const mixedFeedHtml = `
+    <table class="mtable">
+      <tr class="mhead"><th>Title</th><th>Date</th><th>Time</th><th>Download</th></tr>
+      <tr>
+        <td>Water Level Report</td>
+        <td>2026-12-08</td>
+        <td>12:30</td>
+        <td><a href="/images/dmcreports/Water_level_old_30h.pdf">Download</a></td>
+      </tr>
+      <tr>
+        <td>Flood Warning for Mahaweli River - RED</td>
+        <td>2026-12-08</td>
+        <td>06:30</td>
+        <td><a href="/images/dmcreports/Flood_Warning_Mahaweli_36h.pdf">Download</a></td>
+      </tr>
+    </table>
+  `;
+
+  const ingested: Array<{ sourceSystem: string; bulletinType: string | null; sourceUrl: string }> = [];
+  await pollOnce(store, {
+    delayMs: 0,
+    sources: ["irrigation_hydrology"],
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=6")) {
+        return { status: 200, text: mixedFeedHtml, buffer: Buffer.from(mixedFeedHtml) };
+      }
+      return { status: 200, text: "", buffer: Buffer.from("%PDF-1.4 mock") };
+    },
+    ingester: async (_s, opts) => {
+      ingested.push({
+        sourceSystem: opts.sourceSystem,
+        bulletinType: opts.bulletinType,
+        sourceUrl: opts.sourceUrl,
+      });
+      return { status: "ingested", document_id: 2, alerts_inserted: 1 };
+    },
+  });
+
+  assert.equal(ingested.length, 1);
+  assert.equal(ingested[0].sourceSystem, "irrigation_flood");
+  assert.equal(ingested[0].bulletinType, "river_flood_warning");
+  assert.match(ingested[0].sourceUrl, /Flood_Warning_Mahaweli_36h\.pdf$/);
+});

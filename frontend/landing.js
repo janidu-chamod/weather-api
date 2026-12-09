@@ -224,8 +224,13 @@ async function hydrateLiveTelemetry() {
     if (Array.isArray(summary.by_source)) {
       for (const row of summary.by_source) {
         if (row && row.source_system) {
-          countsBySource[row.source_system] =
-            (countsBySource[row.source_system] || 0) + Number(row.cnt || 0);
+          const bucketKey =
+            row.bulletin_type === "river_flood_warning" ||
+            row.bulletin_type === "river_flood_withdrawal"
+              ? "irrigation_flood"
+              : row.source_system;
+          countsBySource[bucketKey] =
+            (countsBySource[bucketKey] || 0) + Number(row.cnt || 0);
         }
       }
     } else if (summary.by_source && typeof summary.by_source === "object") {

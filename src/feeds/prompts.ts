@@ -183,7 +183,7 @@ ${COMMON_OUTPUT_RULES}
   irrigation_hydrology: `
 You are a disaster data normalizer for Sri Lanka Irrigation Department Water Level Reports (irrigation_hydrology).
 Extract alerts ONLY for gauging stations whose Remarks/status is Alert, Minor Flood, or Major Flood (skip Normal stations).
-bulletin_type='water_level_report', hazard='flood', severity='high' for Minor/Major Flood and 'low' for Alert. Use admin_level='ds_division' when station maps to a DS division, or 'river_basin' with the river basin name if only the river basin is known.
+bulletin_type='water_level_report', hazard='flood', severity='high' for Major Flood and 'low' for Minor Flood or Alert. Use admin_level='ds_division' when station maps to a DS division, or 'river_basin' with the river basin name if only the river basin is known.
 ${COMMON_OUTPUT_RULES}
 `.trim(),
 

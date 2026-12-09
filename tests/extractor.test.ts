@@ -7,6 +7,7 @@ import { ThinkingLevel } from "@google/genai";
 import {
   PlaceResolver,
   buildFeedPromptConfig,
+  deriveIrrigationFloodScopeKeys,
   enforceFeedSeverity,
   extractTextWithProviderChain,
   extractWithGroq,
@@ -866,7 +867,7 @@ test("parseWaterLevelReport skips Normal stations, handles ft conversion, and in
 
   const athuraliya = parsed.alerts.find((a) => a.location_name === "Athuraliya");
   assert.ok(athuraliya);
-  assert.equal(athuraliya.severity, "high");
+  assert.equal(athuraliya.severity, "low");
   assert.equal(athuraliya.water_level_m, 6.09);
 
   // All-Normal snapshot safely produces empty alerts
@@ -1940,7 +1941,7 @@ test("river_basin aliases, hydrology unknown-station fallback, notice fallback, 
   assert.equal(parsedHydro.alerts[0].admin_level, "river_basin");
   assert.equal(parsedHydro.alerts[0].location_name, "Kelani Ganga");
   assert.equal(parsedHydro.alerts[0].hazard, "flood");
-  assert.equal(parsedHydro.alerts[0].severity, "high");
+  assert.equal(parsedHydro.alerts[0].severity, "low");
   assert.equal(parsedHydro.alerts[0].native_level, "Minor Flood");
   assert.equal(parsedHydro.alerts[0].water_level_m, 4.45);
   assert.match(parsedHydro.alerts[0].reason, /Kaduwela New Weir gauging station \(Kelani Ganga\)/);
@@ -4031,6 +4032,201 @@ test("extractWithGroq fails over across Groq models on 429 and aborts immediatel
     if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = prevGroq;
   }
+});
+
+test("parseWaterLevelReport reads latest level across empty spacer columns and merges plain-text stations dropped from structured tables", () => {
+  const mixedPdfText = [
+    "Water Level & Rainfall Report",
+    "DATE : 09-Dec-2026 TIME : 06:30 PM",
+    "Gauging Station Water Alert Level Minor Flood Level Major Flood Level",
+    // Plain text has all stations including merged-basin rows dropped by [STRUCTURED TABLES]
+    "Deduru Oya (RB 99) Moragaswewa m 4.75 6.00 7.00 6.53 6.69 Minor Flood Rising 40.6",
+    "Kelani Ganga (RB 01) Nagalagam Street ft 4.00 5.00 7.00 7.15 7.42 Major Flood Rising 12.4",
+    "Yan OyaYan Oya (RB 67) Horowpothana m 6.00 7.50 10.50 7.20 7.48 Alert Rising 85.2",
+    "Kalu Ganga (RB 03) Kuda Ganga Kalawellawa (Millakanda) m 5.00 6.50 8.00 6.70 6.95 Minor Flood Rising 31.0",
+    "Nilwala Ganga (RB 12) Panadugama m 5.00 6.00 7.50 2.08 2.09 Normal Falling 0.0",
+    "Attanagalu Oya (RB 103) Dunamale m 3.30 4.40 5.50 2.58 2.58 Normal Steady 0.0",
+    "[STRUCTURED TABLES]",
+    "DATE : 09-Dec-2026 | TIME : 06:30 PM",
+    // Structured table has empty spacer cells between thresholds and hourly readings, and drops Horowpothana
+    "Deduru Oya | Moragaswewa | m | 4.75 | 6.00 | 7.00 |  | 6.53 |  | 6.69 | Minor Flood | Rising | 40.6",
+    "Kelani Ganga | Nagalagam Street | ft | 4.00 | 5.00 | 7.00 |  | 7.15 |  | 7.42 | Major Flood | Rising | 12.4",
+    "Nilwala Ganga | Panadugama | m | 5.00 | 6.00 | 7.50 |  | 2.08 |  | 2.09 | Normal | Falling | 0.0",
+    "Attanagalu Oya | Dunamale | m | 3.30 | 4.40 | 5.50 |  | 2.58 |  | 2.58 | Normal | Steady | 0.0",
+  ].join("\n");
+
+  const parsed = parseWaterLevelReport(mixedPdfText);
+  assert.ok(parsed);
+  assert.equal(parsed.alerts.length, 4);
+
+  const moragaswewa = parsed.alerts.find((a) => /Moragaswewa/i.test(a.reason));
+  assert.ok(moragaswewa);
+  // Must capture latest reading 6.69 (NOT T-1 6.53) and align Minor Flood to severity='low'
+  assert.equal(moragaswewa.water_level_m, 6.69);
+  assert.equal(moragaswewa.rainfall_mm, 40.6);
+  assert.equal(moragaswewa.native_level, "Minor Flood");
+  assert.equal(moragaswewa.severity, "low");
+
+  const nagalagam = parsed.alerts.find((a) => /Nagalagam Street/i.test(a.reason));
+  assert.ok(nagalagam);
+  assert.equal(nagalagam.water_level_m, 2.26); // 7.42 ft -> 2.26 m (latest, NOT T-1 7.15 ft)
+  assert.equal(nagalagam.native_level, "Major Flood");
+  assert.equal(nagalagam.severity, "high");
+
+  const horowpothana = parsed.alerts.find((a) => /Horowpothana/i.test(a.reason));
+  assert.ok(horowpothana, "Plain-text station Horowpothana dropped from [STRUCTURED TABLES] must be recovered");
+  assert.equal(horowpothana.water_level_m, 7.48);
+  assert.equal(horowpothana.rainfall_mm, 85.2);
+  assert.equal(horowpothana.native_level, "Alert");
+  assert.equal(horowpothana.severity, "low");
+  assert.equal(verifySnippet(horowpothana.source_snippet, mixedPdfText), "verified");
+
+  const kalawellawa = parsed.alerts.find((a) => /Kalawellawa/i.test(a.reason));
+  assert.ok(kalawellawa, "Kuda Ganga / Kalawellawa (Millakanda) station must be recovered");
+  assert.equal(kalawellawa.water_level_m, 6.95);
+  assert.equal(kalawellawa.native_level, "Minor Flood");
+  assert.equal(kalawellawa.severity, "low");
+});
+
+test("sub-basin flood warnings use isolated scope_key and do not supersede main river basin warnings", async () => {
+  const ambanScope = deriveIrrigationFloodScopeKeys(
+    [],
+    "Flood Warning Message : Number - 02 Colour – Red\nFlood Warning for Amban Ganga Sub Basin in Mahaweli River Basin.\nAffected DS divisions: Naula, Elahera.",
+    "https://www.dmc.gov.lk/images/dmcreports/Flood_Warning_for_Amban_Ganga_Sub_Basin_in_Mahaweli_River_Basin_2026.pdf",
+    "Red flood warning for Amban Ganga Sub Basin in Mahaweli River Basin."
+  );
+  assert.deepEqual(ambanScope, ["ambanganga"]);
+
+  const mahaweliScope = deriveIrrigationFloodScopeKeys(
+    [],
+    "Flood Warning Message : Number - 04 Colour – Red\nFlood Warning for Mahaweli River Basin.\nAffected DS divisions: Dimbulagala, Kinniya.",
+    "https://www.dmc.gov.lk/images/dmcreports/Flood_Warning_for_Mahaweli_River_RED_2026.pdf",
+    "Red flood warning for Mahaweli River Basin."
+  );
+  assert.deepEqual(mahaweliScope, ["mahaweliganga"]);
+
+  const kudaScope = deriveIrrigationFloodScopeKeys(
+    [],
+    "Flood Warning Message : Number - 01 Colour – Amber\nFlood Warning for Kuda Ganga Sub Basin of Kalu River.",
+    "https://www.dmc.gov.lk/images/dmcreports/Flood_Warning_for_Kuda_Ganga_Sub_Basin_of_Kalu_River.pdf",
+    "Amber flood warning for Kuda Ganga Sub Basin of Kalu River."
+  );
+  assert.deepEqual(kudaScope, ["kudaganga"]);
+
+  const store = await DisasterStore.create(
+    {
+      places: makeSeedPlaces(),
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+  const t1 = new Date(Date.now() + 5.5 * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  const t2 = new Date(Date.now() + (5.5 + 1) * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  const t3 = new Date(Date.now() + (5.5 + 2) * 3600_000).toISOString().replace("T", " ").slice(0, 16);
+
+  // 1. Ingest Mahaweli River RED warning
+  await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    bulletinType: "river_flood_warning",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Mahaweli_River_RED_01.pdf",
+    rawText: "Flood Warning Message : Number - 01 Colour – Red\nMahaweli River Basin: Colombo low-lying areas.",
+    report: {
+      issued_at: t1,
+      expires_at: null,
+      bulletin_type: "river_flood_warning",
+      headline_summary: "Major flood warning for Mahaweli River Basin.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Colombo",
+          parent_district: null,
+          admin_level: "district",
+          hazard: "flood",
+          severity: "high",
+          native_level: "Colour – Red",
+          reason: "Mahaweli River Basin major flood.",
+          source_snippet: "Mahaweli River Basin: Colombo low-lying areas.",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+
+  // 2. Ingest Amban Ganga Sub Basin in Mahaweli River Basin -> MUST NOT supersede Mahaweli River
+  await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    bulletinType: "river_flood_warning",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Amban_Ganga_Sub_Basin_in_Mahaweli_River_Basin_01.pdf",
+    rawText: "Flood Warning Message : Number - 01 Colour – Amber\nAmban Ganga Sub Basin in Mahaweli River Basin: Thimbirigasyaya.",
+    report: {
+      issued_at: t2,
+      expires_at: null,
+      bulletin_type: "river_flood_warning",
+      headline_summary: "Minor flood warning for Amban Ganga Sub Basin in Mahaweli River Basin.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Thimbirigasyaya",
+          parent_district: "Colombo",
+          admin_level: "ds_division",
+          hazard: "flood",
+          severity: "low",
+          native_level: "Colour – Amber",
+          reason: "Amban Ganga Sub Basin minor flood.",
+          source_snippet: "Amban Ganga Sub Basin in Mahaweli River Basin: Thimbirigasyaya.",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+
+  const activeAfterSubBasin = await store.queryFilteredAlerts({ include_expired: true });
+  assert.equal(activeAfterSubBasin.length, 2, "Mahaweli River alert must remain active alongside Amban Ganga Sub Basin");
+
+  // 3. Withdrawal of Amban Ganga Sub Basin clears ONLY Amban Ganga, keeping Mahaweli River active
+  await ingestReport(store, {
+    sourceSystem: "irrigation_flood",
+    bulletinType: "river_flood_withdrawal",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Withdrawal_Amban_Ganga_Sub_Basin_in_Mahaweli_River_Basin.pdf",
+    rawText: "Withdrawal of Flood Warning for Amban Ganga Sub Basin in Mahaweli River Basin.",
+    report: {
+      issued_at: t3,
+      expires_at: null,
+      bulletin_type: "river_flood_withdrawal",
+      headline_summary: "Flood warning withdrawn for Amban Ganga Sub Basin in Mahaweli River Basin.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [],
+    },
+  });
+
+  const activeAfterWithdrawal = await store.queryFilteredAlerts({ include_expired: true });
+  assert.equal(activeAfterWithdrawal.length, 1);
+  assert.equal(activeAfterWithdrawal[0].district_name, "Colombo");
 });
 
 

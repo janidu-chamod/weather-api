@@ -1033,11 +1033,21 @@ export class DisasterStore {
     return options.limit ? filtered.slice(0, options.limit) : filtered;
   }
 
-  async getLatestIssuedAtBySource(sourceSystem: string): Promise<string | null> {
-    const rs = await this.exec(
-      "SELECT MAX(issued_at) AS latest FROM documents WHERE source_system = ?",
-      [sourceSystem]
-    );
+  async getLatestIssuedAtBySource(
+    sourceSystem: string | string[],
+    bulletinTypes?: string[]
+  ): Promise<string | null> {
+    const sources = Array.isArray(sourceSystem) ? sourceSystem : [sourceSystem];
+    if (!sources.length) return null;
+    const sourcePlaceholders = sources.map(() => "?").join(", ");
+    const params: string[] = [...sources];
+    let sql = `SELECT MAX(issued_at) AS latest FROM documents WHERE source_system IN (${sourcePlaceholders})`;
+    if (bulletinTypes && bulletinTypes.length > 0) {
+      const typePlaceholders = bulletinTypes.map(() => "?").join(", ");
+      sql += ` AND bulletin_type IN (${typePlaceholders})`;
+      params.push(...bulletinTypes);
+    }
+    const rs = await this.exec(sql, params);
     const row = rowsToObjects<{ latest: string | null }>(rs)[0];
     return row?.latest ?? null;
   }
@@ -1303,6 +1313,8 @@ export class DisasterStore {
     verification_status?: string;
     district_pcode?: string;
     province_pcode?: string;
+    district_overlapping_basin_pcodes?: string[];
+    province_overlapping_basin_pcodes?: string[];
     p_code?: string;
     sinceMs?: number;
     include_unverified?: boolean;
@@ -1333,12 +1345,26 @@ export class DisasterStore {
       params.push(options.admin_level);
     }
     if (options.district_pcode) {
-      clauses.push("a.district_pcode = ?");
-      params.push(options.district_pcode);
+      const basinPcodes = options.district_overlapping_basin_pcodes?.filter(Boolean) ?? [];
+      if (basinPcodes.length > 0) {
+        const placeholders = basinPcodes.map(() => "?").join(", ");
+        clauses.push(`(a.district_pcode = ? OR (a.admin_level = 'river_basin' AND a.ds_pcode IN (${placeholders})))`);
+        params.push(options.district_pcode, ...basinPcodes);
+      } else {
+        clauses.push("a.district_pcode = ?");
+        params.push(options.district_pcode);
+      }
     }
     if (options.province_pcode) {
-      clauses.push("a.province_pcode = ?");
-      params.push(options.province_pcode);
+      const basinPcodes = options.province_overlapping_basin_pcodes?.filter(Boolean) ?? [];
+      if (basinPcodes.length > 0) {
+        const placeholders = basinPcodes.map(() => "?").join(", ");
+        clauses.push(`(a.province_pcode = ? OR (a.admin_level = 'river_basin' AND a.ds_pcode IN (${placeholders})))`);
+        params.push(options.province_pcode, ...basinPcodes);
+      } else {
+        clauses.push("a.province_pcode = ?");
+        params.push(options.province_pcode);
+      }
     }
     if (options.p_code) {
       clauses.push("(a.ds_pcode = ? OR a.district_pcode = ? OR a.province_pcode = ?)");
