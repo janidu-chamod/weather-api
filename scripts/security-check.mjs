@@ -223,6 +223,25 @@ if (fs.existsSync(vercelConfigPath) && fs.existsSync(appSourcePath)) {
         }
       }
     }
+
+    // Static assets also bypass Express, so their nosniff and long-lived edge TTL
+    // can only come from vercel.json.
+    const staticRule = (vercelConfig.headers || []).find((rule) => rule.source === "/static/(.*)");
+    if (!staticRule) {
+      fail('vercel.json: missing header rule for "/static/(.*)"');
+    } else {
+      const headers = new Map((staticRule.headers || []).map((h) => [String(h.key).toLowerCase(), h.value]));
+      if (headers.get("x-content-type-options") !== "nosniff") {
+        fail('vercel.json: "/static/(.*)" must send X-Content-Type-Options: nosniff');
+      }
+      const sMaxAge = Number.parseInt(
+        String(headers.get("cache-control") || "").match(/s-maxage=(\d+)/)?.[1] ?? "",
+        10
+      );
+      if (!Number.isFinite(sMaxAge) || sMaxAge < 3600) {
+        fail('vercel.json: "/static/(.*)" must be edge-cached for at least one hour (s-maxage >= 3600)');
+      }
+    }
   }
 }
 
@@ -235,5 +254,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, action SHA pinning, vercel.json page CSP parity, and secret scan all OK."
+  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, action SHA pinning, vercel.json page CSP parity, static asset headers, and secret scan all OK."
 );

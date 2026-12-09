@@ -12,7 +12,9 @@ Node.js 22+, TypeScript, Express 5, and **Turso / libSQL (`@libsql/client`)** se
 - **Cache headers:**
   - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=600, stale-while-revalidate=60`
   - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)
+  - `/static/*`: `Cache-Control: public, max-age=0, s-maxage=86400, stale-while-revalidate=86400` + `X-Content-Type-Options: nosniff` (CDN-served, no function invocation)
   - `/health`: `Cache-Control: no-store`
+- **Strict query parameters:** undocumented parameter names are rejected with `400` rather than silently ignored, so typos are visible and arbitrary names cannot create unbounded CDN cache keys.
 - **Conditional requests (`ETag` / `304`):** Pass the previous `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when data has not changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.
 
 ## API Endpoints
@@ -51,7 +53,7 @@ All error responses return JSON in a uniform envelope:
 |---|---|---|
 | `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response |
 | `304` | **Not Modified** | `If-None-Match` matched the current `ETag` — reuse your cached payload |
-| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` ISO timestamp, `name` shorter than 2 chars, missing `q`, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter |
+| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` ISO timestamp, `name` shorter than 2 chars, missing `q`, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter, or an undocumented query parameter |
 | `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS Divisions and marine zones |
 | `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute); back off and honor `RateLimit` headers |
 | `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only) |
@@ -216,7 +218,7 @@ curl http://localhost:3000/v1/status
 The repository includes `api/index.ts`, `vercel.json`, and `.vercelignore` for serverless Node.js 22 deployment on Vercel:
 
 - `vercel.json` sets `"framework": null`, runs `npm run build` (Tailwind CSS + TypeScript), then publishes `public_vercel/`: `frontend/` is copied to `public_vercel/static`, while `index.html` and `map.html` are also copied to the output root so `/`, `/map`, `/favicon.ico` and everything under `/static/` are served straight from the CDN with **zero function invocations**. `maxDuration: 60` is set for `api/index.ts`, which bundles `data/places.json` and `frontend/**`; `rewrites` map only `/v1/*`, `/health`, `/openapi.json`, `/docs` and `/api/*` to the function, so no request for a static asset ever starts a serverless instance.
-- `headers` in `vercel.json` re-apply the page CSP / `Referrer-Policy` / `X-Frame-Options` / `Permissions-Policy` / `COOP` headers to the now-static `/` and `/map` responses, and give that HTML `s-maxage=3600` (a deploy purges the edge cache).
+- `headers` in `vercel.json` re-apply the page CSP / `Referrer-Policy` / `X-Frame-Options` / `Permissions-Policy` / `COOP` headers to the now-static `/` and `/map` responses, and give that HTML `s-maxage=3600` (a deploy purges the edge cache). The same file adds `nosniff` and a 24-hour edge TTL to `/static/*`; `npm run security:check` fails if either the page CSP or the static-asset headers drift.
 - Add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel Project Settings → Environment Variables so every serverless instance reads live alerts directly from Turso without redeploying.
 - Set Vercel Project Settings **Node.js Version** to `22.x` (declared in `package.json` `engines`) and **Framework Preset** to `Other`. The Vercel deployment is read-only and only needs `TURSO_DATABASE_URL` and a read-only `TURSO_AUTH_TOKEN`.
 

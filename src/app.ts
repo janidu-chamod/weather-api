@@ -334,6 +334,83 @@ function resolveOpenApiServerUrl(): string {
   return "/";
 }
 
+// Documented query parameters per route, keyed exactly like /openapi.json paths.
+// Anything else is a 400 so that typos are not silently ignored and so unknown
+// parameter names cannot create unbounded distinct CDN cache keys for the same
+// resource. tests/query-params.test.ts keeps this in sync with the spec.
+export const ROUTE_QUERY_PARAMS: Record<string, readonly string[]> = {
+  "/health": [],
+  "/openapi.json": [],
+  "/v1/alerts": [
+    "admin_level",
+    "bulletin_type",
+    "district",
+    "hazard",
+    "include_expired",
+    "include_geo",
+    "include_unverified",
+    "lang",
+    "limit",
+    "offset",
+    "p_code",
+    "province",
+    "severity",
+    "since",
+    "source_system",
+    "verification_status",
+  ],
+  "/v1/alerts/all": ["include_geo", "include_unverified", "lang"],
+  "/v1/alerts/cap": ["hazard", "include_unverified", "severity", "source_system"],
+  "/v1/alerts/geojson": [
+    "admin_level",
+    "bulletin_type",
+    "hazard",
+    "include_expired",
+    "include_unverified",
+    "lang",
+    "severity",
+    "source_system",
+  ],
+  "/v1/alerts/place": ["include_unverified", "lang", "name"],
+  "/v1/alerts/point": ["include_unverified", "lang", "lat", "lon"],
+  "/v1/alerts/province": ["include_geo", "include_unverified", "lang", "name"],
+  "/v1/alerts/{id}": ["include_geo", "lang"],
+  "/v1/documents": [
+    "bulletin_type",
+    "include_expired",
+    "include_superseded",
+    "lang",
+    "limit",
+    "source_system",
+  ],
+  "/v1/events": ["limit"],
+  "/v1/places/search": ["level", "limit", "q"],
+  "/v1/places/{p_code}/geometry": [],
+  "/v1/status": ["lang"],
+  "/v1/summary": ["include_unverified", "lang"],
+};
+
+const ROUTE_QUERY_PATTERNS: ReadonlyArray<{ pattern: RegExp; params: readonly string[] }> = Object.entries(
+  ROUTE_QUERY_PARAMS
+)
+  .filter(([route]) => route.includes("{"))
+  .map(([route, params]) => ({
+    pattern: new RegExp(`^${route.replace(/\{[^}]+\}/g, "[^/]+")}$`),
+    params,
+  }));
+
+function allowedQueryParamsForPath(pathname: string): readonly string[] | null {
+  const normalized = (
+    pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname
+  ).toLowerCase();
+  const exact = ROUTE_QUERY_PARAMS[normalized];
+  if (exact) return exact;
+  for (const route of ROUTE_QUERY_PATTERNS) {
+    if (route.pattern.test(normalized)) return route.params;
+  }
+  return null;
+}
+
 export interface CreateAppOptions {
   frontendDir?: string;
   rateLimitMax?: number;
@@ -412,6 +489,27 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       }) as typeof res.writeHead;
     }
     next();
+  });
+
+  // Reject undocumented query parameters before any store access: typos fail loudly
+  // instead of being silently ignored, and arbitrary parameter names cannot mint new
+  // per-URL CDN cache entries (each MISS costs a function invocation) for a resource
+  // that does not depend on them.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const allowed = allowedQueryParamsForPath(req.path);
+    if (!allowed) return next();
+    const allowSet = new Set(allowed);
+    const unknown = Object.keys(req.query)
+      .filter((name) => !allowSet.has(name))
+      .sort()
+      .slice(0, 10)
+      .map((name) => name.slice(0, 64));
+    if (unknown.length === 0) return next();
+    const supported = allowed.length > 0 ? allowed.join(", ") : "none";
+    return res.status(400).json({
+      detail: `Unknown query parameter(s): ${unknown.join(", ")}. Supported parameters: ${supported}.`,
+    });
   });
 
   const hasFrontendDir = fs.existsSync(frontendDir);
@@ -547,6 +645,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "",
       "- **Authentication:** None required — public read-only API (`GET`, `OPTIONS`).",
       "- **CORS:** Wildcard origin (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile WebViews. Allowed request headers: `Content-Type`, `If-None-Match`; exposed response headers: `ETag`, `RateLimit`, `RateLimit-Policy`; preflight results cached for 24 hours.",
+      "- **Query parameters:** strict — undocumented parameter names are rejected with `400` instead of being silently ignored, so typos are visible and cache keys stay bounded.",
       "- **Cache headers:**",
       "  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=600, stale-while-revalidate=60`",
       "  - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)",
@@ -561,7 +660,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "| :--- | :--- | :--- |",
       "| `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |",
       "| `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |",
-      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter. |",
+      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter, or an undocumented query parameter. |",
       "| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS divisions and marine zones. |",
       "| `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |",
       "| `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |",
@@ -1194,6 +1293,20 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 content: { "application/json": { schema: { $ref: "#/components/schemas/HealthResponse" } } },
               },
               "500": internalErrorResponse,
+            },
+          },
+        },
+        "/openapi.json": {
+          get: {
+            tags: ["Health"],
+            summary: "OpenAPI 3.0 document for this service",
+            description:
+              "Returns this specification. Accepts no query parameters; undocumented names are rejected with `400` like every other endpoint.",
+            responses: {
+              "200": {
+                description: "OpenAPI 3.0.3 document",
+                content: { "application/json": { schema: { type: "object" } } },
+              },
             },
           },
         },
