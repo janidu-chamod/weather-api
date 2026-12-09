@@ -81,9 +81,16 @@ if (!fs.existsSync(lockPath)) {
 
 // 4. Verify GitHub Actions workflows enforce least privilege, persist-credentials: false, --ignore-scripts, and timeouts
 const workflowsDir = path.join(ROOT, ".github", "workflows");
-if (fs.existsSync(workflowsDir)) {
-  const files = fs.readdirSync(workflowsDir).filter((f) => /\.ya?ml$/i.test(f));
-  for (const file of files) {
+const workflowFiles = fs.existsSync(workflowsDir)
+  ? fs.readdirSync(workflowsDir).filter((f) => /\.ya?ml$/i.test(f))
+  : [];
+if (workflowFiles.length === 0) {
+  fail(
+    "No GitHub Actions workflows found under .github/workflows - cannot verify action SHA pinning or token hygiene (is a .vercelignore/.dockerignore rule excluding them?)"
+  );
+}
+if (workflowFiles.length > 0) {
+  for (const file of workflowFiles) {
     const full = path.join(workflowsDir, file);
     const rel = path.relative(ROOT, full);
     const text = fs.readFileSync(full, "utf8");

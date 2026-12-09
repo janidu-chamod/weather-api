@@ -1,12 +1,10 @@
 .git
-.github
 .aistudio
 .playwright-cli
 node_modules
 dist
 public
 public_vercel
-tests
 architecture
 data/*.sqlite
 data/*.sqlite-wal
