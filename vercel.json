@@ -54,8 +54,14 @@
       ]
     }
   ],
+  "trailingSlash": false,
   "rewrites": [
+    { "source": "/map", "destination": "/map.html" },
     { "source": "/favicon.ico", "destination": "/static/images/sri-lanka.png" },
-    { "source": "/(.*)", "destination": "/api" }
+    { "source": "/health", "destination": "/api" },
+    { "source": "/openapi.json", "destination": "/api" },
+    { "source": "/docs", "destination": "/api" },
+    { "source": "/v1/:path*", "destination": "/api" },
+    { "source": "/api/:path*", "destination": "/api" }
   ]
 }
