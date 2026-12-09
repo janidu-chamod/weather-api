@@ -546,11 +546,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "## Access, CORS & Caching",
       "",
       "- **Authentication:** None required — public read-only API (`GET`, `OPTIONS`).",
-      "- **CORS:** Wildcard enabled (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile WebViews.",
+      "- **CORS:** Wildcard origin (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile WebViews. Allowed request headers: `Content-Type`, `If-None-Match`; exposed response headers: `ETag`, `RateLimit`, `RateLimit-Policy`; preflight results cached for 24 hours.",
       "- **Cache headers:**",
       "  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=60`",
       "  - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)",
-      "  - `/health`: `Cache-Control: no-store`",
+      "  - `/health`, error responses (`4xx` / `5xx`, including `429`): `Cache-Control: no-store`",
       "- **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.",
       "",
       "## Error Codes & Response Format",
@@ -561,7 +561,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "| :--- | :--- | :--- |",
       "| `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |",
       "| `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |",
-      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` shorter than 2 chars, missing `q`, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter. |",
+      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter. |",
       "| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS divisions and marine zones. |",
       "| `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |",
       "| `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |",
@@ -1624,13 +1624,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         "/v1/status": {
           get: {
             tags: ["Diagnostics"],
-            summary: "Feed scraper health, configured LLM providers & audit rejection diagnostics",
+            summary: "Feed scraper health, database backend & audit rejection diagnostics",
             description:
               "Operational telemetry showing per-source sync health, database backend, active documents, and recently rejected extraction rows. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [langParam],
             responses: {
               "200": {
-                description: "Source status metadata, configured LLM providers, active documents, and recent audit rejections",
+                description: "Source status metadata, database backend, active documents, and recent audit rejections",
                 headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/StatusResponse" } } },
               },
