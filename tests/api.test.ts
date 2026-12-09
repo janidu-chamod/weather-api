@@ -2136,6 +2136,21 @@ test("OpenAPI spec matches live endpoint schemas, error codes, and developer gui
 
     // /docs configures Scalar custom header height so sticky topbar does not cover sidebar
     assert.match(docsHtml, /--scalar-custom-header-height:\s*56px/);
+
+    // Metadata, external docs, caching response headers, and Security policy reference
+    assert.ok(spec.info?.contact?.url);
+    assert.ok(spec.externalDocs?.url);
+    assert.match(desc, /## Security/);
+    assert.ok(spec.components.headers?.ETag);
+    assert.ok(spec.components.headers?.CacheControl);
+    assert.equal(
+      spec.paths["/v1/alerts"].get.responses["200"].headers.ETag.$ref,
+      "#/components/headers/ETag"
+    );
+    assert.equal(
+      spec.paths["/v1/alerts"].get.responses["304"].headers.ETag.$ref,
+      "#/components/headers/ETag"
+    );
   });
 });
 

@@ -1,6 +1,108 @@
 # Sri Lanka Disaster & Weather Alerts API
 
-Node.js 22+, TypeScript, Express 5, and **Turso / libSQL (`@libsql/client`)** service + Tailwind CSS v4 / Leaflet dashboard for official Sri Lanka DMC, NBRO, Department of Meteorology, and Irrigation Department bulletins.
+Node.js 22+, TypeScript, Express 5, and **Turso / libSQL (`@libsql/client`)** service + Tailwind CSS v4 / Leaflet dashboard aggregating public Sri Lanka **DMC**, **NBRO**, **Department of Meteorology**, and **Irrigation Department** bulletins into a spatial REST API, GeoJSON layers, and an OASIS CAP 1.2 XML feed with trilingual (`en` / `si` / `ta`) support.
+
+> **Unofficial Feed & Life-Safety Disclaimer:** This project is an **unofficial automated extraction** from public Sri Lankan government PDF bulletins. It is **not** an official government warning channel and must **not** be used as the sole basis for life-safety or evacuation decisions. Always confirm active warnings directly with the Disaster Management Centre (**DMC — 117**), NBRO, Department of Meteorology, or Irrigation Department. Every alert includes `source_url` pointing to the original PDF, and `/v1/alerts/cap` emits `<status>Draft</status>`.
+
+## API Access, CORS & Caching
+
+- **Interactive docs:** Scalar API Reference at **`/docs`** and OpenAPI 3.0.3 spec at **`/openapi.json`**.
+- **Authentication:** None required — public read-only API (`GET`, `OPTIONS`).
+- **CORS:** Wildcard enabled (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile apps.
+- **Cache headers:**
+  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=60`
+  - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)
+  - `/health`: `Cache-Control: no-store`
+- **Conditional requests (`ETag` / `304`):** Pass the previous `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when data has not changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.
+
+## API Endpoints
+
+Most alert and document endpoints support `?lang=en|si|ta` for localized `hazard_label`, `severity_label`, and `headline_summary`.
+
+| Method & Path | Description |
+|---|---|
+| `GET /` & `GET /map` | Tailwind CSS v4 overview dashboard and interactive Leaflet alert map |
+| `GET /docs` & `GET /openapi.json` | Interactive Scalar API Reference UI and OpenAPI 3.0.3 JSON specification |
+| `GET /health` | Service liveness, total alerts, active alerts, and audit rejection count (`Cache-Control: no-store`) |
+| `GET /v1/alerts` | Filter active or historical alerts (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `district`, `province`, `p_code`, `since`, `verification_status`, `limit`, `offset`, `include_expired`, `include_unverified`, `include_geo`, `lang`) with `ETag` support |
+| `GET /v1/alerts/{id}` | Retrieve `{ alert, meta }` for a single numeric alert ID (`include_geo`, `lang`) with `ETag` support |
+| `GET /v1/alerts/all` | List all active `severity=high` warnings (`include_geo`, `include_unverified`, `lang`) with `ETag` support |
+| `GET /v1/alerts/point` | Point-in-polygon lookup by `lat` & `lon` across Sri Lanka land DS Divisions, River Basins, and coastal/offshore Marine Zones (`include_unverified`, `lang`) |
+| `GET /v1/alerts/place` | Fuzzy lookup by District, DS Division, River Basin (`Kala Oya`, `Deduru Oya` / `Daduru Oya`, `Kelani Ganga`), Gauging Station/Reservoir (`Kala Wewa`, `Moragaswewa`), or Marine Zone `name` (`include_unverified`, `lang`) |
+| `GET /v1/alerts/province` | Query active warnings by Province `name` including overlapping river basins (`include_geo`, `include_unverified`, `lang`) |
+| `GET /v1/alerts/geojson` | RFC 7946 GeoJSON `FeatureCollection` of matching alert polygons + root `meta` (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `include_expired`, `include_unverified`, `lang`) with `ETag` support |
+| `GET /v1/alerts/cap` | Unofficial OASIS CAP 1.2 XML `<alert>` document (`<status>Draft</status>`) of active alerts (`hazard`, `severity`, `source_system`, `include_unverified`) |
+| `GET /v1/documents` | List active or historical ingested PDF bulletins with per-document alert counts (`source_system`, `bulletin_type`, `include_expired`, `include_superseded`, `limit`, `lang`) with `ETag` support |
+| `GET /v1/summary` | National impact totals (`affected_families`, `affected_persons`, `deaths`, `injured`, `missing`, `houses_fully_damaged`, `houses_partially_damaged`, `safety_centers`), hazard/source counts, and district breakdown (`include_unverified`, `lang`) with `ETag` support |
+| `GET /v1/places/search` | Fuzzy autocomplete for Sri Lankan Provinces, Districts, DS Divisions, River Basins, and Marine Zones (`q`, `level`, `limit`) |
+| `GET /v1/places/{p_code}/geometry` | GeoJSON `Feature` boundary (`application/geo+json`) for a place `p_code` with `ETag` and 24-hour caching |
+| `GET /v1/status` | Per-feed scraper status, active DB backend (`turso` / `sqlite`), configured LLM providers, active documents, and recent audit rejections (`lang`) with `ETag` support |
+| `GET /v1/events` | Recent alert lifecycle transitions (`new`, `escalated`, `deescalated`, `cleared`) ordered newest-first (`limit`) |
+
+## Error Codes & Response Format
+
+All error responses return JSON in a uniform envelope:
+
+```json
+{ "detail": "Human-readable error reason" }
+```
+
+| Status | Meaning | Typical Causes |
+|---|---|---|
+| `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response |
+| `304` | **Not Modified** | `If-None-Match` matched the current `ETag` — reuse your cached payload |
+| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` ISO timestamp, `name` shorter than 2 chars, missing `q`, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), or unrecognized `district`/`province` filter |
+| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS Divisions and marine zones |
+| `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only) |
+| `500` | **Internal Server Error** | Unexpected server or database error |
+
+## Data Model & Domain Semantics
+
+- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (e.g. `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).
+- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: "river_basin"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (e.g. `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.
+- **`bulletin_type` values:** `sitrep`, `drought_sitrep`, `landslide_ew`, `general_forecast`, `heavy_rain_advisory`, `thunderstorm_advisory`, `marine_advisory`, `water_level_report`, `river_flood_warning`, `river_flood_withdrawal`, `tsunami_advisory`, `advisory` (or `general` for legacy records).
+- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field uses ISO-8601 in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.
+- **Snippet verification:** Extracted alerts are checked against the source PDF text. Only `verification_status: "verified"` rows are returned by default; pass `include_unverified=true` to include unverified rows.
+- **Feed health (`meta.data_status`):** Major responses include `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at`, `last_success_at`, and `last_error`. If `data_status === "degraded"`, one or more upstream government portals recently failed to sync.
+- **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (falling back to English when a localized headline is unavailable). Canonical fields (`place`, `district`, `province`, `reason`, `native_level`) stay in English.
+
+## Usage Patterns
+
+### 1. Check active alerts for a GPS coordinate
+
+```bash
+curl "http://localhost:3000/v1/alerts/point?lat=6.9271&lon=79.8612&lang=si"
+```
+
+Inspect `has_active_warning` and `resolved_location` (returns DS Division + overlapping `river_basins` on land, or `admin_level: "marine_zone"` with `covering_zones` offshore), then display `alerts` (already ordered by severity and granularity).
+
+### 2. Poll efficiently with `ETag` and `/v1/events`
+
+```bash
+# Save the ETag header from the previous response and revalidate:
+curl -i -H 'If-None-Match: W/"a1b2c3d4e5f60718"' "http://localhost:3000/v1/alerts?severity=high"
+
+# Or read incremental alert transitions (new / escalated / deescalated / cleared):
+curl "http://localhost:3000/v1/events?limit=50"
+```
+
+### 3. Render a live hazard map (Leaflet / Mapbox / QGIS)
+
+```bash
+curl "http://localhost:3000/v1/alerts/geojson?lang=en"
+```
+
+Feed the GeoJSON `FeatureCollection` directly into your map layer, style polygons using `feature.properties.severity` + `feature.properties.native_level`, and link popups to `feature.properties.source_url`.
+
+### 4. Consume OASIS CAP 1.2 XML
+
+```bash
+curl "http://localhost:3000/v1/alerts/cap?severity=high"
+```
+
+Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per active alert.
+
+---
 
 ## Architecture
 
@@ -59,7 +161,7 @@ For live PDF extraction with full failover, set your provider keys (`GEMINI_API_
 |---|---|---|
 | `PORT` | `3000` | HTTP server port |
 | `TURSO_DATABASE_URL` | unset | Remote Turso libSQL URL (`libsql://...` or `https://...`). When unset, falls back to local `DISASTER_DB_PATH` |
-| `TURSO_AUTH_TOKEN` | unset | Turso database authentication token (required for remote Turso URLs) |
+| `TURSO_AUTH_TOKEN` | unset | Turso database authentication token (use a read-only token on public read deployments) |
 | `LLM_PROVIDER` | `auto` | `auto` runs **Google Gemini → Groq → OpenRouter** (skipping unconfigured keys); or set `gemini` / `groq` / `openrouter` to prioritize one provider first with automatic failover |
 | `GEMINI_API_KEY` | – | Google Gemini API key (also accepts `GOOGLE_AI_API_KEY`, `GOOGLE_API_KEY`, or `GEMINI_FREE_KEY`) |
 | `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Primary Gemini model (automatically falls back to `gemini-2.5-flash-lite` on quota/overload; also handles scanned PDFs) |
@@ -99,30 +201,6 @@ Check feed health, active database backend (`turso` or `sqlite`), configured LLM
 curl http://localhost:3000/v1/status
 ```
 
-## API Endpoints
-
-Interactive OpenAPI 3.0.3 documentation powered by **Scalar** is available at **`/docs`** (and raw spec at **`/openapi.json`**). Most alert and document endpoints support `?lang=en|si|ta` for localized hazard/severity labels and bulletin summaries.
-
-| Method & Path | Description |
-|---|---|
-| `GET /` & `GET /map` | Tailwind CSS v4 overview dashboard and interactive Leaflet alert map |
-| `GET /docs` & `GET /openapi.json` | Interactive Scalar API Reference UI and OpenAPI 3.0.3 JSON specification |
-| `GET /health` | Service status, total alerts, active alerts, and audit rejection count |
-| `GET /v1/alerts` | Filter active or historical alerts (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `district`, `province`, `p_code`, `since`, `verification_status`, `limit`, `offset`, `include_expired`, `include_unverified`, `include_geo`, `lang`) |
-| `GET /v1/alerts/{id}` | Retrieve a single alert record by numeric ID (`include_geo`, `lang`) |
-| `GET /v1/alerts/all` | List all active high-severity warnings (`include_geo`, `include_unverified`, `lang`) |
-| `GET /v1/alerts/point` | Query active warnings by `lat` & `lon` inside Sri Lanka land or maritime boundaries (`include_unverified`, `lang`) |
-| `GET /v1/alerts/place` | Query active warnings by District, DS Division, River Basin, or Marine Zone `name` (`include_unverified`, `lang`) |
-| `GET /v1/alerts/province` | Query active warnings by Province `name` (`include_geo`, `include_unverified`, `lang`) |
-| `GET /v1/alerts/geojson` | GeoJSON `FeatureCollection` of matching alerts (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `include_expired`, `include_unverified`, `lang`) |
-| `GET /v1/alerts/cap` | OASIS CAP 1.2 XML feed of active alerts (`hazard`, `severity`, `source_system`, `include_unverified`) |
-| `GET /v1/documents` | List active or historical ingested PDF bulletins with per-document alert counts (`source_system`, `bulletin_type`, `include_expired`, `include_superseded`, `limit`, `lang`) |
-| `GET /v1/summary` | Aggregate national KPIs (`affected_families`, `affected_persons`, `deaths`, `injured`, `missing`, `houses_fully_damaged`, `houses_partially_damaged`, `safety_centers`), hazard/source counts, and district breakdown (`include_unverified`, `lang`) |
-| `GET /v1/places/search` | Fuzzy search Sri Lankan Provinces, Districts, DS Divisions, River Basins, and Marine Zones (`q`, `level`, `limit`) |
-| `GET /v1/places/{p_code}/geometry` | GeoJSON boundary polygon for a place `p_code` with `ETag` caching |
-| `GET /v1/status` | Per-feed scraper status, active DB backend (`turso` / `sqlite`), configured LLM providers (`gemini`, `groq`, `openrouter`), active documents, and recent audit rejections (`lang`) |
-| `GET /v1/events` | Recent alert state transitions (`limit`) |
-
 ## Persistence & GitHub Workflows
 
 - `data/places.json` holds the static 414 Sri Lanka boundary polygons (Provinces, Districts, DS Divisions, River Basins, Marine Zones) and is loaded into RAM at startup—never written by bots and never stored in Turso.
@@ -139,3 +217,7 @@ The repository includes `api/index.ts`, `vercel.json`, and `.vercelignore` for s
 - `vercel.json` sets `"framework": null`, runs `npm run build` (Tailwind CSS + TypeScript) and copies `frontend/` to `public_vercel/static`, sets `maxDuration: 60` for `api/index.ts`, bundles `data/places.json` and `frontend/**`, and rewrites all routes (`/(.*)`) to `/api`.
 - Add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel Project Settings → Environment Variables so every serverless instance reads live alerts directly from Turso without redeploying.
 - Set Vercel Project Settings **Node.js Version** to `22.x` (declared in `package.json` `engines`) and **Framework Preset** to `Other`. The Vercel deployment is read-only and only needs `TURSO_DATABASE_URL` and a read-only `TURSO_AUTH_TOKEN`.
+
+## Security
+
+See [`SECURITY.md`](SECURITY.md) for supported versions, security architecture, and private vulnerability reporting instructions.

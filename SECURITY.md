@@ -1,0 +1,43 @@
+# Security Policy
+
+## Supported Versions
+
+Security fixes are applied to the active `2.x` release line on the `main` branch.
+
+| Version | Supported |
+| :--- | :---: |
+| `2.x` (`main`) | Yes |
+| `< 2.0` | No |
+
+## Reporting a Vulnerability
+
+Please **do not** report security vulnerabilities through public GitHub issues, discussions, or pull requests.
+
+Instead, report vulnerabilities privately using **GitHub Private Vulnerability Reporting**:
+
+- [Submit a private security advisory](https://github.com/janidu-chamod/weather-api/security/advisories/new)
+
+When submitting a report, please include:
+
+- A clear description of the vulnerability and its potential impact
+- Affected endpoint(s), file(s), or configuration
+- Minimal steps to reproduce or a proof-of-concept request
+- Any suggested mitigation, if known
+
+We aim to acknowledge reports within **48 hours** and provide status updates as fixes are prepared and verified.
+
+## Security Architecture & Deployment Guidance
+
+This service is designed as a **public, read-only** disaster & weather alerts API with a narrow attack surface:
+
+- **Read-only HTTP surface:** Only `GET` and `OPTIONS` methods are exposed on `/v1/*`. There are no public write, ingestion, admin, or webhook endpoints on the API server.
+- **Least-privilege database tokens:** Production read deployments (such as Vercel serverless instances) should be configured with a **read-only** `TURSO_AUTH_TOKEN`. Write tokens and LLM provider keys (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`) should only be stored in trusted scraper environments (such as GitHub Actions secrets).
+- **Secrets management:** Never commit `.env` files or hardcode credentials in source code. All keys are loaded from environment variables.
+- **Input validation & parameterized queries:** Query and path parameters are strictly validated against allowlisted enums, integer ranges, coordinate bounds, and ISO-8601 timestamps. Database queries use parameterized statements, and OASIS CAP 1.2 XML output escapes all interpolated fields.
+- **Security headers:** Express removes `X-Powered-By` and sends `X-Content-Type-Options: nosniff` and `Referrer-Policy` headers on responses.
+- **Upstream TLS verification:** Full TLS certificate verification is enabled by default when fetching official bulletins. Do **not** set `DMC_INSECURE_TLS=1` in production unless explicitly troubleshooting a broken upstream government certificate.
+
+## Out of Scope & Data Disclaimer
+
+- Delays, formatting changes, or inaccurate figures originating from upstream Sri Lankan government PDF bulletins (DMC, NBRO, Department of Meteorology, Irrigation Department) are upstream data issues rather than security vulnerabilities—please open a regular GitHub issue for parser/data bugs.
+- This API is an **unofficial automated extraction** and must not be used as the sole source for life-safety or evacuation decisions. Always confirm active alerts with official Sri Lankan authorities (DMC 117).

@@ -419,8 +419,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         },
       },
     });
+    const etagHeaders = {
+      ETag: { $ref: "#/components/headers/ETag" },
+      "Cache-Control": { $ref: "#/components/headers/CacheControl" },
+    };
     const notModifiedResponse = {
       description: "Not Modified — `If-None-Match` matched the current response `ETag`.",
+      headers: etagHeaders,
     };
     const internalErrorResponse = errorRef(
       "Unexpected server or database error.",
@@ -491,6 +496,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "curl \"/v1/alerts/cap?severity=high\"",
       "```",
       "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks.",
+      "",
+      "## Security",
+      "",
+      "For security architecture and private vulnerability reporting, see [SECURITY.md](https://github.com/janidu-chamod/weather-api/blob/main/SECURITY.md).",
     ].join("\n");
 
     res.json({
@@ -499,6 +508,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         title: "Sri Lanka Disaster & Weather Alerts API",
         version: "2.0.0",
         description: apiDescription,
+        contact: {
+          name: "Sri Lanka Weather API Repository",
+          url: "https://github.com/janidu-chamod/weather-api",
+        },
+      },
+      externalDocs: {
+        description: "Repository README & Security Policy",
+        url: "https://github.com/janidu-chamod/weather-api#readme",
       },
       servers: [
         {
@@ -515,6 +532,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         { name: "Health", description: "Service liveness and dataset counters" },
       ],
       components: {
+        headers: {
+          ETag: {
+            description: "Entity tag for conditional `If-None-Match` revalidation (`304 Not Modified`).",
+            schema: { type: "string", example: 'W/"a1b2c3d4e5f60718"' },
+          },
+          CacheControl: {
+            description: "HTTP cache policy for CDN edge and browser clients.",
+            schema: { type: "string", example: "public, max-age=0, s-maxage=300, stale-while-revalidate=60" },
+          },
+        },
         schemas: {
           AlertMetrics: {
             type: "object",
@@ -1151,6 +1178,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "Filtered alerts payload with `total_count` and pagination metadata",
+                headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/AlertsListResponse" } } },
               },
               "304": notModifiedResponse,
@@ -1180,6 +1208,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "Single formatted alert wrapped with dataset metadata (`{ alert, meta }`)",
+                headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/SingleAlertResponse" } } },
               },
               "304": notModifiedResponse,
@@ -1198,6 +1227,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "Active high-severity alerts",
+                headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/AllHighAlertsResponse" } } },
               },
               "304": notModifiedResponse,
@@ -1337,6 +1367,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "GeoJSON FeatureCollection with alert polygon features and `meta`",
+                headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/GeoJsonFeatureCollection" } } },
               },
               "304": notModifiedResponse,
@@ -1404,6 +1435,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "Ingested bulletins with per-document alert counts",
+                headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/DocumentsResponse" } } },
               },
               "304": notModifiedResponse,
@@ -1425,6 +1457,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "National impact totals, hazard counts, source counts, district breakdown, and active documents",
+                headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/SummaryResponse" } } },
               },
               "304": notModifiedResponse,
@@ -1487,6 +1520,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "GeoJSON Feature with `ETag` and 24-hour `Cache-Control` headers",
+                headers: etagHeaders,
                 content: {
                   "application/geo+json": { schema: { $ref: "#/components/schemas/PlaceGeometryFeature" } },
                 },
@@ -1507,6 +1541,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             responses: {
               "200": {
                 description: "Source status metadata, configured LLM providers, active documents, and recent audit rejections",
+                headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/StatusResponse" } } },
               },
               "304": notModifiedResponse,
