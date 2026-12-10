@@ -305,6 +305,13 @@ function docsCsp(nonce: string): string {
   );
 }
 
+const PREVIEW_FRAME_ANCESTORS =
+  "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com https://*.googleusercontent.com";
+
+function withFrameAncestors(csp: string, allowPreviewFrame: boolean): string {
+  return allowPreviewFrame ? csp.replace("frame-ancestors 'none'", PREVIEW_FRAME_ANCESTORS) : csp;
+}
+
 function resolveTrustProxy(option?: boolean | number | string): boolean | number | string {
   if (option !== undefined) return option;
   const raw = (process.env.TRUST_PROXY || "").trim().toLowerCase();
@@ -424,10 +431,12 @@ export interface CreateAppOptions {
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
   trustProxy?: boolean | number | string;
+  allowPreviewFrame?: boolean;
 }
 
 export function createApp(store: DisasterStore, options: CreateAppOptions = {}) {
   const frontendDir = options.frontendDir ?? path.resolve(process.cwd(), "frontend");
+  const allowPreviewFrame = Boolean(options.allowPreviewFrame);
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", resolveTrustProxy(options.trustProxy));
@@ -455,8 +464,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Content-Security-Policy", API_CSP);
+    if (!allowPreviewFrame) {
+      res.setHeader("X-Frame-Options", "DENY");
+    }
+    res.setHeader("Content-Security-Policy", withFrameAncestors(API_CSP, allowPreviewFrame));
     res.setHeader(
       "Permissions-Policy",
       "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
@@ -537,7 +548,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       return res.json({ service: "Sri Lanka Disaster & Weather Alerts API", docs: "/docs" });
     }
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-    res.setHeader("Content-Security-Policy", APP_PAGE_CSP);
+    res.setHeader("Content-Security-Policy", withFrameAncestors(APP_PAGE_CSP, allowPreviewFrame));
     return res.sendFile(indexFilePath);
   });
 
@@ -546,7 +557,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       return res.redirect("/");
     }
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-    res.setHeader("Content-Security-Policy", APP_PAGE_CSP);
+    res.setHeader("Content-Security-Policy", withFrameAncestors(APP_PAGE_CSP, allowPreviewFrame));
     return res.sendFile(mapFilePath);
   });
 
@@ -1791,7 +1802,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/docs", (_req: Request, res: Response) => {
     const nonce = crypto.randomBytes(18).toString("base64");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-    res.setHeader("Content-Security-Policy", docsCsp(nonce));
+    res.setHeader(
+      "Content-Security-Policy",
+      withFrameAncestors(docsCsp(nonce), allowPreviewFrame)
+    );
     res.type("html").send(`<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>

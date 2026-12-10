@@ -60,7 +60,10 @@ async function startServer() {
     placesPath: PLACES_FILE,
     legacyJsonSeedPath: LEGACY_SEED_FILE,
   });
-  const app = createApp(store, { frontendDir: FRONTEND_DIR });
+  const allowPreviewFrame = /^https:\/\/ais-(?:dev|pre)-[a-z0-9.-]+\.run\.app\/?$/i.test(
+    (process.env.APP_URL || "").trim()
+  );
+  const app = createApp(store, { frontendDir: FRONTEND_DIR, allowPreviewFrame });
 
   const [docCount, alertCount] = await Promise.all([
     store.getDocumentCount(),
