@@ -16,8 +16,10 @@ import {
   getGeminiModel,
   getGeminiRequestTimeoutMs,
   getGroqModels,
+  getHttpLlmRequestTimeoutMs,
   getLlmProviderOrder,
   getThinkingConfigForModel,
+  hasStructuredLocationTable,
   ingestReport,
   isGeminiModelUnavailableError,
   isGeminiOverloadedError,
@@ -4410,6 +4412,106 @@ test("verifySnippet preserves Yan Oya paraphrased list, Mee Oya cross-district D
     "verified"
   );
 });
+
+test("verifySnippet matches MARINE_ZONE_ALIASES (deep-sea, EEZ) without false-matching substrings like breeze", () => {
+  const deepSea: PlaceRecord = {
+    p_code: "LK-SEA-EEZ",
+    admin_level: "marine_zone",
+    name_en: "Sri Lanka Deep Sea",
+    normalized_name: "srilankadeepsea",
+    province_pcode: "LK-MARINE",
+    province_name: "Sri Lanka Sea Areas",
+    district_pcode: null,
+    district_name: null,
+    min_lon: 77.0,
+    min_lat: 4.0,
+    max_lon: 84.0,
+    max_lat: 11.0,
+    geometry: makePolygon(77.0, 4.0, 84.0, 11.0),
+  };
+  const makeMarineItem = (snippet: string): ExtractedAlertItem => ({
+    location_name: "Sri Lanka Deep Sea",
+    parent_district: null,
+    admin_level: "marine_zone",
+    hazard: "strong_wind",
+    severity: "high",
+    native_level: "Warning",
+    reason: "Deep sea cyclone warning",
+    source_snippet: snippet,
+    affected_families: null,
+    affected_persons: null,
+    deaths: null,
+    injured: null,
+    missing: null,
+    houses_fully_damaged: null,
+    houses_partially_damaged: null,
+    safety_centers: null,
+    rainfall_mm: null,
+    water_level_m: null,
+  });
+
+  const deepSeaSnip =
+    "Naval and fishing communities are warned not to venture into the deep-sea areas bounded by 02S-07N and 72E-78E";
+  const deepSeaPdf = `Due to the influence of this system, ${deepSeaSnip}, until further notice.`;
+  assert.equal(
+    verifySnippet(deepSeaSnip, deepSeaPdf, {
+      item: makeMarineItem(deepSeaSnip),
+      place: deepSea,
+    }),
+    "verified"
+  );
+
+  const eezSnip = "Strong winds expected across the Sri Lankan EEZ until tomorrow morning";
+  assert.equal(
+    verifySnippet(eezSnip, eezSnip, {
+      item: makeMarineItem(eezSnip),
+      place: deepSea,
+    }),
+    "verified"
+  );
+
+  // "breeze" contains "eez" as a substring — must NOT falsely match the 3-letter "eez" alias
+  const breezeSnip = "Light sea breeze expected along coastal areas in the afternoon";
+  assert.equal(
+    verifySnippet(breezeSnip, breezeSnip, {
+      item: makeMarineItem(breezeSnip),
+      place: deepSea,
+    }),
+    "unverified_snippet"
+  );
+});
+
+test("hasStructuredLocationTable allows all-Nil SitReps while preserving quality guard for populated SitReps", () => {
+  const nilSitrep =
+    "Situation Report- Sri Lanka Date 02nd December 2026 at 1000hrs Province District Families People Nil Nil Nil Nil Nil Nil Nil Nil District Total GRAND TOTAL";
+  assert.equal(hasStructuredLocationTable(nilSitrep, "sitrep"), false);
+
+  const activeSitrep =
+    "Situation Report- Sri Lanka Date 10th December 2026 at 1000hrs Province District Families People Northern Jaffna 42 150 District Total GRAND TOTAL";
+  assert.equal(hasStructuredLocationTable(activeSitrep, "sitrep"), true);
+});
+
+test("getHttpLlmRequestTimeoutMs defaults to 90s locally, 25s on Vercel, and honors LLM_REQUEST_TIMEOUT_MS", () => {
+  const prevTimeout = process.env.LLM_REQUEST_TIMEOUT_MS;
+  const prevVercel = process.env.VERCEL;
+  try {
+    delete process.env.LLM_REQUEST_TIMEOUT_MS;
+    delete process.env.VERCEL;
+    assert.equal(getHttpLlmRequestTimeoutMs(), 90_000);
+
+    process.env.VERCEL = "1";
+    assert.equal(getHttpLlmRequestTimeoutMs(), 25_000);
+
+    process.env.LLM_REQUEST_TIMEOUT_MS = "60000";
+    assert.equal(getHttpLlmRequestTimeoutMs(), 60_000);
+  } finally {
+    if (prevTimeout === undefined) delete process.env.LLM_REQUEST_TIMEOUT_MS;
+    else process.env.LLM_REQUEST_TIMEOUT_MS = prevTimeout;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+  }
+});
+
 
 
 

@@ -17,6 +17,7 @@ import {
   extractParenNorms,
   inferBulletinType,
   isIgnorableNonPlaceLocation,
+  MARINE_ZONE_ALIASES,
   normalizeName,
   parseReportTimestamp,
   PLACE_ALIASES,
@@ -75,6 +76,7 @@ const LLM_RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
 const MAX_OPENROUTER_MODELS_PER_CALL = 6;
 const DEFAULT_GEMINI_PRIMARY_TIMEOUT_MS = 75_000;
 const DEFAULT_GEMINI_FALLBACK_TIMEOUT_MS = 90_000;
+const DEFAULT_HTTP_LLM_TIMEOUT_MS = 90_000;
 const VERCEL_GEMINI_TIMEOUT_MS = 25_000;
 export { DEFAULT_ALERT_TTL_HOURS };
 
@@ -87,6 +89,17 @@ export function getGeminiRequestTimeoutMs(isFallback = false): number {
     return VERCEL_GEMINI_TIMEOUT_MS;
   }
   return isFallback ? DEFAULT_GEMINI_FALLBACK_TIMEOUT_MS : DEFAULT_GEMINI_PRIMARY_TIMEOUT_MS;
+}
+
+export function getHttpLlmRequestTimeoutMs(): number {
+  const configured = Number((process.env.LLM_REQUEST_TIMEOUT_MS || "").trim());
+  if (Number.isFinite(configured) && configured >= 5_000) {
+    return Math.floor(configured);
+  }
+  if (process.env.VERCEL === "1") {
+    return VERCEL_GEMINI_TIMEOUT_MS;
+  }
+  return DEFAULT_HTTP_LLM_TIMEOUT_MS;
 }
 
 function addHoursUtc(utcTimestamp: string, hours: number): string | null {
@@ -782,8 +795,17 @@ function snippetMatchesLocation(
         }
       }
     }
-    // Marine stretches like "Puttalam to Colombo" may appear as "Puttalam to Hambantota via Colombo"
+    // Marine zones: check MARINE_ZONE_ALIASES (e.g. "deep-sea" -> srilankadeepsea, "palk bay")
+    // and coastal stretch endpoints ("Puttalam to Colombo" in "Puttalam to Hambantota via Colombo")
     if (place.admin_level === "marine_zone") {
+      for (const [aliasKey, targets] of Object.entries(MARINE_ZONE_ALIASES)) {
+        if (!targets.includes(place.normalized_name)) continue;
+        if (aliasKey.length >= 4) {
+          candidates.add(aliasKey);
+        } else if (new RegExp(`\\b${aliasKey}\\b`, "i").test(cleanSnip)) {
+          return true;
+        }
+      }
       const endpoints = place.name_en
         .split(/\s+to\s+/i)
         .map((p) => normalizeName(p))
@@ -938,6 +960,13 @@ export function verifySnippet(
             }
           }
         }
+        if (context.place.admin_level === "marine_zone") {
+          for (const [aliasKey, targets] of Object.entries(MARINE_ZONE_ALIASES)) {
+            if (targets.includes(context.place.normalized_name) && aliasKey.length >= 4) {
+              anchorNeedles.add(aliasKey);
+            }
+          }
+        }
       }
       for (const word of words) {
         if (canonTargets.has(canonicalizeSlSpelling(word))) {
@@ -982,10 +1011,20 @@ export { buildFeedPromptConfig, preparePromptText };
 export function hasStructuredLocationTable(rawText: string, bulletinType: string): boolean {
   const lower = rawText.toLowerCase();
   if (bulletinType === "sitrep" || bulletinType === "drought_sitrep") {
-    return (
+    const hasTableHeaders =
       (lower.includes("district") && lower.includes("families")) ||
-      lower.includes("district total")
+      lower.includes("district total");
+    if (!hasTableHeaders) return false;
+    // All-Nil SitReps (e.g. "Nil Nil Nil ... District Total") with no Sri Lankan district rows
+    // legitimately produce 0 alerts and must not fail the quality guard.
+    const hasNilRow = /\bnil(?:\s*\|?\s*nil){3,}\b/i.test(lower);
+    const hasAnyDistrict = SL_DISTRICT_NAMES.some((dist) =>
+      new RegExp(`\\b${dist.replace(/\s+/g, "\\s+")}\\b`, "i").test(lower)
     );
+    if (hasNilRow && !hasAnyDistrict) {
+      return false;
+    }
+    return true;
   }
   if (bulletinType === "landslide_ew") {
     return (
@@ -1128,9 +1167,14 @@ export async function extractWithGroq(
     "Content-Type": "application/json",
   };
 
+  const timeoutMs = getHttpLlmRequestTimeoutMs();
   const post = async (payload: Record<string, unknown>) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45_000);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     try {
       const res = await fetchImpl(GROQ_API_URL, {
         method: "POST",
@@ -1143,6 +1187,11 @@ export async function extractWithGroq(
         throw new HttpStatusError(res.status, text);
       }
       return { status: res.status, text };
+    } catch (err) {
+      if (timedOut) {
+        throw new Error(`Groq request timed out after ${timeoutMs}ms`);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -1219,9 +1268,14 @@ export async function extractWithOpenRouter(
     "X-Title": "Sri Lanka Disaster & Weather Alerts API",
   };
 
+  const timeoutMs = getHttpLlmRequestTimeoutMs();
   const post = async (payload: Record<string, unknown>) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45_000);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     try {
       const res = await fetchImpl(OPENROUTER_API_URL, {
         method: "POST",
@@ -1234,6 +1288,11 @@ export async function extractWithOpenRouter(
         throw new HttpStatusError(res.status, text);
       }
       return { status: res.status, text };
+    } catch (err) {
+      if (timedOut) {
+        throw new Error(`OpenRouter request timed out after ${timeoutMs}ms`);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
