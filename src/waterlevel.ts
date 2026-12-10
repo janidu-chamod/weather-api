@@ -1005,7 +1005,7 @@ export function parseSubBasinFloodNotice(rawText: string): ExtractedReport | nul
         (b) =>
           b.location_name !== "Kalu Ganga" ||
           /\bkalu\s*(?:ganga|river)\b/i.test(
-            rawText.replace(/kuda\s*ganga\s+sub[\s-]*basin\s+of\s+kalu\s*(?:river|ganga)/gi, "")
+            rawText.replace(/kuda\s*ganga\s+sub[\s-]*basin\s+of\s+(?:the\s+)?kalu\s*(?:river|ganga)/gi, "")
           )
       )
     : matchedBasins;

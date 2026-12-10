@@ -63,7 +63,12 @@ const NON_ENGLISH_MARKERS = [
   "sinhala language",
   "_si.",
   "_ta.",
+  "-si.",
+  "-ta.",
 ];
+
+const NON_ENGLISH_CODE_SUFFIX_RE = /(?:^|[/_-])(?:si|ta)(?:__|[-_.](?:pdf|\d)|$)/i;
+const SI_TA_SCRIPT_RE = /[\u0D80-\u0DFF\u0B80-\u0BFF]/g;
 
 export interface FeedItem {
   title: string;
@@ -330,9 +335,29 @@ export async function fetchDmcUrl(
   throw lastErr;
 }
 
-function isNonEnglish(title: string, href: string): boolean {
-  const haystack = `${title} ${href}`.toLowerCase();
-  return NON_ENGLISH_MARKERS.some((marker) => haystack.includes(marker));
+export function isNonEnglish(title: string, href: string): boolean {
+  let decodedHref = href;
+  try {
+    decodedHref = decodeURIComponent(href);
+  } catch {
+    // Keep raw href if percent-encoding is malformed
+  }
+  const haystack = `${title} ${href} ${decodedHref}`.toLowerCase();
+  if (NON_ENGLISH_MARKERS.some((marker) => haystack.includes(marker))) {
+    return true;
+  }
+  const filename = (decodedHref.split(/[?#]/)[0].split("/").pop() || "").toLowerCase();
+  if (NON_ENGLISH_CODE_SUFFIX_RE.test(filename)) {
+    return true;
+  }
+  // Skip links whose title or filename is Sinhala/Tamil script without an English title/stem
+  const checkScriptOnly = (raw: string): boolean => {
+    const cleaned = raw.replace(/\.pdf$/i, "").replace(/__\d+$/, "");
+    const siTaCount = (cleaned.match(SI_TA_SCRIPT_RE) || []).length;
+    if (siTaCount < 4) return false;
+    return !/[a-z]{4,}/i.test(cleaned);
+  };
+  return checkScriptOnly(title) || checkScriptOnly(filename);
 }
 
 const NON_PDF_EXTENSIONS = new Set([
@@ -760,6 +785,14 @@ export async function pollOnce(
             bulletinType,
             cacheDir: options.cacheDir,
           });
+          if (result.status === "skipped_non_english") {
+            await store.withWriteLock(async () => {
+              await store.recordFailedUrl(item.url, "Skipped non-English PDF");
+            });
+            report.results.push(result);
+            report.skipped += 1;
+            continue;
+          }
           await store.withWriteLock(async () => {
             await store.clearFailedUrl(item.url);
           });

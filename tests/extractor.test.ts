@@ -4512,6 +4512,209 @@ test("getHttpLlmRequestTimeoutMs defaults to 90s locally, 25s on Vercel, and hon
   }
 });
 
+test("extractNbroTableWithBounds keeps uneven Level 1/2/3 columns intact and suppresses boilerplate-only page carryover", () => {
+  const page1Runs = [
+    { text: "District", x: 58.7, y: 745.7, width: 43.5 },
+    { text: "Level 1 (Yellow)", x: 149.4, y: 745.7, width: 93.7 },
+    { text: "Level 2 (Amber)", x: 294.5, y: 745.7, width: 94.5 },
+    { text: "Level 3 (Red)", x: 448.4, y: 745.7, width: 77.3 },
+    // Kandy: Level 3 and Level 2 finish higher up than Level 1 (which still has Kundasale below them)
+    { text: "Poojapitiya,", x: 125.2, y: 568.1, width: 66.7 },
+    { text: "Udunuwara and", x: 269.1, y: 505.9, width: 68.0 },
+    { text: "Panvila and", x: 415.9, y: 499.0, width: 55.0 },
+    { text: "Pathahewaheta", x: 269.1, y: 464.5, width: 80.9 },
+    { text: "Medadumbara", x: 415.9, y: 471.4, width: 69.3 },
+    { text: "Kandy", x: 37.2, y: 457.6, width: 31.9 },
+    { text: "Divisional Secretariat", x: 415.9, y: 443.8, width: 104.1 },
+    { text: "Divisional Secretariat", x: 269.1, y: 436.9, width: 104.1 },
+    { text: "Division(s) (DSD) and", x: 415.9, y: 430.0, width: 109.2 },
+    { text: "Division(s) (DSD) and", x: 269.1, y: 423.1, width: 109.2 },
+    { text: "Pathadumbara and", x: 125.2, y: 416.2, width: 97.8 },
+    { text: "surrounding areas.", x: 415.9, y: 416.2, width: 88.5 },
+    { text: "surrounding areas.", x: 269.1, y: 409.3, width: 88.5 },
+    { text: "Kundasale", x: 125.2, y: 402.4, width: 50.5 },
+    { text: "Divisional Secretariat", x: 125.2, y: 374.8, width: 104.1 },
+    { text: "Division(s) (DSD) and", x: 125.2, y: 361.0, width: 109.2 },
+    { text: "surrounding areas.", x: 125.2, y: 347.2, width: 88.5 },
+    // Kegalle immediately follows Kandy
+    { text: "Rambukkana and", x: 125.2, y: 331.1, width: 66.2 },
+    { text: "Aranayake", x: 125.2, y: 303.5, width: 51.9 },
+    { text: "Kegalle", x: 37.2, y: 289.7, width: 37.2 },
+    { text: "Divisional Secretariat", x: 125.2, y: 275.9, width: 104.1 },
+    { text: "Division(s) (DSD) and", x: 125.2, y: 262.1, width: 109.2 },
+    { text: "surrounding areas.", x: 125.2, y: 248.3, width: 88.5 },
+    // Matale splits across page break: L1 finishes on Page 1 while L2 footer spills to Page 2
+    { text: "Ukuwela and", x: 269.1, y: 133.5, width: 55.2 },
+    { text: "Yatawatta", x: 125.2, y: 126.5, width: 55.0 },
+    { text: "Matale", x: 37.2, y: 92.1, width: 33.3 },
+    { text: "Divisional Secretariat", x: 125.2, y: 85.1, width: 104.1 },
+    { text: "Division(s) (DSD) and", x: 125.2, y: 71.3, width: 109.2 },
+    { text: "Naula", x: 269.1, y: 64.5, width: 42.3 },
+    { text: "surrounding areas.", x: 125.2, y: 57.5, width: 88.5 },
+  ];
+
+  const res1 = extractNbroTableWithBounds(page1Runs);
+  assert.ok(res1);
+  assert.equal(res1.ended, false);
+  assert.equal(res1.carryoverDistrict, "Matale");
+  const p1Lines = res1.table.split("\n");
+  const kandyRow = p1Lines.find((l) => l.startsWith("Kandy |"));
+  const kegalleRow = p1Lines.find((l) => l.startsWith("Kegalle |"));
+  assert.ok(kandyRow && kandyRow.includes("Kundasale"), "Kundasale must remain in Kandy Level 1");
+  assert.ok(kegalleRow && !kegalleRow.includes("Kundasale"), "Kundasale must not bleed into Kegalle");
+  assert.ok(kegalleRow && kegalleRow.includes("Aranayake"));
+
+  // Page 2 opens with Matale's L2 DSD footer only, followed by Nuwara Eliya across all 3 levels
+  const page2Runs = [
+    { text: "Divisional Secretariat", x: 269.1, y: 793.3, width: 104.1 },
+    { text: "Division(s) (DSD) and", x: 269.1, y: 779.5, width: 109.2 },
+    { text: "surrounding areas.", x: 269.1, y: 765.7, width: 88.5 },
+    { text: "Ambagamuwa Korale", x: 125.2, y: 749.6, width: 108.5 },
+    { text: "Walapane", x: 415.9, y: 749.6, width: 47.9 },
+    { text: "Nuwara Eliya", x: 269.1, y: 728.9, width: 75.3 },
+    { text: "Nuwara Eliya", x: 37.2, y: 701.3, width: 66.3 },
+    { text: "Divisional Secretariat", x: 269.1, y: 701.3, width: 104.1 },
+    { text: "Division(s) (DSD) and", x: 269.1, y: 687.5, width: 109.2 },
+    { text: "Divisional Secretariat", x: 125.2, y: 680.6, width: 104.1 },
+    { text: "Divisional Secretariat", x: 415.9, y: 680.6, width: 104.1 },
+    { text: "surrounding areas.", x: 269.1, y: 673.7, width: 88.5 },
+    { text: "Division(s) (DSD) and", x: 125.2, y: 666.8, width: 109.2 },
+    { text: "Division(s) (DSD) and", x: 415.9, y: 666.8, width: 109.2 },
+    { text: "surrounding areas.", x: 125.2, y: 653.0, width: 88.5 },
+    { text: "surrounding areas.", x: 415.9, y: 653.0, width: 88.5 },
+    { text: "Note: arrow shifted", x: 37.2, y: 636.2, width: 120.0 },
+  ];
+
+  const res2 = extractNbroTableWithBounds(page2Runs, {
+    bounds: res1.bounds,
+    carryoverDistrict: res1.carryoverDistrict,
+  });
+  assert.ok(res2);
+  assert.equal(res2.ended, true);
+  const p2Lines = res2.table.split("\n");
+  assert.equal(p2Lines.length, 2, "Boilerplate-only Matale carryover row should be suppressed");
+  assert.match(p2Lines[1], /^Nuwara Eliya \| Ambagamuwa Korale .*surrounding areas\. \| Nuwara Eliya .*surrounding areas\. \| Walapane .*surrounding areas\.$/);
+});
+
+test("validityPeriodFromText and parseReportTimestamp parse 'hrs.' with trailing period accurately", () => {
+  const nbroHeader =
+    "Validity Period: From 16:00 hrs. on 10.12.2026 To 16:00 hrs. on 11.12.2026\nDate and time issued: 10-12-2026, 16:00 hrs.";
+  const [fromUtc, toUtc] = validityPeriodFromText(nbroHeader);
+  assert.equal(fromUtc, "2026-12-10 10:30:00");
+  assert.equal(toUtc, "2026-12-11 10:30:00");
+  assert.equal(parseReportTimestamp("10-12-2026, 16:00 hrs."), "2026-12-10 10:30:00");
+  assert.equal(parseReportTimestamp("16:00 hrs. on 11.12.2026"), "2026-12-11 10:30:00");
+});
+
+test("verifySnippet verifies DMC/NBRO DS spelling variants against canonical places.json names without directional false matches", () => {
+  const makeDsPlace = (pCode: string, nameEn: string, district: string): PlaceRecord => ({
+    p_code: pCode,
+    admin_level: "ds_division",
+    name_en: nameEn,
+    name_si: nameEn,
+    name_ta: nameEn,
+    normalized_name: normalizeName(nameEn),
+    province_pcode: "LK8",
+    province_name: "Uva",
+    district_pcode: "LK81",
+    district_name: district,
+    centroid_lat: 7.0,
+    centroid_lon: 81.0,
+    bbox_min_lon: 80.9,
+    bbox_min_lat: 6.9,
+    bbox_max_lon: 81.1,
+    bbox_max_lat: 7.1,
+    geometry_json: makePolygon(80.9, 6.9, 81.1, 7.1),
+  });
+
+  const makeItem = (loc: string, dist: string, snippet: string): ExtractedAlertItem => ({
+    location_name: loc,
+    parent_district: dist,
+    admin_level: "ds_division",
+    hazard: "landslide",
+    severity: "high",
+    native_level: "Level 2 (Amber)",
+    reason: "Be ready to evacuate.",
+    source_snippet: snippet,
+    affected_families: null,
+    affected_persons: null,
+    deaths: null,
+    injured: null,
+    missing: null,
+    houses_fully_damaged: null,
+    houses_partially_damaged: null,
+    safety_centers: null,
+    rainfall_mm: null,
+    water_level_m: null,
+  });
+
+  const kandeketiya = makeDsPlace("LK8103", "Kandeketiya", "Badulla");
+  const kandaSnip = "Badulla | Kandaketiya, Lunugala and Passara Divisional Secretariat Division(s) (DSD) and surrounding areas.";
+  assert.equal(
+    verifySnippet(kandaSnip, kandaSnip, { item: makeItem("Kandeketiya", "Badulla", kandaSnip), place: kandeketiya }),
+    "verified"
+  );
+
+  const aranayake = makeDsPlace("LK9215", "Aranayake", "Kegalle");
+  const araSnip = "Kegalle | Rambukkana, Mawanella and Aranayaka Divisional Secretariat Division(s) (DSD) and surrounding areas.";
+  assert.equal(
+    verifySnippet(araSnip, araSnip, { item: makeItem("Aranayake", "Kegalle", araSnip), place: aranayake }),
+    "verified"
+  );
+
+  const bulath = makeDsPlace("LK9224", "Bulathkohipitiya", "Kegalle");
+  const bulathSnip = "Kegalle | Bulathkohupitiya and Yatiyanthota Divisional Secretariat Division(s) (DSD) and surrounding areas.";
+  assert.equal(
+    verifySnippet(bulathSnip, bulathSnip, { item: makeItem("Bulathkohipitiya", "Kegalle", bulathSnip), place: bulath }),
+    "verified"
+  );
+
+  // Directional sibling must NEVER fuzzy-match or alias-match across East vs West
+  const kothmaleEast = makeDsPlace("LK2303", "Kothmale East", "Nuwara Eliya");
+  const westSnip = "Nuwara Eliya | Kothmale West and Thalawakele Divisional Secretariat Division(s) (DSD) and surrounding areas.";
+  assert.equal(
+    verifySnippet(westSnip, westSnip, { item: makeItem("Kothmale East", "Nuwara Eliya", westSnip), place: kothmaleEast }),
+    "unverified_snippet"
+  );
+
+  // Umbrella alias ("Kothmale" without East/West) still verifies both expanded siblings
+  const umbrellaSnip = "Nuwara Eliya | Kothmale and Walapane Divisional Secretariat Division(s) (DSD) and surrounding areas.";
+  assert.equal(
+    verifySnippet(umbrellaSnip, umbrellaSnip, { item: makeItem("Kothmale", "Nuwara Eliya", umbrellaSnip), place: kothmaleEast }),
+    "verified"
+  );
+});
+
+test("parseSubBasinFloodNotice emits only Kuda Ganga when body text says 'sub-basin of the Kalu River'", () => {
+  const rawNotice = [
+    "Date 2026/09/21",
+    "Time :- 1.00 PM",
+    "Valid till 1.00 pm on 22 of September 2026",
+    "Flood Warning Message : Number - 02 Colour – Amber",
+    "Kuda Ganga Sub Basin of Kalu River",
+    "The flood warning (Notice No. 01), issued at 9:30 a.m. on September 20, 2026, for the Kuda Ganga sub-basin of the Kalu River, is hereby extended for the next 24 hours.",
+  ].join("\n");
+
+  const parsed = parseSubBasinFloodNotice(rawNotice);
+  assert.ok(parsed);
+  assert.equal(parsed.alerts.length, 1);
+  assert.equal(parsed.alerts[0].location_name, "Kuda Ganga");
+});
+
+test("hasStructuredLocationTable allows all-Nil SitReps even when footer contains Colombo address", () => {
+  const nilSitrepWithFooterAddress = [
+    "Situation Report- Sri Lanka Date 02nd December 2026 at 1000hrs",
+    "Province District Families People",
+    "Nil Nil Nil Nil Nil Nil Nil Nil Nil Nil Nil Nil",
+    "/District Total",
+    "/Province Total",
+    "GRAND TOTAL",
+    "Disaster Management Centre, Vidya Mawatha, Colombo 07",
+  ].join("\n");
+  assert.equal(hasStructuredLocationTable(nilSitrepWithFooterAddress, "sitrep"), false);
+});
+
+
 
 
 

@@ -180,6 +180,10 @@ export const PLACE_ALIASES: Record<string, string[]> = {
   pandiyankulam: ["manthaieast"],
   mallavi: ["thunukkai"],
   manalaru: ["welioya"],
+  // Common DMC/NBRO vowel spelling variants vs OCHA places.json names
+  aranayaka: ["aranayake"],
+  bulathkohupitiya: ["bulathkohipitiya"],
+  kandaketiya: ["kandeketiya"],
 };
 
 // DS-only aliases whose target normalized_name collides with a district name
@@ -1056,13 +1060,13 @@ export function toUtcTimestamp(value: string | null | undefined): string | null 
   return raw;
 }
 
-const TIME_TOKEN_RE = String.raw`(?:\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight|hrs?|hours?)?|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight)|\d{4}\s*(?:hrs?|hours?))`;
+const TIME_TOKEN_RE = String.raw`(?:\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight|hrs?\.?|hours?\.?)?|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight)|\d{4}\s*(?:hrs?\.?|hours?\.?))`;
 const DATE_TOKEN_RE = String.raw`(?:\d{1,2}[-./]\d{1,2}[-./]\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?[\s-]+[A-Za-z]+[\s,-]+\d{4}|\d{4}[-./]\d{1,2}[-./]\d{1,2})`;
 const PHRASE_DATETIME_RE = new RegExp(
   `(?:(${TIME_TOKEN_RE})\\s*(?:on|at)\\s+)?(${DATE_TOKEN_RE})(?:\\s*(?:at|,|\\s)\\s*(${TIME_TOKEN_RE}))?`,
   "i"
 );
-const COMMA_DATETIME_RE = /(\d{1,2}[-./]\d{1,2}[-./]\d{4})\s*,\s*(\d{1,2}[:.]\d{2}(?::\d{2})?(?:\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight|hrs?|hours?))?)/i;
+const COMMA_DATETIME_RE = /(\d{1,2}[-./]\d{1,2}[-./]\d{4})\s*,\s*(\d{1,2}[:.]\d{2}(?::\d{2})?(?:\s*(?:a\.?m\.?|p\.?m\.?|noon|midnight|hrs?\.?|hours?\.?))?)/i;
 const VALIDITY_RE = /Validity\s+Period\s*:\s*From\s+([^\n]+?)\s+To\s+([^\n]+)/i;
 const VALID_TILL_RE = /Valid\s+(?:till|until)\s+([^\n]+)/i;
 const METEO_TABLE_DATES_RE =
@@ -1122,7 +1126,7 @@ export function validityPeriodFromText(rawText: string): [string | null, string 
 
 export function extractIssuedFromText(rawText: string): string | null {
   const [tableIssued] = validityPeriodFromText(rawText);
-  const sitrepMatch = rawText.match(/Date\s+(\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+\s+\d{4}\s+at\s+\d{4}\s*hrs)/i);
+  const sitrepMatch = rawText.match(/Date\s+(\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+\s+\d{4}\s+at\s+\d{4}\s*hrs?\.?)/i);
   if (sitrepMatch) {
     const parsed = parseReportTimestamp(sitrepMatch[1]);
     if (parsed) return parsed;
@@ -1135,7 +1139,7 @@ export function extractIssuedFromText(rawText: string): string | null {
     if (parsed) return parsed;
   }
   const irrigationMatch = rawText.match(
-    /\bDate(?:\s*[:-]+\s*|\s+)(\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})[\s\S]{0,160}?\bTime(?:\s*[:-]+\s*|\s+)(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|hrs?|hours?)?|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)|\d{4}\s*(?:hrs?|hours?))/i
+    /\bDate(?:\s*[:-]+\s*|\s+)(\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})[\s\S]{0,160}?\bTime(?:\s*[:-]+\s*|\s+)(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|hrs?\.?|hours?\.?)?|\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)|\d{4}\s*(?:hrs?\.?|hours?\.?))/i
   );
   if (irrigationMatch) {
     const parsed = parseReportTimestamp(`${irrigationMatch[1]} ${irrigationMatch[2]}`);

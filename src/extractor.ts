@@ -12,6 +12,7 @@ import {
   canonicalizeSlSpelling,
   DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
+  expandMarineZoneTargets,
   expandRiverBasinTargets,
   extractIssuedFromText,
   extractParenNorms,
@@ -742,6 +743,32 @@ function snippetContainsNumber(snippet: string, value: number, field: string): b
   return false;
 }
 
+function hasEditDistanceAtMostOne(a: string, b: string): boolean {
+  const lenDiff = Math.abs(a.length - b.length);
+  if (lenDiff > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i += 1;
+      j += 1;
+    } else {
+      edits += 1;
+      if (edits > 1) return false;
+      if (a.length > b.length) i += 1;
+      else if (b.length > a.length) j += 1;
+      else {
+        i += 1;
+        j += 1;
+      }
+    }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+const DIRECTIONAL_SUFFIX_RE = /(?:north|south|east|west|central)$/;
+
 function snippetMatchesLocation(
   cleanSnip: string,
   normSnip: string,
@@ -761,14 +788,24 @@ function snippetMatchesLocation(
   addCandidate(place?.name_en);
   addCandidate(place?.normalized_name);
 
+  const canonSnip = canonicalizeSlSpelling(normSnip);
   if (place) {
     for (const parenNorm of extractParenNorms(place.name_en)) {
       candidates.add(parenNorm);
     }
     for (const [aliasKey, targets] of Object.entries(PLACE_ALIASES)) {
-      if (targets.includes(place.normalized_name)) {
-        candidates.add(aliasKey);
+      if (!targets.includes(place.normalized_name)) continue;
+      if (targets.length > 1) {
+        // Multi-target umbrella aliases (e.g. kothmale -> [kothmaleeast, kothmalewest]) must not
+        // verify a specific directional sibling when the snippet explicitly names another sibling.
+        const snippetNamesOtherSibling = targets.some((other) => {
+          if (other === place.normalized_name) return false;
+          const canonOther = canonicalizeSlSpelling(other);
+          return normSnip.includes(other) || (canonOther.length >= 4 && canonSnip.includes(canonOther));
+        });
+        if (snippetNamesOtherSibling) continue;
       }
+      candidates.add(aliasKey);
     }
     if (place.admin_level === "ds_division") {
       for (const [aliasKey, targets] of Object.entries(DS_ONLY_ALIASES)) {
@@ -795,7 +832,8 @@ function snippetMatchesLocation(
         }
       }
     }
-    // Marine zones: check MARINE_ZONE_ALIASES (e.g. "deep-sea" -> srilankadeepsea, "palk bay")
+    // Marine zones: check MARINE_ZONE_ALIASES (e.g. "deep-sea" -> srilankadeepsea, "palk bay"),
+    // full multi-sector coastal corridor expansion ("Kankasanthurai to Galle via Colombo"),
     // and coastal stretch endpoints ("Puttalam to Colombo" in "Puttalam to Hambantota via Colombo")
     if (place.admin_level === "marine_zone") {
       for (const [aliasKey, targets] of Object.entries(MARINE_ZONE_ALIASES)) {
@@ -805,6 +843,10 @@ function snippetMatchesLocation(
         } else if (new RegExp(`\\b${aliasKey}\\b`, "i").test(cleanSnip)) {
           return true;
         }
+      }
+      const expandedTargets = expandMarineZoneTargets(cleanSnip);
+      if (expandedTargets?.includes(place.normalized_name)) {
+        return true;
       }
       const endpoints = place.name_en
         .split(/\s+to\s+/i)
@@ -816,7 +858,6 @@ function snippetMatchesLocation(
     }
   }
 
-  const canonSnip = canonicalizeSlSpelling(normSnip);
   for (const cand of candidates) {
     if (cleanSnip.includes(cand) || normSnip.includes(cand)) {
       return true;
@@ -825,6 +866,27 @@ function snippetMatchesLocation(
       const canonCand = canonicalizeSlSpelling(normalizeName(cand));
       if (canonCand.length >= 4 && canonSnip.includes(canonCand)) {
         return true;
+      }
+    }
+  }
+
+  // Bounded 1-character spelling tolerance for long single-word Sri Lankan place names
+  // (e.g. Kandeketiya vs Kandaketiya, Aranayake vs Aranayaka, Bulathkohipitiya vs Bulathkohupitiya).
+  // Require same first letter, length >= 7, and no directional suffix to prevent cross-division collisions.
+  const snipTokens = cleanSnip
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .map((t) => canonicalizeSlSpelling(normalizeName(t)))
+    .filter((t) => t.length >= 7);
+  if (snipTokens.length > 0) {
+    for (const cand of candidates) {
+      if (/\s/.test(cand)) continue;
+      const canonCand = canonicalizeSlSpelling(normalizeName(cand));
+      if (canonCand.length < 7 || DIRECTIONAL_SUFFIX_RE.test(canonCand)) continue;
+      for (const tok of snipTokens) {
+        if (tok[0] === canonCand[0] && hasEditDistanceAtMostOne(canonCand, tok)) {
+          return true;
+        }
       }
     }
   }
@@ -892,6 +954,9 @@ function hasContradictoryNativeLevel(cleanSnip: string, nativeLevel: string): bo
   return true;
 }
 
+const ANAPHORIC_AREA_RE =
+  /\b(?:these|those|above|aforementioned|said)\s+(?:areas?|provinces?|districts?|divisions?|places?|regions?|sea\s+areas?)\b/i;
+
 export function verifySnippet(
   snippet: string,
   rawPdfText: string,
@@ -903,7 +968,8 @@ export function verifySnippet(
     return "unverified_snippet";
   }
 
-  let matchedInPdf = cleanSnip.length >= 6 && cleanPdf.includes(cleanSnip);
+  const verbatimIdx = cleanSnip.length >= 6 ? cleanPdf.indexOf(cleanSnip) : -1;
+  let matchedInPdf = verbatimIdx !== -1;
 
   if (!matchedInPdf && (cleanSnip.includes("|") || cleanSnip.includes(","))) {
     const ignored = new Set(["", "all dss", "all ds", "ds division", "ds divisions"]);
@@ -986,7 +1052,21 @@ export function verifySnippet(
   if (context) {
     const { item, place } = context;
     const normSnip = normalizeName(snippet);
-    if (!snippetMatchesLocation(cleanSnip, normSnip, item, place)) {
+    let locationMatched = snippetMatchesLocation(cleanSnip, normSnip, item, place);
+    if (!locationMatched && verbatimIdx !== -1 && ANAPHORIC_AREA_RE.test(cleanSnip)) {
+      // Allow verbatim back-reference snippets (e.g. "Heavy falls above 100 mm are likely at some places in these areas.")
+      // ONLY when the named place literally appears in the immediately preceding sentence on the same PDF page.
+      let winStart = Math.max(0, verbatimIdx - 450);
+      const pageBreakIdx = cleanPdf.lastIndexOf("--- page break ---", verbatimIdx);
+      if (pageBreakIdx !== -1 && pageBreakIdx > winStart) {
+        winStart = pageBreakIdx + "--- page break ---".length;
+      }
+      const prevWindow = cleanPdf.slice(winStart, verbatimIdx);
+      if (prevWindow && snippetMatchesLocation(prevWindow, normalizeName(prevWindow), item, place)) {
+        locationMatched = true;
+      }
+    }
+    if (!locationMatched) {
       return "unverified_snippet";
     }
     if (hasContradictoryDistrict(cleanSnip, place)) {
@@ -1016,10 +1096,19 @@ export function hasStructuredLocationTable(rawText: string, bulletinType: string
       lower.includes("district total");
     if (!hasTableHeaders) return false;
     // All-Nil SitReps (e.g. "Nil Nil Nil ... District Total") with no Sri Lankan district rows
-    // legitimately produce 0 alerts and must not fail the quality guard.
-    const hasNilRow = /\bnil(?:\s*\|?\s*nil){3,}\b/i.test(lower);
+    // in the table body legitimately produce 0 alerts and must not fail the quality guard.
+    const footerCut = Math.min(
+      ...[
+        lower.indexOf("grand total"),
+        lower.indexOf("disaster management centre"),
+        lower.indexOf("hot lines"),
+      ].filter((idx) => idx !== -1),
+      lower.length
+    );
+    const tableBody = lower.slice(0, footerCut);
+    const hasNilRow = /\bnil(?:\s*\|?\s*nil){3,}\b/i.test(tableBody);
     const hasAnyDistrict = SL_DISTRICT_NAMES.some((dist) =>
-      new RegExp(`\\b${dist.replace(/\s+/g, "\\s+")}\\b`, "i").test(lower)
+      new RegExp(`\\b${dist.replace(/\s+/g, "\\s+")}\\b`, "i").test(tableBody)
     );
     if (hasNilRow && !hasAnyDistrict) {
       return false;
@@ -1729,8 +1818,19 @@ export interface IngestOptions {
   persistSnapshot?: boolean;
 }
 
+export function isNonEnglishPdfText(rawText: string): boolean {
+  if (!rawText || rawText.trim().length < 200) return false;
+  const plain = rawText
+    .split(/\n?--- PAGE BREAK ---\n?/)
+    .map((p) => p.split("[STRUCTURED TABLES]")[0])
+    .join("\n");
+  const siTaChars = (plain.match(/[\u0D80-\u0DFF\u0B80-\u0BFF]/g) || []).length;
+  const enChars = (plain.match(/[A-Za-z]/g) || []).length;
+  return siTaChars >= 200 && enChars < 500 && siTaChars > enChars * 4;
+}
+
 export interface IngestResult {
-  status: "skipped_duplicate" | "skipped_stale" | "ingested";
+  status: "skipped_duplicate" | "skipped_stale" | "skipped_non_english" | "ingested";
   document_id: number;
   bulletin_type?: string;
   summary?: string;
@@ -1749,6 +1849,13 @@ export async function ingestReport(
   let rawText = options.rawText ?? "";
   if (!rawText && pdfBytes && pdfBytes.length > 0) {
     rawText = await extractPdfText(pdfBytes);
+  }
+
+  // Guard against Sinhala-only / Tamil-only PDFs with English filenames (e.g. multi-day boat forecasts)
+  // so they never supersede verified English bulletins with unverified non-English snippets.
+  if (!options.report && isNonEnglishPdfText(rawText)) {
+    console.info(`[extractor] Skipping non-English PDF body (${sourceUrl || sourceSystem})`);
+    return { status: "skipped_non_english", document_id: 0 };
   }
 
   const isScanned = Boolean(pdfBytes && pdfBytes.length > 0 && rawText.trim().length < 50);

@@ -366,23 +366,47 @@ export function extractNbroTableWithBounds(
 
   // Merge multi-line cells belonging to each district block.
   // Note: NBRO centers the District name vertically inside its multi-line cell, so
-  // Level 1/2/3 DS lines often start ABOVE the District y-coordinate and end at
-  // "Divisional Secretariat Division(s) (DSD) and surrounding areas."
+  // Level 1/2/3 DS lines often start ABOVE the District y-coordinate and each populated
+  // column independently ends with "Divisional Secretariat Division(s) (DSD) and surrounding areas."
+  // at different vertical positions depending on how many DS divisions are listed in that column.
+  const DSD_BOILERPLATE_ONLY_RE =
+    /^Divisional\s+Secretariat\s+Division\(?s?\)?\s*(?:\(DSD\))?\s*(?:and\s+)?surrounding\s+areas\.?$/i;
+  const SURROUNDING_END_RE = /surrounding\s+areas\.?$/i;
+
   const districtRows: Array<{ dist: string; l1: string; l2: string; l3: string }> = [];
   let active = { dist: [] as string[], l1: [] as string[], l2: [] as string[], l3: [] as string[] };
+  let colEnded = { l1: false, l2: false, l3: false };
   let lastDistY: number | null = null;
   let seenDistrictOnPage = false;
   let lastFinishedWithSurrounding = false;
+
+  const allPopulatedColumnsEnded = (): boolean => {
+    const populatedCount =
+      (active.l1.length > 0 ? 1 : 0) +
+      (active.l2.length > 0 ? 1 : 0) +
+      (active.l3.length > 0 ? 1 : 0);
+    if (populatedCount === 0) return false;
+    return (
+      (active.l1.length === 0 || colEnded.l1) &&
+      (active.l2.length === 0 || colEnded.l2) &&
+      (active.l3.length === 0 || colEnded.l3)
+    );
+  };
+
+  const isPureBoilerplate = (text: string): boolean => !text || DSD_BOILERPLATE_ONLY_RE.test(text);
 
   const flushDistrict = (endedWithSurrounding: boolean) => {
     const distText = active.dist.join(" ").replace(/\s+/g, " ").trim();
     const l1Text = active.l1.join(" ").replace(/\s+/g, " ").trim();
     const l2Text = active.l2.join(" ").replace(/\s+/g, " ").trim();
     const l3Text = active.l3.join(" ").replace(/\s+/g, " ").trim();
-    if (distText && distText.length <= 40 && (l1Text || l2Text || l3Text)) {
+    const hasSubstantiveCell =
+      !isPureBoilerplate(l1Text) || !isPureBoilerplate(l2Text) || !isPureBoilerplate(l3Text);
+    if (distText && distText.length <= 40 && (l1Text || l2Text || l3Text) && hasSubstantiveCell) {
       districtRows.push({ dist: distText, l1: l1Text, l2: l2Text, l3: l3Text });
     }
     active = { dist: [], l1: [], l2: [], l3: [] };
+    colEnded = { l1: false, l2: false, l3: false };
     lastDistY = null;
     lastFinishedWithSurrounding = endedWithSurrounding;
   };
@@ -399,6 +423,20 @@ export function extractNbroTableWithBounds(
     }
 
     const dText = vr.dist.join(" ").trim();
+    const l1Chunk = vr.l1.join(" ").trim();
+    const l2Chunk = vr.l2.join(" ").trim();
+    const l3Chunk = vr.l3.join(" ").trim();
+
+    // If a column in the current district already terminated with "surrounding areas." and new
+    // text arrives in that same column, the previous district row has ended (e.g. a sibling column
+    // used "All DSs" without a "surrounding areas." footer).
+    if (
+      active.dist.length > 0 &&
+      ((l1Chunk && colEnded.l1) || (l2Chunk && colEnded.l2) || (l3Chunk && colEnded.l3))
+    ) {
+      flushDistrict(true);
+    }
+
     if (dText) {
       seenDistrictOnPage = true;
       if (
@@ -412,18 +450,26 @@ export function extractNbroTableWithBounds(
       active.dist.push(dText);
       lastDistY = vr.y;
     } else if (!hasFullHeaders && !seenDistrictOnPage && active.dist.length === 0 && inherited?.carryoverDistrict) {
-      if (vr.l1.length || vr.l2.length || vr.l3.length) {
+      if (l1Chunk || l2Chunk || l3Chunk) {
         active.dist.push(inherited.carryoverDistrict);
         seenDistrictOnPage = true;
       }
     }
 
-    if (vr.l1.length) active.l1.push(vr.l1.join(" "));
-    if (vr.l2.length) active.l2.push(vr.l2.join(" "));
-    if (vr.l3.length) active.l3.push(vr.l3.join(" "));
+    if (l1Chunk) {
+      active.l1.push(l1Chunk);
+      if (SURROUNDING_END_RE.test(l1Chunk)) colEnded.l1 = true;
+    }
+    if (l2Chunk) {
+      active.l2.push(l2Chunk);
+      if (SURROUNDING_END_RE.test(l2Chunk)) colEnded.l2 = true;
+    }
+    if (l3Chunk) {
+      active.l3.push(l3Chunk);
+      if (SURROUNDING_END_RE.test(l3Chunk)) colEnded.l3 = true;
+    }
 
-    const rowCombined = [...vr.l1, ...vr.l2, ...vr.l3].join(" ");
-    if (active.dist.length > 0 && /surrounding areas\.?$/i.test(rowCombined.trim())) {
+    if (active.dist.length > 0 && allPopulatedColumnsEnded()) {
       flushDistrict(true);
     }
   }
@@ -431,10 +477,10 @@ export function extractNbroTableWithBounds(
   let carryoverDistrict: string | null = null;
   if (active.dist.length > 0 || active.l1.length > 0 || active.l2.length > 0 || active.l3.length > 0) {
     const activeDistName = active.dist.join(" ").replace(/\s+/g, " ").trim();
-    if (activeDistName && !stopRun) {
+    if (activeDistName && !stopRun && !allPopulatedColumnsEnded()) {
       carryoverDistrict = activeDistName;
     }
-    flushDistrict(false);
+    flushDistrict(allPopulatedColumnsEnded());
   } else if (lastFinishedWithSurrounding) {
     carryoverDistrict = null;
   }
