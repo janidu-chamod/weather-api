@@ -22,10 +22,17 @@ for (const section of ["dependencies", "devDependencies"]) {
   }
 }
 
-// 2. Verify .npmrc blocks lifecycle scripts and saves exact versions
+// 1b. Verify overrides (security pins for transitive deps) are exact too
+for (const [name, version] of Object.entries(pkg.overrides || {})) {
+  if (typeof version === "string" && !EXACT_SEMVER_RE.test(version)) {
+    fail(`package.json overrides.${name} must be an exact pinned version (got "${version}")`);
+  }
+}
+
+// 2. Verify .npmrc pins versions, disables auto-updates/scripts, and enforces cooldown
 const npmrcPath = path.join(ROOT, ".npmrc");
 if (!fs.existsSync(npmrcPath)) {
-  fail("Missing .npmrc with ignore-scripts=true and save-exact=true");
+  fail("Missing .npmrc with ignore-scripts=true, save-exact=true and package-lock=true");
 } else {
   const npmrc = fs.readFileSync(npmrcPath, "utf8");
   if (!/^ignore-scripts\s*=\s*true\b/m.test(npmrc)) {
@@ -33,6 +40,17 @@ if (!fs.existsSync(npmrcPath)) {
   }
   if (!/^save-exact\s*=\s*true\b/m.test(npmrc)) {
     fail(".npmrc must set save-exact=true to prevent floating dependency ranges");
+  }
+  if (!/^package-lock\s*=\s*true\b/m.test(npmrc)) {
+    fail(".npmrc must set package-lock=true so installs resolve from package-lock.json");
+  }
+  if (/^save-prefix\s*=\s*[\^~]/m.test(npmrc)) {
+    fail(".npmrc save-prefix must be empty (no ^ or ~ ranges)");
+  }
+  // npm's min-release-age is expressed in days (npm >= 11.10).
+  const cooldown = npmrc.match(/^min-release-age\s*=\s*(\d+)\s*$/m);
+  if (!cooldown || Number(cooldown[1]) < 1) {
+    fail(".npmrc must set min-release-age to at least 1 (day) to avoid fresh compromised releases");
   }
 }
 
@@ -44,6 +62,10 @@ if (!fs.existsSync(lockPath)) {
   const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
   const packages = lock.packages || {};
   const rootEntry = packages[""] || {};
+
+  if (lock.lockfileVersion !== 3) {
+    fail(`package-lock.json must use lockfileVersion 3 (got ${lock.lockfileVersion})`);
+  }
 
   for (const section of ["dependencies", "devDependencies"]) {
     const pkgDeps = pkg[section] || {};
@@ -254,5 +276,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  "Security check passed: exact pinned versions, .npmrc hardening, lockfile integrity, workflow token hygiene, action SHA pinning, vercel.json page CSP parity, static asset headers, and secret scan all OK."
+  "Security check passed: exact pins (deps + overrides), .npmrc hardening (lockfile, no scripts, release cooldown), lockfile integrity, workflow token hygiene, action SHA pinning, vercel.json page CSP parity, static asset headers, and secret scan all OK."
 );

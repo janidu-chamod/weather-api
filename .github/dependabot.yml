@@ -8,9 +8,12 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
 
-  # Keep exact npm pins current while preserving save-exact behavior.
+  # npm version updates are intentionally disabled: dependencies are pinned to
+  # exact versions in package.json/package-lock.json and only bumped manually
+  # (npm install --save-exact pkg@x.y.z), so no weekly auto-PRs are opened.
+  # Dependabot *security* updates can still be enabled in repo settings if wanted.
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0

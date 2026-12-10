@@ -120,7 +120,7 @@ Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` w
 Requires **Node.js 22+**.
 
 ```bash
-npm install
+npm ci
 npm run dev
 # Overview dashboard:   http://localhost:3000/
 # Live alert map:       http://localhost:3000/map
@@ -141,6 +141,15 @@ npm test
 npm run lint
 npm run build:css
 ```
+
+### Dependency pinning & updates
+
+- Dependencies are exact-pinned (no `^`/`~`), and `npm run security:check` enforces that for both `dependencies`/`devDependencies` and `overrides`.
+- `.npmrc` sets `save-exact=true`, `package-lock=true`, `ignore-scripts=true` (no third-party install scripts), and `min-release-age=3` (3-day cooldown, so brand-new releases can't be pulled in by accident).
+- Always install with `npm ci` — it installs exactly what `package-lock.json` pins and never resolves newer versions. Avoid `npm update`.
+- Update deliberately: `npm install --save-exact <pkg>@<version>` (or edit `package.json` by hand), review the `package-lock.json` diff, then run `npm audit && npm test`, and commit both files together.
+- If a security fix is newer than the 3-day cooldown, bypass it explicitly for that command: `npm install --save-exact --min-release-age=0 <pkg>@<version>`.
+- Dependabot only refreshes the SHA pins for GitHub Actions; scheduled npm version PRs are disabled so upgrades stay manual.
 
 ### API tests with Bruno
 
