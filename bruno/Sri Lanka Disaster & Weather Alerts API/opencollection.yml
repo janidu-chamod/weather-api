@@ -90,18 +90,8 @@ docs:
 bundled: false
 extensions:
   bruno:
-    defaultEnvironment: Local
-    presets:
-      defaultEnvironment: Local
     ignore:
       - node_modules
       - .git
-    openapi:
-      - sourceUrl: https://weather-api-nine-rho.vercel.app/openapi.json
-        groupBy: tags
-        authPlacement: request
-        requestNameSource: summary
-        lastSyncDate: 2026-12-10T07:10:58.983Z
-        specHash: 93784f1831b9b0d1127508d99b3a363d
-        autoCheck: false
-        autoCheckInterval: 5
+    presets:
+      defaultEnvironment: Local
