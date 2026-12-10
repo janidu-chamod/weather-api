@@ -184,6 +184,17 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.type
+      operator: eq
+      value: FeatureCollection
+    - expression: res.body.features
+      operator: isArray
+
 examples:
   - name: 200 Response
     description: GeoJSON FeatureCollection with alert polygon features and `meta`

@@ -85,6 +85,26 @@ if (!fs.existsSync(lockPath)) {
     }
   }
 
+  for (const [overrideName, overrideVersion] of Object.entries(pkg.overrides || {})) {
+    if (typeof overrideVersion !== "string") continue;
+    const matchingKeys = Object.keys(packages).filter(
+      (k) => k === `node_modules/${overrideName}` || k.endsWith(`/node_modules/${overrideName}`)
+    );
+    if (matchingKeys.length === 0) {
+      fail(
+        `package-lock.json is missing overridden package "${overrideName}" (expected "${overrideVersion}")`
+      );
+      continue;
+    }
+    for (const k of matchingKeys) {
+      if (packages[k]?.version !== overrideVersion) {
+        fail(
+          `package-lock.json ${k} version ("${packages[k]?.version}") does not match package.json overrides.${overrideName} ("${overrideVersion}")`
+        );
+      }
+    }
+  }
+
   for (const [pkgKey, entry] of Object.entries(packages)) {
     if (!pkgKey || !entry || typeof entry !== "object") continue;
     if (entry.link) {
@@ -267,6 +287,26 @@ if (fs.existsSync(vercelConfigPath) && fs.existsSync(appSourcePath)) {
   }
 }
 
+// 7. Verify Dockerfile enforces --ignore-scripts, copies .npmrc, and drops root privileges
+const dockerfilePath = path.join(ROOT, "Dockerfile");
+if (fs.existsSync(dockerfilePath)) {
+  const dockerfile = fs.readFileSync(dockerfilePath, "utf8");
+  if (!/^COPY\b[^\n]*\.npmrc\b/m.test(dockerfile)) {
+    fail("Dockerfile: copy .npmrc before running npm ci so supply-chain guardrails apply in image builds");
+  }
+  if (/\bnpm\s+install\b/.test(dockerfile)) {
+    fail('Dockerfile: use "npm ci --ignore-scripts" instead of "npm install"');
+  }
+  if (/\bnpm\s+ci\b/.test(dockerfile) && !/npm\s+ci\b[^\n]*--ignore-scripts/.test(dockerfile)) {
+    fail("Dockerfile: npm ci must include --ignore-scripts");
+  }
+  const userMatches = [...dockerfile.matchAll(/^USER\s+([^\s#]+)/gm)];
+  const finalUser = userMatches.length ? userMatches[userMatches.length - 1][1].toLowerCase() : "root";
+  if (finalUser === "root" || finalUser === "0" || finalUser.startsWith("0:")) {
+    fail("Dockerfile: run the container as a non-root user (e.g. USER node)");
+  }
+}
+
 if (errors.length > 0) {
   console.error("Security check failed:");
   for (const err of errors) {
@@ -276,5 +316,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  "Security check passed: exact pins (deps + overrides), .npmrc hardening (lockfile, no scripts, release cooldown), lockfile integrity, workflow token hygiene, action SHA pinning, vercel.json page CSP parity, static asset headers, and secret scan all OK."
+  "Security check passed: exact pins (deps + overrides), .npmrc hardening (lockfile, no scripts, release cooldown), lockfile integrity & override sync, workflow token hygiene, action SHA pinning, Dockerfile hardening, vercel.json page CSP parity, static asset headers, and secret scan all OK."
 );

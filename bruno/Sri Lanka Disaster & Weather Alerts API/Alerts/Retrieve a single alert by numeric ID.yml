@@ -39,6 +39,14 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: matches
+      value: "^(200|404)$"
+    - expression: res.body
+      operator: isJson
+
 examples:
   - name: 200 Response
     description: Single formatted alert wrapped with dataset metadata (`{ alert, meta }`)

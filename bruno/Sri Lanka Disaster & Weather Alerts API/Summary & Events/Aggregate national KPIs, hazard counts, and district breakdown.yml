@@ -36,6 +36,16 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.total_alerts
+      operator: isNumber
+    - expression: res.body.totals.affected_families
+      operator: isNumber
+
 examples:
   - name: 200 Response
     description: National impact totals, hazard counts, source counts, district breakdown, and active documents

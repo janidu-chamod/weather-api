@@ -36,6 +36,16 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.resolved_location.district
+      operator: isString
+    - expression: res.body.alerts
+      operator: isArray
+
 examples:
   - name: 200 Response
     description: Resolved land DS division (with optional river basins) or offshore marine zone and matching active alerts

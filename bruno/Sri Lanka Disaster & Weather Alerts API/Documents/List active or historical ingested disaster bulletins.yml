@@ -127,6 +127,16 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.document_count
+      operator: isNumber
+    - expression: res.body.documents
+      operator: isArray
+
 examples:
   - name: 200 Response
     description: Ingested bulletins with per-document alert counts

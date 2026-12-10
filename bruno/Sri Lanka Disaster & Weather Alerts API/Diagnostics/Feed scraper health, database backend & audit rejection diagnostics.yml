@@ -32,6 +32,16 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.meta.db_backend
+      operator: isString
+    - expression: res.body.active_documents
+      operator: isArray
+
 examples:
   - name: 200 Response
     description: Source status metadata, database backend, active documents, and recent audit rejections

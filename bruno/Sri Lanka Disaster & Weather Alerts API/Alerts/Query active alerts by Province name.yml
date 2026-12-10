@@ -40,6 +40,17 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.resolved_province.name
+      operator: eq
+      value: Uva
+    - expression: res.body.alerts
+      operator: isArray
+
 examples:
   - name: 200 Response
     description: Matched province (`resolved_province`) and active alerts

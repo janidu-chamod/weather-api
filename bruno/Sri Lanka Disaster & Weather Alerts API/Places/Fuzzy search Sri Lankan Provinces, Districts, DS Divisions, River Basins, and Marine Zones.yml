@@ -46,6 +46,14 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.results
+      operator: isArray
+
 examples:
   - name: 200 Response
     description: Matching Sri Lankan places ranked by exact/prefix match and administrative granularity

@@ -36,6 +36,16 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.resolved_location.name
+      operator: isString
+    - expression: res.body.alerts
+      operator: isArray
+
 examples:
   - name: 200 Response
     description: Matched place(s) (`resolved_location`, plus `resolved_locations` when multiple places match) and active alerts

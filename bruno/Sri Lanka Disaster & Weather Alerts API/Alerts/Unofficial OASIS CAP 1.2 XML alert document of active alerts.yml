@@ -86,6 +86,18 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.headers['content-type']
+      operator: contains
+      value: xml
+    - expression: res.body
+      operator: contains
+      value: urn:oasis:names:tc:emergency:cap:1.2
+
 examples:
   - name: 200 Response
     description: OASIS CAP 1.2 XML `<alert>` document

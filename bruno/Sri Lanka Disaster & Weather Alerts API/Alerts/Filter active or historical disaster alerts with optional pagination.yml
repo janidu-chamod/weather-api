@@ -159,18 +159,22 @@ http:
       value: Badulla
       type: query
       description: Filter by Sri Lankan District name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+      disabled: true
     - name: province
       value: Western
       type: query
       description: Filter by Sri Lankan Province name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+      disabled: true
     - name: p_code
       value: LK81
       type: query
       description: Filter by exact place `p_code` (matches DS division, river basin, marine zone, district, or province).
+      disabled: true
     - name: since
       value: 2026-12-01T00:00:00Z
       type: query
       description: Return alerts from bulletins issued at or after this ISO-8601 timestamp.
+      disabled: true
     - name: verification_status
       value: verified
       type: query
@@ -215,17 +219,22 @@ http:
       disabled: true
   auth: inherit
 
-runtime:
-  variables:
-    - name: baseUrl
-      value: https://weather-api-nine-rho.vercel.app/
-
 settings:
   encodeUrl: true
   timeout: 0
   followRedirects: true
   maxRedirects: 5
   forwardAuthorizationHeader: false
+
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.alerts
+      operator: isArray
+    - expression: res.body.total_count
+      operator: isNumber
 
 examples:
   - name: 200 Response

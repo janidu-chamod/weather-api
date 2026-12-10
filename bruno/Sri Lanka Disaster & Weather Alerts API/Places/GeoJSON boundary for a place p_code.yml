@@ -22,6 +22,18 @@ settings:
   maxRedirects: 5
   forwardAuthorizationHeader: false
 
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.type
+      operator: eq
+      value: Feature
+    - expression: res.body.properties.p_code
+      operator: eq
+      value: LK81
+
 examples:
   - name: 200 Response
     description: GeoJSON Feature with `ETag` and 24-hour `Cache-Control` headers
