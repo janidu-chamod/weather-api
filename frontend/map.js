@@ -472,7 +472,7 @@ async function loadSummaryAndStatus() {
         </div>
         <div class="mt-1 font-mono text-[11px] text-zinc-500">
           Checked ${esc(formatLocalTime(info.last_checked_at))} · Last OK ${esc(formatLocalTime(info.last_success_at))}
-          ${info.last_error ? `<div class="mt-1 text-red-400">Error: ${esc(info.last_error)}</div>` : ""}
+          ${info.has_error ? `<div class="mt-1 text-red-400">Last sync failed</div>` : ""}
         </div>
       </div>
     `;

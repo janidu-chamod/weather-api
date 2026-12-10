@@ -6,10 +6,13 @@ import {
   buildFeedPromptConfig,
   DEFAULT_SYSTEM_INSTRUCTION,
   preparePromptText,
+  wrapUntrustedDocument,
 } from "./feeds/prompts.js";
 import { extractPdfText } from "./pdf.js";
 import {
   canonicalizeSlSpelling,
+  CANONICAL_DISTRICTS,
+  CANONICAL_PROVINCES,
   DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
   expandMarineZoneTargets,
@@ -1086,6 +1089,116 @@ export function verifySnippet(
   return "verified";
 }
 
+const MAX_HEADLINE_LENGTH = 400;
+const HEADLINE_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
+// URLs, HTML/XML tags, markdown links, executable schemes, and email addresses
+// have no legitimate place in a one-sentence disaster headline.
+const HEADLINE_UNSAFE_RE =
+  /<\s*\/?\s*[a-z][^>]*>|```|\[[^\]]*\]\([^)]*\)|\b(?:javascript|data|vbscript):|https?:\/\/|\bwww\.|[\w.+-]+@[\w-]+\.[\w.-]+/i;
+// Common prompt-injection openers. Verification below is the real control;
+// this only catches the most obvious attempts early.
+const HEADLINE_INSTRUCTION_RE =
+  /\b(?:ignore|disregard|forget|override|bypass)\b[\s\S]{0,40}\b(?:instructions?|prompts?|system\s+(?:prompt|message|rules?))\b/i;
+
+export interface HeadlineVerification {
+  ok: boolean;
+  reason?: string;
+  headline: string;
+}
+
+/**
+ * Heuristic grounding check for an LLM-generated headline.
+ *
+ * A headline is generated text, so it cannot be matched verbatim against the
+ * PDF like source_snippet. Instead we reject the categories that are never
+ * legitimate (markup, links, injection instructions), then require every
+ * multi-digit number and every canonical district/province named in the
+ * headline to actually occur in the source document. This stops a
+ * prompt-injected document from turning the headline into an attacker channel
+ * (for example "Evacuate Colombo immediately, visit http://..." or a
+ * hallucinated casualty count) while leaving normal paraphrases untouched.
+ */
+export function verifyHeadline(headline: string, rawText: string): HeadlineVerification {
+  const cleaned = headline.replace(HEADLINE_CONTROL_CHARS_RE, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) {
+    return { ok: false, reason: "empty", headline: "" };
+  }
+  if (cleaned.length > MAX_HEADLINE_LENGTH) {
+    return {
+      ok: false,
+      reason: `too_long:${cleaned.length}`,
+      headline: cleaned.slice(0, MAX_HEADLINE_LENGTH).trimEnd(),
+    };
+  }
+  if (HEADLINE_UNSAFE_RE.test(cleaned) || HEADLINE_INSTRUCTION_RE.test(cleaned)) {
+    return { ok: false, reason: "unsafe_content", headline: cleaned };
+  }
+
+  const normalizedSource = rawText.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!normalizedSource || !rawText.trim()) {
+    return { ok: true, headline: cleaned };
+  }
+
+  // Every 2+ digit number in the headline must appear in the source document.
+  // This catches invented casualty/rainfall counts; dates and years are also
+  // present in real bulletins, so they pass naturally.
+  for (const token of cleaned.match(/\d[\d,]{1,}/g) ?? []) {
+    const digits = token.replace(/,/g, "");
+    if (!normalizedSource.includes(digits)) {
+      return { ok: false, reason: `number_not_in_source:${token}`, headline: cleaned };
+    }
+  }
+
+  // Named districts/provinces must occur in the source. Fall back to the
+  // longest word to tolerate multi-word names (e.g. "Nuwara Eliya" vs a
+  // source that only repeats "Nuwara Eliya" as one token after normalization).
+  for (const place of [...CANONICAL_PROVINCES, ...CANONICAL_DISTRICTS]) {
+    const escaped = place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (!new RegExp(`\\b${escaped}\\b`, "i").test(cleaned)) continue;
+    if (normalizedSource.includes(normalizeName(place))) continue;
+    const longestWord = place.split(/\s+/).sort((a, b) => b.length - a.length)[0] ?? "";
+    if (longestWord && normalizedSource.includes(normalizeName(longestWord))) continue;
+    return { ok: false, reason: `place_not_in_source:${place}`, headline: cleaned };
+  }
+
+  return { ok: true, headline: cleaned };
+}
+
+const BULLETIN_FALLBACK_LABELS: Record<string, string> = {
+  sitrep: "Disaster situation report",
+  drought_sitrep: "Drought situation report",
+  landslide_ew: "Landslide early warning",
+  general_forecast: "Weather forecast",
+  heavy_rain_advisory: "Heavy rain advisory",
+  thunderstorm_advisory: "Thunderstorm advisory",
+  marine_advisory: "Marine advisory",
+  water_level_report: "Water level report",
+  river_flood_warning: "River flood warning",
+  river_flood_withdrawal: "River flood warning withdrawal",
+  tsunami_advisory: "Tsunami advisory",
+  advisory: "Disaster advisory",
+};
+
+/**
+ * Deterministic, grounded headline used when an LLM headline fails
+ * verification. Prefers a verified source snippet (which is already proven to
+ * occur verbatim in the PDF) so the public headline can never carry
+ * unverifiable claims.
+ */
+export function buildFallbackHeadline(
+  bulletinType: string,
+  stagedAlerts: Array<{ item: { source_snippet: string }; verificationStatus: string }>
+): string {
+  const label = BULLETIN_FALLBACK_LABELS[bulletinType] ?? "Disaster bulletin";
+  const verified = stagedAlerts.find((entry) => entry.verificationStatus === "verified");
+  const snippet = verified?.item.source_snippet.replace(/\s+/g, " ").trim() ?? "";
+  if (snippet.length >= 12) {
+    const clipped = snippet.length > 220 ? `${snippet.slice(0, 217).trimEnd()}...` : snippet;
+    return `${label}: ${clipped}`;
+  }
+  return `${label} issued for Sri Lanka.`;
+}
+
 export { buildFeedPromptConfig, preparePromptText };
 
 export function hasStructuredLocationTable(rawText: string, bulletinType: string): boolean {
@@ -1249,7 +1362,9 @@ export async function extractWithGroq(
   const baseInstruction =
     options.systemInstruction || buildFeedPromptConfig(rawText, sourceSystem).systemInstruction;
   const systemPrompt = buildOpenAiCompatibleJsonSystemPrompt(baseInstruction);
-  const userPrompt = options.userPrompt || `Extract disaster alert data from this ${sourceSystem} document:\n\n${rawText}`;
+  const userPrompt =
+    options.userPrompt ||
+    `Extract disaster alert data from this ${sourceSystem} document:\n\n${wrapUntrustedDocument(rawText)}`;
   const fetchImpl = options.fetchFn ?? fetch;
   const headers = {
     Authorization: `Bearer ${apiKey}`,
@@ -1348,7 +1463,9 @@ export async function extractWithOpenRouter(
   const baseInstruction =
     options.systemInstruction || buildFeedPromptConfig(rawText, sourceSystem).systemInstruction;
   const systemPrompt = buildOpenAiCompatibleJsonSystemPrompt(baseInstruction);
-  const userPrompt = options.userPrompt || `Extract disaster alert data from this ${sourceSystem} document:\n\n${rawText}`;
+  const userPrompt =
+    options.userPrompt ||
+    `Extract disaster alert data from this ${sourceSystem} document:\n\n${wrapUntrustedDocument(rawText)}`;
   const fetchImpl = options.fetchFn ?? fetch;
   const headers = {
     Authorization: `Bearer ${apiKey}`,
@@ -1568,7 +1685,9 @@ export async function extractWithGemini(
   const ai = getGenAiClient();
   const systemInstruction =
     options.systemInstruction || buildFeedPromptConfig(rawText, sourceSystem).systemInstruction;
-  const contents = options.userPrompt || `Extract disaster alert data from this ${sourceSystem} document:\n\n${rawText}`;
+  const contents =
+    options.userPrompt ||
+    `Extract disaster alert data from this ${sourceSystem} document:\n\n${wrapUntrustedDocument(rawText)}`;
   return generateGeminiJsonWithFallback(ai, contents, systemInstruction);
 }
 
@@ -1878,11 +1997,13 @@ export async function ingestReport(
     explicitType || inferBulletinType(sourceSystem, sourceUrl, "", rawText);
 
   let report = options.report;
+  let reportNeedsHeadlineVerification = false;
   if (!report && options.cacheDir) {
     const cached = readCachedReport(options.cacheDir, contentHash);
     if (cached) {
       console.info(`[extractor] Reusing cached extraction for ${contentHash.slice(0, 12)}.`);
       report = cached;
+      reportNeedsHeadlineVerification = true;
     }
   }
   if (!report) {
@@ -1896,6 +2017,7 @@ export async function ingestReport(
       deterministicBulletinType,
       sourceUrl ?? ""
     );
+    reportNeedsHeadlineVerification = true;
   }
   report = ExtractedReportSchema.parse(report);
 
@@ -2072,6 +2194,27 @@ export async function ingestReport(
     });
   }
   stagedAlerts.splice(0, stagedAlerts.length, ...dedupedByKey.values());
+
+  // LLM headlines are generated, so verify them against the source before they
+  // are persisted or served. If verification fails, replace the headline with a
+  // deterministic one built from a verified snippet.
+  if (reportNeedsHeadlineVerification && rawText.trim()) {
+    const verdict = verifyHeadline(report.headline_summary, rawText);
+    if (!verdict.ok) {
+      console.warn(
+        `[extractor] Headline verification failed (${verdict.reason}); using grounded fallback for ${sourceUrl || sourceSystem}.`
+      );
+      report = {
+        ...report,
+        headline_summary: buildFallbackHeadline(resolvedBulletinType, stagedAlerts),
+        headline_summary_si: null,
+        headline_summary_ta: null,
+      };
+    } else if (verdict.headline !== report.headline_summary) {
+      report = { ...report, headline_summary: verdict.headline };
+    }
+  }
+
   const unverifiedCount = stagedAlerts.filter((s) => s.verificationStatus !== "verified").length;
 
   // Quality guard: never wipe active alerts if a structured table bulletin produced 0 valid alerts

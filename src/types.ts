@@ -91,7 +91,7 @@ export const ExtractedReportSchema = z.object({
   headline_summary: z.string().min(1),
   headline_summary_si: z.string().nullable().optional().default(null),
   headline_summary_ta: z.string().nullable().optional().default(null),
-  alerts: z.array(ExtractedAlertItemSchema),
+  alerts: z.array(ExtractedAlertItemSchema).max(1000),
 });
 
 export type ExtractedAlertItem = z.infer<typeof ExtractedAlertItemSchema>;

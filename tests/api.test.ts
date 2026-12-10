@@ -195,6 +195,8 @@ test("REST, spatial, GeoJSON, and CAP XML endpoints", async () => {
 
     const statusData = await fetch(`${base}/v1/status`).then((r) => r.json());
     assert.equal(statusData.meta.sources.nbro_landslide.status, "degraded");
+    assert.equal(statusData.meta.sources.nbro_landslide.has_error, true);
+    assert.equal("last_error" in statusData.meta.sources.nbro_landslide, false);
     assert.equal(statusData.meta.db_backend, "sqlite");
     assert.equal(statusData.meta.llm_providers, undefined);
 
@@ -1314,6 +1316,7 @@ test("API enforces no-store on /health, hides unverified alerts by default, retu
       // 2. Unverified alerts are hidden by default across endpoints and surfaced with include_unverified=true
       const defaultAlerts = await fetch(`${base}/v1/alerts`).then((r) => r.json());
       assert.equal(defaultAlerts.alert_count, 1);
+      assert.equal(defaultAlerts.query.limit, 500);
       assert.equal(defaultAlerts.alerts[0].verification_status, "verified");
       assert.match(defaultAlerts.alerts[0].issued_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+05:30$/);
 
@@ -1538,10 +1541,16 @@ test("API validates query enums, supports pagination/district/since filters, /v1
       "/v1/alerts?offset=-1",
       "/v1/alerts?since=not-a-date",
       "/v1/alerts?district=Atlantis",
+      "/v1/alerts?bulletin_type=whatever",
+      "/v1/alerts?bulletin_type=thunderstorm_advisory_extra",
+      "/v1/alerts?p_code=ZZZZ",
+      "/v1/alerts?offset=5001",
       "/v1/alerts/geojson?hazard=invalid",
+      "/v1/alerts/geojson?bulletin_type=whatever",
       "/v1/alerts/cap?source_system=invalid",
       "/v1/places/search?q=Colombo&level=invalid",
       "/v1/documents?source_system=invalid",
+      "/v1/documents?bulletin_type=whatever",
     ]) {
       const badRes = await fetch(`${base}${badPath}`);
       assert.equal(badRes.status, 400, `Expected 400 for ${badPath}`);
@@ -1552,6 +1561,10 @@ test("API validates query enums, supports pagination/district/since filters, /v1
     // Empty query parameters remain allowed for frontend filter compatibility
     const emptyFilterRes = await fetch(`${base}/v1/alerts?hazard=&severity=&source_system=`);
     assert.equal(emptyFilterRes.status, 200);
+
+    // The longest canonical bulletin_type must remain accepted after the length cap.
+    const longestBulletin = await fetch(`${base}/v1/alerts?bulletin_type=thunderstorm_advisory`);
+    assert.equal(longestBulletin.status, 200);
 
     // 3. Filtering by district, province, p_code, since + pagination metadata
     const distFiltered = await fetch(`${base}/v1/alerts?district=Colombo&limit=1&offset=0`).then((r) =>
@@ -1573,6 +1586,14 @@ test("API validates query enums, supports pagination/district/since filters, /v1
 
     const futureSince = await fetch(`${base}/v1/alerts?since=2099-01-01T00:00:00Z`).then((r) => r.json());
     assert.equal(futureSince.alert_count, 0);
+
+    // `since` is rounded down to the start of the minute so millisecond
+    // precision cannot mint unbounded distinct CDN cache keys.
+    const millisSince = await fetch(
+      `${base}/v1/alerts?since=2099-01-01T00:00:30.123Z`
+    ).then((r) => r.json());
+    assert.equal(millisSince.query.since, "2099-01-01T00:00:00.000Z");
+    assert.equal(millisSince.alert_count, 0);
 
     // 4. Single alert endpoint GET /v1/alerts/:id
     const singleOk = await fetch(`${base}/v1/alerts/1?include_geo=true`);
@@ -2522,9 +2543,13 @@ test("/v1/status exposes active unverified alerts, failed URLs backoff diagnosti
     assert.equal(data.failed_urls_recent.length, 2);
     assert.equal(data.failed_urls_recent[0].url, "https://www.dmc.gov.lk/broken-quality-guard.pdf");
     assert.equal(data.failed_urls_recent[0].in_backoff, true);
+    assert.equal(data.failed_urls_recent[0].has_error, true);
+    assert.equal("last_error" in data.failed_urls_recent[0], false);
     assert.match(data.failed_urls_recent[0].next_retry_at, /\+05:30$/);
     assert.equal(data.failed_urls_recent[1].url, "https://www.dmc.gov.lk/past-retry.pdf");
     assert.equal(data.failed_urls_recent[1].in_backoff, false);
+    // Raw upstream/model error text must never reach the public status payload.
+    assert.equal(JSON.stringify(data).includes("Extraction quality guard"), false);
 
     // Recording another failed URL must invalidate the /v1/status ETag
     await store.withWriteLock(async () => {

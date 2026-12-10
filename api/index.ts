@@ -70,7 +70,17 @@ entryApp.disable("x-powered-by");
 entryApp.use((req, res, next) => {
   getApp()
     .then((app) => app(req, res, next))
-    .catch(next);
+    .catch((err) => {
+      // Store bootstrap failures happen outside createApp(), so the inner
+      // error handler never sees them. Never let Express' default handler
+      // return an HTML/stack trace page from the public entry point.
+      console.error("[api] Failed to initialize application:", err);
+      if (res.headersSent) return next(err);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+      return res.status(500).json({ detail: "Service unavailable." });
+    });
 });
 
 export default entryApp;

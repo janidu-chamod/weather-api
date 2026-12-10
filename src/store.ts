@@ -1423,7 +1423,7 @@ export class DisasterStore {
         last_checked_at: string | null;
         last_success_at: string | null;
         status: string;
-        last_error: string | null;
+        has_error: boolean;
       }
     > = {};
     let degraded = false;
@@ -1433,7 +1433,10 @@ export class DisasterStore {
         last_checked_at: toIsoSlst(row.last_checked_at),
         last_success_at: toIsoSlst(row.last_success_at),
         status: row.status,
-        last_error: row.last_error ?? null,
+        // Deliberately expose only the fact that an error occurred. The raw
+        // error text stays in the database for operators and is never served
+        // by the public API.
+        has_error: Boolean(row.last_error),
       };
     }
     return {

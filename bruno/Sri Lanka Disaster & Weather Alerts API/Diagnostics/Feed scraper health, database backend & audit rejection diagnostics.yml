@@ -130,7 +130,7 @@ examples:
               {
                 "url": "",
                 "attempts": 1,
-                "last_error": "",
+                "has_error": true,
                 "next_retry_at": "",
                 "in_backoff": true
               }

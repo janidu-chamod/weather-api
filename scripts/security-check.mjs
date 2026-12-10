@@ -305,6 +305,15 @@ if (fs.existsSync(dockerfilePath)) {
   if (finalUser === "root" || finalUser === "0" || finalUser.startsWith("0:")) {
     fail("Dockerfile: run the container as a non-root user (e.g. USER node)");
   }
+  const fromImages = [...dockerfile.matchAll(/^FROM\s+(\S+)/gim)].map((m) => m[1]);
+  if (!fromImages.length) {
+    fail("Dockerfile: expected at least one FROM instruction");
+  }
+  for (const image of fromImages) {
+    if (!/@sha256:[a-f0-9]{64}$/i.test(image)) {
+      fail(`Dockerfile: base image "${image}" must be pinned by digest (name@sha256:...)`);
+    }
+  }
 }
 
 if (errors.length > 0) {

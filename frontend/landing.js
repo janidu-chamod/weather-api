@@ -238,11 +238,11 @@ async function hydrateLiveTelemetry() {
     const statusLine = document.getElementById("liveStatusLine");
     const statusColor = liveFeeds === totalFeeds ? "text-emerald-400" : "text-amber-400";
     statusLine.innerHTML =
-      `<span class="${statusColor}">${liveFeeds}/${totalFeeds} official feeds live</span>` +
+      `<span class="${statusColor}">${escHtml(liveFeeds)}/${escHtml(totalFeeds)} official feeds live</span>` +
       `<span class="mx-2 text-zinc-600">·</span>` +
-      `<span>${totalAlerts} active alerts</span>` +
+      `<span>${escHtml(totalAlerts)} active alerts</span>` +
       `<span class="mx-2 text-zinc-600">·</span>` +
-      `<span>${highAlerts} high severity</span>`;
+      `<span>${escHtml(highAlerts)} high severity</span>`;
 
     const countsBySource = {};
     if (Array.isArray(summary.by_source)) {

@@ -1,5 +1,9 @@
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
+// A malicious or corrupt PDF can declare a very large page count. Bound the
+// amount of parsing work performed per document.
+const MAX_PDF_PAGES = 200;
+
 export interface TextRun {
   text: string;
   x: number;
@@ -518,7 +522,7 @@ export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<str
     const pages: string[] = [];
     let nbroContext: NbroContinuationContext | null = null;
 
-    for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
+    for (let pageNum = 1; pageNum <= Math.min(doc.numPages, MAX_PDF_PAGES); pageNum++) {
       const page = await doc.getPage(pageNum);
       const content = await page.getTextContent();
       const runs: TextRun[] = [];
@@ -550,6 +554,9 @@ export async function extractPdfText(pdfBytes: Uint8Array | Buffer): Promise<str
       } else if (plain) {
         pages.push(plain);
       }
+    }
+    if (doc.numPages > MAX_PDF_PAGES) {
+      pages.push(`[TRUNCATED AT ${MAX_PDF_PAGES} PAGES]`);
     }
     return pages.join("\n--- PAGE BREAK ---\n").trim();
   } finally {

@@ -4,6 +4,7 @@ import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import {
+  BULLETIN_TYPES,
   distanceToGeometry,
   DS_ONLY_ALIASES,
   extractParenNorms,
@@ -76,6 +77,15 @@ function parseOptionalEnum<T extends string>(
   return { value: normalized as T };
 }
 
+function parseOptionalBulletinType(raw: unknown): { value?: string; error?: string } {
+  if (typeof raw === "string" && raw.trim().length > MAX_BULLETIN_TYPE_LEN) {
+    return {
+      error: `Query parameter 'bulletin_type' must be at most ${MAX_BULLETIN_TYPE_LEN} characters.`,
+    };
+  }
+  return parseOptionalEnum(raw, VALID_BULLETIN_TYPES, "bulletin_type");
+}
+
 function parseLangStrict(raw: unknown): { value: Lang; error?: string } {
   const res = parseOptionalEnum<Lang>(raw, VALID_LANGS, "lang");
   if (res.error) return { value: "en", error: res.error };
@@ -115,7 +125,11 @@ function parseOptionalSince(raw: unknown): { ms?: number; iso?: string; error?: 
   if (!Number.isFinite(ms)) {
     return { error: `Invalid 'since' timestamp '${raw}'; expected an ISO-8601 date-time string.` };
   }
-  return { ms, iso: new Date(ms).toISOString() };
+  // Round down to the start of the minute. This keeps the filter useful while
+  // preventing millisecond-precision values from minting unbounded distinct
+  // CDN cache keys for otherwise identical queries.
+  const normalizedMs = Math.floor(ms / 60_000) * 60_000;
+  return { ms: normalizedMs, iso: new Date(normalizedMs).toISOString() };
 }
 
 function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
@@ -167,7 +181,10 @@ function parseBool(raw: unknown): boolean {
 }
 
 function xmlEscape(val: unknown): string {
+  // XML 1.0 valid chars: #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]
+  // Strip control chars outside the allowed set first, then escape XML specials.
   return String(val ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -277,12 +294,33 @@ function placesOverlap(a: PlaceRecord, b: PlaceRecord): boolean {
 }
 
 const MAX_FILTER_PARAM_LEN = 64;
+// bulletin_type is a closed enum, so its longest member is a hard ceiling on
+// meaningful input length. Keeping it tight stops unknown values from creating
+// unbounded distinct CDN cache keys.
+const MAX_BULLETIN_TYPE_LEN = Math.max(...BULLETIN_TYPES.map((value) => value.length));
+const VALID_BULLETIN_TYPES = new Set<string>([...BULLETIN_TYPES, "general"]);
+const DEFAULT_ALERTS_LIMIT = 500;
+const MAX_ALERTS_OFFSET = 5_000;
+const STATIC_ASSET_PATH_RE =
+  /\.(?:css|js|mjs|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|map)$/i;
 
 // Strict policy for machine-readable API responses: nothing should ever be rendered.
 const API_CSP =
   "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-// Policy for the dashboard and map pages. Inline styles are required by Tailwind/Leaflet.
+// The landing page loads no third-party scripts or map tiles, so it gets a
+// tighter policy than the Leaflet map below.
+const APP_LANDING_CSP =
+  "default-src 'self'; " +
+  "script-src 'self'; " +
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+  "font-src 'self' https://fonts.gstatic.com; " +
+  "img-src 'self' data:; " +
+  "connect-src 'self'; " +
+  "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+// Policy for the map page. Inline styles are required by Tailwind/Leaflet, and
+// Leaflet's CSS, JS, and marker images are loaded from unpkg.
 const APP_PAGE_CSP =
   "default-src 'self'; " +
   "script-src 'self' https://unpkg.com; " +
@@ -482,7 +520,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }
     if (req.method === "OPTIONS") {
-      return res.sendStatus(204);
+      // Preflight requests must still consume the per-IP budget; otherwise an
+      // attacker can flood OPTIONS without ever touching the limiter.
+      return publicRateLimiter(req, res, () => res.sendStatus(204));
     }
     next();
   });
@@ -533,7 +573,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
   const hasFrontendDir = fs.existsSync(frontendDir);
   if (hasFrontendDir) {
-    app.use("/static", express.static(frontendDir));
+    // Serve only known static asset types and never directory indexes or
+    // dotfiles. This keeps future files dropped into frontend/ (notes, seeds,
+    // backups, .env copies) from becoming publicly downloadable by accident.
+    const staticHandler = express.static(frontendDir, {
+      dotfiles: "deny",
+      index: false,
+      redirect: false,
+    });
+    app.use("/static", (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        return res.sendStatus(404);
+      }
+      if (!STATIC_ASSET_PATH_RE.test(req.path)) {
+        return res.status(404).json({ detail: "Static asset not found." });
+      }
+      return staticHandler(req, res, next);
+    });
   }
 
   const indexFilePath = path.join(frontendDir, "index.html");
@@ -691,7 +747,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: \"river_basin\"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.",
       "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.",
       "- **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: \"verified\"` alerts are returned by default; pass `include_unverified=true` to inspect unverified rows.",
-      "- **Feed health (`meta.data_status`):** Every major response includes `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at` / `last_success_at` / `last_error`. If `data_status === \"degraded\"`, at least one upstream government portal recently failed to sync—surface a subtle partial-data notice in your UI.",
+      "- **Feed health (`meta.data_status`):** Every major response includes `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at` / `last_success_at` / `has_error`. Error details are kept server-side; `has_error: true` means the last sync attempt failed. If `data_status === \"degraded\"`, at least one upstream government portal recently failed to sync—surface a subtle partial-data notice in your UI.",
       "- **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (with automatic English fallback). Canonical identifiers (`place`, `district`, `province`, `reason`, `native_level`) stay in English.",
       "",
       "## Usage Patterns",
@@ -881,7 +937,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                     status: { type: "string", example: "live" },
                     last_checked_at: { type: "string", format: "date-time", nullable: true },
                     last_success_at: { type: "string", format: "date-time", nullable: true },
-                    last_error: { type: "string", nullable: true },
+                    has_error: { type: "boolean", example: false },
                   },
                 },
               },
@@ -1279,13 +1335,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
               failed_urls_recent: {
                 type: "array",
-                description: "Up to 20 most recently scheduled failed PDF URLs with attempt counts and last error.",
+                description: "Up to 20 most recently scheduled failed PDF URLs with attempt counts. Error details stay server-side; `has_error` only signals whether one was recorded.",
                 items: {
                   type: "object",
                   properties: {
                     url: { type: "string" },
                     attempts: { type: "integer" },
-                    last_error: { type: "string", nullable: true },
+                    has_error: { type: "boolean", example: true },
                     next_retry_at: { type: "string", format: "date-time" },
                     in_backoff: { type: "boolean" },
                   },
@@ -1427,7 +1483,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "since",
                 in: "query",
                 schema: { type: "string", format: "date-time", example: "2026-12-01T00:00:00Z" },
-                description: "Return alerts from bulletins issued at or after this ISO-8601 timestamp.",
+                description:
+                  "Return alerts from bulletins issued at or after this ISO-8601 timestamp. Rounded down to the start of the minute.",
               },
               {
                 name: "verification_status",
@@ -1437,14 +1494,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               {
                 name: "limit",
                 in: "query",
-                schema: { type: "integer", minimum: 1, maximum: 500, example: 20 },
-                description: "Optional page size (`1–500`). Omit to return all matching alerts.",
+                schema: { type: "integer", minimum: 1, maximum: 500, default: 500, example: 20 },
+                description: "Optional page size (`1–500`, default `500`).",
               },
               {
                 name: "offset",
                 in: "query",
-                schema: { type: "integer", minimum: 0, maximum: 100000, default: 0 },
-                description: "Optional zero-based pagination offset.",
+                schema: { type: "integer", minimum: 0, maximum: 5000, default: 0 },
+                description: "Optional zero-based pagination offset (`0–5000`).",
               },
               includeExpiredParam,
               includeUnverifiedParam,
@@ -2529,10 +2586,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
 
-    const bulletinType =
-      typeof req.query.bulletin_type === "string" && req.query.bulletin_type.trim()
-        ? req.query.bulletin_type.trim()
-        : undefined;
+    const bulletinTypeRes = parseOptionalBulletinType(req.query.bulletin_type);
+    if (bulletinTypeRes.error) return res.status(400).json({ detail: bulletinTypeRes.error });
+    const bulletinType = bulletinTypeRes.value;
     const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
 
@@ -2709,15 +2765,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const limitRes = parseOptionalIntRange(req.query.limit, "limit", 1, 500);
     if (limitRes.error) return res.status(400).json({ detail: limitRes.error });
-    const offsetRes = parseOptionalIntRange(req.query.offset, "offset", 0, 100_000);
+    const offsetRes = parseOptionalIntRange(req.query.offset, "offset", 0, MAX_ALERTS_OFFSET);
     if (offsetRes.error) return res.status(400).json({ detail: offsetRes.error });
     const sinceRes = parseOptionalSince(req.query.since);
     if (sinceRes.error) return res.status(400).json({ detail: sinceRes.error });
 
-    const bulletinType =
-      typeof req.query.bulletin_type === "string" && req.query.bulletin_type.trim()
-        ? req.query.bulletin_type.trim()
-        : undefined;
+    const bulletinTypeRes = parseOptionalBulletinType(req.query.bulletin_type);
+    if (bulletinTypeRes.error) return res.status(400).json({ detail: bulletinTypeRes.error });
+    const bulletinType = bulletinTypeRes.value;
     const districtRaw =
       typeof req.query.district === "string" && req.query.district.trim()
         ? req.query.district.trim()
@@ -2731,11 +2786,6 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         ? req.query.p_code.trim().toUpperCase()
         : undefined;
 
-    if (bulletinType && bulletinType.length > MAX_FILTER_PARAM_LEN) {
-      return res.status(400).json({
-        detail: `Query parameter 'bulletin_type' must be at most ${MAX_FILTER_PARAM_LEN} characters.`,
-      });
-    }
     if (districtRaw && districtRaw.length > MAX_PLACE_QUERY_LEN) {
       return res.status(400).json({
         detail: `Query parameter 'district' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
@@ -2749,6 +2799,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (pCodeRaw && pCodeRaw.length > MAX_FILTER_PARAM_LEN) {
       return res.status(400).json({
         detail: `Query parameter 'p_code' must be at most ${MAX_FILTER_PARAM_LEN} characters.`,
+      });
+    }
+    if (pCodeRaw && !store.getPlaceByPcode(pCodeRaw)) {
+      return res.status(400).json({
+        detail: `Unknown p_code '${pCodeRaw}'. Use /v1/places/search to find a valid place code.`,
       });
     }
 
@@ -2831,9 +2886,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const formatted = store.formatAlerts(rows, includeGeo, langRes.value);
     const totalCount = formatted.length;
     const offset = offsetRes.value ?? 0;
-    const limit = limitRes.value;
-    const alerts =
-      limit !== undefined ? formatted.slice(offset, offset + limit) : offset > 0 ? formatted.slice(offset) : formatted;
+    const limit = limitRes.value ?? DEFAULT_ALERTS_LIMIT;
+    const alerts = formatted.slice(offset, offset + limit);
 
     return sendJsonWithEtag(req, res, {
       query: {
@@ -2850,7 +2904,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         verification_status: verRes.value ?? null,
         include_expired: includeExpired,
         include_unverified: includeUnverified,
-        limit: limit ?? null,
+        limit,
         offset,
       },
       alert_count: alerts.length,
@@ -2869,15 +2923,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const limitRes = parseOptionalIntRange(req.query.limit, "limit", 1, 200);
     if (limitRes.error) return res.status(400).json({ detail: limitRes.error });
 
-    const bulletinType =
-      typeof req.query.bulletin_type === "string" && req.query.bulletin_type.trim()
-        ? req.query.bulletin_type.trim()
-        : undefined;
-    if (bulletinType && bulletinType.length > MAX_FILTER_PARAM_LEN) {
-      return res.status(400).json({
-        detail: `Query parameter 'bulletin_type' must be at most ${MAX_FILTER_PARAM_LEN} characters.`,
-      });
-    }
+    const bulletinTypeRes = parseOptionalBulletinType(req.query.bulletin_type);
+    if (bulletinTypeRes.error) return res.status(400).json({ detail: bulletinTypeRes.error });
+    const bulletinType = bulletinTypeRes.value;
     const includeExpired = parseBool(req.query.include_expired);
     const includeSuperseded = parseBool(req.query.include_superseded);
     const limit = limitRes.value ?? 50;
@@ -3236,7 +3284,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const failedRecent = failedUrls.slice(0, 20).map((f) => ({
       url: f.url,
       attempts: f.attempts,
-      last_error: f.last_error ?? null,
+      has_error: Boolean(f.last_error),
       next_retry_at: toIsoSlst(f.next_retry_at) ?? f.next_retry_at,
       in_backoff: f.in_backoff,
     }));
