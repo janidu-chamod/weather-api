@@ -240,7 +240,7 @@ curl http://localhost:3000/v1/status
 - `data/disaster.sqlite` (`-wal`, `-shm`) and `data/cache/` are local-only runtime artifacts ignored by `.gitignore`.
 - `.github/workflows/ci.yml` runs `npm ci --no-audit --no-fund`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
 - `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts` via `workflow_dispatch` (triggered every 30 minutes by an external cron / Cloudflare Worker) writing directly to Turso using `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `GEMINI_API_KEY` (or `GOOGLE_AI_API_KEY`), `GROQ_API_KEY`, and `OPENROUTER_API_KEY`—with **zero Git bot commits** and **zero unnecessary Vercel rebuilds**.
-- `Dockerfile` and `docker-compose.yml` package the Node.js 22 API (`port 3000`) and `--loop` scraper.
+- `Dockerfile` and `docker-compose.yml` package the Node.js 22 API (`port 3000`) and `--loop` scraper. **Docker is a work-in-progress; see ROADMAP.md "Later: self-hosting on Docker" for gaps, acceptance criteria, and why it is not yet production-ready.**
 
 ## Vercel Deployment
 
