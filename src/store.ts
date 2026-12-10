@@ -1259,7 +1259,8 @@ export class DisasterStore {
           a.source_snippet,
           d.issued_at AS issued_at,
           d.expires_at AS expires_at,
-          d.is_superseded AS is_superseded
+          d.is_superseded AS is_superseded,
+          d.source_url AS doc_source_url
         FROM alerts a
         INNER JOIN documents d ON d.id = a.document_id
         WHERE d.is_superseded = 0 AND a.verification_status != 'verified'
@@ -1283,6 +1284,7 @@ export class DisasterStore {
         issued_at: string;
         expires_at: string | null;
         is_superseded: number;
+        doc_source_url: string;
       }>(rs);
     });
 
