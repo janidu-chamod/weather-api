@@ -1,0 +1,188 @@
+info:
+  name: Feed scraper health, database backend & audit rejection diagnostics
+  type: http
+  seq: 1
+  tags:
+    - Diagnostics
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/status"
+  params:
+    - name: lang
+      value: en
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+    - name: lang
+      value: si
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Source status metadata, database backend, active documents, and recent audit rejections
+    request:
+      url: "{{baseUrl}}/v1/status"
+      method: GET
+      params:
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "meta": {
+              "data_status": "live",
+              "sources": {},
+              "db_backend": "turso"
+            },
+            "active_documents": [
+              {
+                "id": 0,
+                "source_system": "dmc_sitrep",
+                "bulletin_type": "",
+                "source_url": "",
+                "issued_at": "",
+                "expires_at": "",
+                "headline_summary": "",
+                "headline_summary_si": "",
+                "headline_summary_ta": ""
+              }
+            ],
+            "audit_rejected_count": 0,
+            "audit_rejected_total": 0,
+            "audit_rejected_recent": [
+              {
+                "id": 0,
+                "document_id": 0,
+                "source_system": "dmc_sitrep",
+                "raw_location_name": "",
+                "admin_level": "",
+                "rejection_reason": ""
+              }
+            ]
+          }
+  - name: 304 Response
+    description: Not Modified — `If-None-Match` matched the current response `ETag`.
+    request:
+      url: "{{baseUrl}}/v1/status"
+      method: GET
+      params:
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 304
+      statusText: Not Modified
+      body:
+        type: text
+        data: ""
+  - name: 400 Response
+    description: Invalid `lang` query parameter.
+    request:
+      url: "{{baseUrl}}/v1/status"
+      method: GET
+      params:
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Invalid 'lang' value 'fr'. Allowed values: en, si, ta."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/status"
+      method: GET
+      params:
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Operational telemetry showing per-source sync health, database backend, active documents, and recently rejected extraction rows. Supports `ETag` / `If-None-Match` (`304`).

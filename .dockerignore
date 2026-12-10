@@ -17,6 +17,7 @@ data/*.db-shm
 data/cache
 data/*.geojson
 tests
+bruno
 README.md
 Dockerfile
 docker-compose.yml

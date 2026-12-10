@@ -1,0 +1,10 @@
+info:
+  name: Documents
+  type: folder
+
+request:
+  auth: inherit
+
+docs:
+  content: Ingested official PDF bulletin metadata and per-document alert counts
+  type: text/markdown

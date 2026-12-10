@@ -142,6 +142,26 @@ npm run lint
 npm run build:css
 ```
 
+### API tests with Bruno
+
+The [`bruno/`](bruno/) collection covers every endpoint (Health, Alerts, Places, Documents, Summary & Events, Diagnostics).
+Open it with the [Bruno app](https://www.usebruno.com/), or run it headless via the pinned Bruno CLI
+(`npx @usebruno/cli@4.4.0`; the first run downloads it):
+
+```bash
+npm run api:test        # full collection against http://localhost:3000 (start `npm run dev` first)
+npm run api:test:smoke  # Health tag only — good first check
+npm run api:test:prod   # full collection against the Vercel production deployment
+```
+
+Pick the target with `--env Local` (default) or `--env Production`; both are defined in
+`bruno/Sri Lanka Disaster & Weather Alerts API/environments/`. Add more targets there (e.g. staging) and
+pass `--env <name>`. Requests are read-only GETs, so runs are safe against production.
+
+> Note: Bruno CLI 4.4.0 does not serialize `params:` blocks when running a collection (upstream issue), so
+> sample values for required query parameters live in the request URL. The `params:` entries are kept for
+> the Bruno app and documentation. Health requests include assertions; add more under `runtime.assertions`.
+
 ## Turso Database Setup & Migration
 
 1. Create a free Turso database (choose the region closest to your Vercel deployment, e.g. `aws-ap-south-1` Mumbai or `aws-ap-southeast-1` Singapore) and generate an auth token.

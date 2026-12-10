@@ -1,0 +1,7 @@
+name: Local
+variables:
+  - name: baseUrl
+    value: http://localhost:3000
+    enabled: true
+    secret: false
+    description: Local dev server started with `npm run dev` (PORT defaults to 3000).

@@ -1,0 +1,1176 @@
+info:
+  name: Filter active or historical disaster alerts with optional pagination
+  type: http
+  seq: 1
+  tags:
+    - Alerts
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/alerts"
+  params:
+    - name: hazard
+      value: flood
+      type: query
+      disabled: true
+    - name: hazard
+      value: landslide
+      type: query
+      disabled: true
+    - name: hazard
+      value: heavy_rain
+      type: query
+      disabled: true
+    - name: hazard
+      value: strong_wind
+      type: query
+      disabled: true
+    - name: hazard
+      value: lightning
+      type: query
+      disabled: true
+    - name: hazard
+      value: heat
+      type: query
+      disabled: true
+    - name: hazard
+      value: tsunami
+      type: query
+      disabled: true
+    - name: hazard
+      value: general_disaster
+      type: query
+      disabled: true
+    - name: severity
+      value: high
+      type: query
+      description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+      disabled: true
+    - name: severity
+      value: low
+      type: query
+      description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+      disabled: true
+    - name: source_system
+      value: dmc_sitrep
+      type: query
+      disabled: true
+    - name: source_system
+      value: nbro_landslide
+      type: query
+      disabled: true
+    - name: source_system
+      value: meteo_advisory
+      type: query
+      disabled: true
+    - name: source_system
+      value: irrigation_hydrology
+      type: query
+      disabled: true
+    - name: source_system
+      value: irrigation_flood
+      type: query
+      disabled: true
+    - name: source_system
+      value: meteo_tsunami
+      type: query
+      disabled: true
+    - name: bulletin_type
+      value: sitrep
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: drought_sitrep
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: landslide_ew
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: general_forecast
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: heavy_rain_advisory
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: thunderstorm_advisory
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: marine_advisory
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: water_level_report
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: river_flood_warning
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: river_flood_withdrawal
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: tsunami_advisory
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: bulletin_type
+      value: advisory
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      disabled: true
+    - name: admin_level
+      value: province
+      type: query
+      disabled: true
+    - name: admin_level
+      value: district
+      type: query
+      disabled: true
+    - name: admin_level
+      value: ds_division
+      type: query
+      disabled: true
+    - name: admin_level
+      value: marine_zone
+      type: query
+      disabled: true
+    - name: admin_level
+      value: river_basin
+      type: query
+      disabled: true
+    - name: district
+      value: Badulla
+      type: query
+      description: Filter by Sri Lankan District name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+    - name: province
+      value: Western
+      type: query
+      description: Filter by Sri Lankan Province name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+    - name: p_code
+      value: LK81
+      type: query
+      description: Filter by exact place `p_code` (matches DS division, river basin, marine zone, district, or province).
+    - name: since
+      value: 2026-12-01T00:00:00Z
+      type: query
+      description: Return alerts from bulletins issued at or after this ISO-8601 timestamp.
+    - name: verification_status
+      value: verified
+      type: query
+      disabled: true
+    - name: verification_status
+      value: unverified_snippet
+      type: query
+      disabled: true
+    - name: limit
+      value: "20"
+      type: query
+      description: Optional page size (`1–500`). Omit to return all matching alerts.
+    - name: offset
+      value: "0"
+      type: query
+      description: Optional zero-based pagination offset.
+    - name: include_expired
+      value: "false"
+      type: query
+      description: Include alerts from expired bulletins (hidden by default).
+    - name: include_unverified
+      value: "false"
+      type: query
+      description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: include_geo
+      value: "false"
+      type: query
+      description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+    - name: lang
+      value: en
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+    - name: lang
+      value: si
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+  auth: inherit
+
+runtime:
+  variables:
+    - name: baseUrl
+      value: https://weather-api-nine-rho.vercel.app/
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Filtered alerts payload with `total_count` and pagination metadata
+    request:
+      url: "{{baseUrl}}/v1/alerts"
+      method: GET
+      params:
+        - name: hazard
+          value: flood
+          type: query
+          disabled: true
+        - name: hazard
+          value: landslide
+          type: query
+          disabled: true
+        - name: hazard
+          value: heavy_rain
+          type: query
+          disabled: true
+        - name: hazard
+          value: strong_wind
+          type: query
+          disabled: true
+        - name: hazard
+          value: lightning
+          type: query
+          disabled: true
+        - name: hazard
+          value: heat
+          type: query
+          disabled: true
+        - name: hazard
+          value: tsunami
+          type: query
+          disabled: true
+        - name: hazard
+          value: general_disaster
+          type: query
+          disabled: true
+        - name: severity
+          value: high
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: severity
+          value: low
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: admin_level
+          value: province
+          type: query
+          disabled: true
+        - name: admin_level
+          value: district
+          type: query
+          disabled: true
+        - name: admin_level
+          value: ds_division
+          type: query
+          disabled: true
+        - name: admin_level
+          value: marine_zone
+          type: query
+          disabled: true
+        - name: admin_level
+          value: river_basin
+          type: query
+          disabled: true
+        - name: district
+          value: Badulla
+          type: query
+          description: Filter by Sri Lankan District name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: province
+          value: Western
+          type: query
+          description: Filter by Sri Lankan Province name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: p_code
+          value: LK81
+          type: query
+          description: Filter by exact place `p_code` (matches DS division, river basin, marine zone, district, or province).
+        - name: since
+          value: 2026-12-01T00:00:00Z
+          type: query
+          description: Return alerts from bulletins issued at or after this ISO-8601 timestamp.
+        - name: verification_status
+          value: verified
+          type: query
+          disabled: true
+        - name: verification_status
+          value: unverified_snippet
+          type: query
+          disabled: true
+        - name: limit
+          value: "20"
+          type: query
+          description: Optional page size (`1–500`). Omit to return all matching alerts.
+        - name: offset
+          value: "0"
+          type: query
+          description: Optional zero-based pagination offset.
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "query": {
+              "type": "filtered",
+              "hazard": "",
+              "severity": "",
+              "source_system": "",
+              "bulletin_type": "",
+              "admin_level": "",
+              "district": "",
+              "province": "",
+              "p_code": "",
+              "since": "",
+              "verification_status": "",
+              "include_expired": false,
+              "include_unverified": false,
+              "limit": 20,
+              "offset": 0
+            },
+            "alert_count": 20,
+            "total_count": 72,
+            "has_more": true,
+            "alerts": [
+              {
+                "id": 1042,
+                "place": "Meegahakiula",
+                "admin_level": "ds_division",
+                "marine_zone": null,
+                "river_basin": null,
+                "ds_division": "Meegahakiula",
+                "district": "Badulla",
+                "province": "Uva",
+                "hazard": "landslide",
+                "hazard_label": "Landslide",
+                "severity": "high",
+                "severity_label": "High",
+                "native_level": "Level 2 (Amber)",
+                "reason": "Be ready to evacuate if rainfall continues.",
+                "metrics": {
+                  "affected_families": 42,
+                  "affected_persons": 168,
+                  "deaths": 0,
+                  "injured": 1,
+                  "missing": 0,
+                  "houses_fully_damaged": 2,
+                  "houses_partially_damaged": 11,
+                  "safety_centers": 1,
+                  "rainfall_mm": 124.5,
+                  "water_level_m": 5.4
+                },
+                "source_system": "nbro_landslide",
+                "bulletin_type": "landslide_ew",
+                "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
+                "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
+                "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
+                "verification_status": "verified",
+                "issued_at": "2026-12-07T12:00:00+05:30",
+                "expires_at": "2026-12-08T12:00:00+05:30",
+                "geometry": {}
+              }
+            ],
+            "meta": {
+              "data_status": "live",
+              "sources": {}
+            }
+          }
+  - name: 304 Response
+    description: Not Modified — `If-None-Match` matched the current response `ETag`.
+    request:
+      url: "{{baseUrl}}/v1/alerts"
+      method: GET
+      params:
+        - name: hazard
+          value: flood
+          type: query
+          disabled: true
+        - name: hazard
+          value: landslide
+          type: query
+          disabled: true
+        - name: hazard
+          value: heavy_rain
+          type: query
+          disabled: true
+        - name: hazard
+          value: strong_wind
+          type: query
+          disabled: true
+        - name: hazard
+          value: lightning
+          type: query
+          disabled: true
+        - name: hazard
+          value: heat
+          type: query
+          disabled: true
+        - name: hazard
+          value: tsunami
+          type: query
+          disabled: true
+        - name: hazard
+          value: general_disaster
+          type: query
+          disabled: true
+        - name: severity
+          value: high
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: severity
+          value: low
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: admin_level
+          value: province
+          type: query
+          disabled: true
+        - name: admin_level
+          value: district
+          type: query
+          disabled: true
+        - name: admin_level
+          value: ds_division
+          type: query
+          disabled: true
+        - name: admin_level
+          value: marine_zone
+          type: query
+          disabled: true
+        - name: admin_level
+          value: river_basin
+          type: query
+          disabled: true
+        - name: district
+          value: Badulla
+          type: query
+          description: Filter by Sri Lankan District name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: province
+          value: Western
+          type: query
+          description: Filter by Sri Lankan Province name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: p_code
+          value: LK81
+          type: query
+          description: Filter by exact place `p_code` (matches DS division, river basin, marine zone, district, or province).
+        - name: since
+          value: 2026-12-01T00:00:00Z
+          type: query
+          description: Return alerts from bulletins issued at or after this ISO-8601 timestamp.
+        - name: verification_status
+          value: verified
+          type: query
+          disabled: true
+        - name: verification_status
+          value: unverified_snippet
+          type: query
+          disabled: true
+        - name: limit
+          value: "20"
+          type: query
+          description: Optional page size (`1–500`). Omit to return all matching alerts.
+        - name: offset
+          value: "0"
+          type: query
+          description: Optional zero-based pagination offset.
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 304
+      statusText: Not Modified
+      body:
+        type: text
+        data: ""
+  - name: 400 Response
+    description: Invalid query parameter value, range, timestamp, or unrecognized district/province.
+    request:
+      url: "{{baseUrl}}/v1/alerts"
+      method: GET
+      params:
+        - name: hazard
+          value: flood
+          type: query
+          disabled: true
+        - name: hazard
+          value: landslide
+          type: query
+          disabled: true
+        - name: hazard
+          value: heavy_rain
+          type: query
+          disabled: true
+        - name: hazard
+          value: strong_wind
+          type: query
+          disabled: true
+        - name: hazard
+          value: lightning
+          type: query
+          disabled: true
+        - name: hazard
+          value: heat
+          type: query
+          disabled: true
+        - name: hazard
+          value: tsunami
+          type: query
+          disabled: true
+        - name: hazard
+          value: general_disaster
+          type: query
+          disabled: true
+        - name: severity
+          value: high
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: severity
+          value: low
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: admin_level
+          value: province
+          type: query
+          disabled: true
+        - name: admin_level
+          value: district
+          type: query
+          disabled: true
+        - name: admin_level
+          value: ds_division
+          type: query
+          disabled: true
+        - name: admin_level
+          value: marine_zone
+          type: query
+          disabled: true
+        - name: admin_level
+          value: river_basin
+          type: query
+          disabled: true
+        - name: district
+          value: Badulla
+          type: query
+          description: Filter by Sri Lankan District name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: province
+          value: Western
+          type: query
+          description: Filter by Sri Lankan Province name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: p_code
+          value: LK81
+          type: query
+          description: Filter by exact place `p_code` (matches DS division, river basin, marine zone, district, or province).
+        - name: since
+          value: 2026-12-01T00:00:00Z
+          type: query
+          description: Return alerts from bulletins issued at or after this ISO-8601 timestamp.
+        - name: verification_status
+          value: verified
+          type: query
+          disabled: true
+        - name: verification_status
+          value: unverified_snippet
+          type: query
+          disabled: true
+        - name: limit
+          value: "20"
+          type: query
+          description: Optional page size (`1–500`). Omit to return all matching alerts.
+        - name: offset
+          value: "0"
+          type: query
+          description: Optional zero-based pagination offset.
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Invalid 'hazard' value 'cyclone'. Allowed values: flood, landslide, heavy_rain, strong_wind, lightning, heat, tsunami, general_disaster."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/alerts"
+      method: GET
+      params:
+        - name: hazard
+          value: flood
+          type: query
+          disabled: true
+        - name: hazard
+          value: landslide
+          type: query
+          disabled: true
+        - name: hazard
+          value: heavy_rain
+          type: query
+          disabled: true
+        - name: hazard
+          value: strong_wind
+          type: query
+          disabled: true
+        - name: hazard
+          value: lightning
+          type: query
+          disabled: true
+        - name: hazard
+          value: heat
+          type: query
+          disabled: true
+        - name: hazard
+          value: tsunami
+          type: query
+          disabled: true
+        - name: hazard
+          value: general_disaster
+          type: query
+          disabled: true
+        - name: severity
+          value: high
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: severity
+          value: low
+          type: query
+          description: Coarse normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
+          disabled: true
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          disabled: true
+        - name: admin_level
+          value: province
+          type: query
+          disabled: true
+        - name: admin_level
+          value: district
+          type: query
+          disabled: true
+        - name: admin_level
+          value: ds_division
+          type: query
+          disabled: true
+        - name: admin_level
+          value: marine_zone
+          type: query
+          disabled: true
+        - name: admin_level
+          value: river_basin
+          type: query
+          disabled: true
+        - name: district
+          value: Badulla
+          type: query
+          description: Filter by Sri Lankan District name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: province
+          value: Western
+          type: query
+          description: Filter by Sri Lankan Province name or `p_code`. Also includes overlapping river basin alerts unless `admin_level` excludes `river_basin`.
+        - name: p_code
+          value: LK81
+          type: query
+          description: Filter by exact place `p_code` (matches DS division, river basin, marine zone, district, or province).
+        - name: since
+          value: 2026-12-01T00:00:00Z
+          type: query
+          description: Return alerts from bulletins issued at or after this ISO-8601 timestamp.
+        - name: verification_status
+          value: verified
+          type: query
+          disabled: true
+        - name: verification_status
+          value: unverified_snippet
+          type: query
+          disabled: true
+        - name: limit
+          value: "20"
+          type: query
+          description: Optional page size (`1–500`). Omit to return all matching alerts.
+        - name: offset
+          value: "0"
+          type: query
+          description: Optional zero-based pagination offset.
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Returns active, verified alerts matching any combination of hazard, severity, source, bulletin type, administrative level, location (`district`, `province`, `p_code`), or `since` timestamp. Supports `ETag` / `If-None-Match` (`304`).

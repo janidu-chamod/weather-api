@@ -1,0 +1,346 @@
+info:
+  name: Unofficial OASIS CAP 1.2 XML alert document of active alerts
+  type: http
+  seq: 8
+  tags:
+    - Alerts
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/alerts/cap"
+  params:
+    - name: hazard
+      value: flood
+      type: query
+      disabled: true
+    - name: hazard
+      value: landslide
+      type: query
+      disabled: true
+    - name: hazard
+      value: heavy_rain
+      type: query
+      disabled: true
+    - name: hazard
+      value: strong_wind
+      type: query
+      disabled: true
+    - name: hazard
+      value: lightning
+      type: query
+      disabled: true
+    - name: hazard
+      value: heat
+      type: query
+      disabled: true
+    - name: hazard
+      value: tsunami
+      type: query
+      disabled: true
+    - name: hazard
+      value: general_disaster
+      type: query
+      disabled: true
+    - name: severity
+      value: high
+      type: query
+      disabled: true
+    - name: severity
+      value: low
+      type: query
+      disabled: true
+    - name: source_system
+      value: dmc_sitrep
+      type: query
+      disabled: true
+    - name: source_system
+      value: nbro_landslide
+      type: query
+      disabled: true
+    - name: source_system
+      value: meteo_advisory
+      type: query
+      disabled: true
+    - name: source_system
+      value: irrigation_hydrology
+      type: query
+      disabled: true
+    - name: source_system
+      value: irrigation_flood
+      type: query
+      disabled: true
+    - name: source_system
+      value: meteo_tsunami
+      type: query
+      disabled: true
+    - name: include_unverified
+      value: "false"
+      type: query
+      description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: OASIS CAP 1.2 XML `<alert>` document
+    request:
+      url: "{{baseUrl}}/v1/alerts/cap"
+      method: GET
+      params:
+        - name: hazard
+          value: flood
+          type: query
+          disabled: true
+        - name: hazard
+          value: landslide
+          type: query
+          disabled: true
+        - name: hazard
+          value: heavy_rain
+          type: query
+          disabled: true
+        - name: hazard
+          value: strong_wind
+          type: query
+          disabled: true
+        - name: hazard
+          value: lightning
+          type: query
+          disabled: true
+        - name: hazard
+          value: heat
+          type: query
+          disabled: true
+        - name: hazard
+          value: tsunami
+          type: query
+          disabled: true
+        - name: hazard
+          value: general_disaster
+          type: query
+          disabled: true
+        - name: severity
+          value: high
+          type: query
+          disabled: true
+        - name: severity
+          value: low
+          type: query
+          disabled: true
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/xml
+      body:
+        type: xml
+        data: ""
+  - name: 400 Response
+    description: Invalid query parameter value.
+    request:
+      url: "{{baseUrl}}/v1/alerts/cap"
+      method: GET
+      params:
+        - name: hazard
+          value: flood
+          type: query
+          disabled: true
+        - name: hazard
+          value: landslide
+          type: query
+          disabled: true
+        - name: hazard
+          value: heavy_rain
+          type: query
+          disabled: true
+        - name: hazard
+          value: strong_wind
+          type: query
+          disabled: true
+        - name: hazard
+          value: lightning
+          type: query
+          disabled: true
+        - name: hazard
+          value: heat
+          type: query
+          disabled: true
+        - name: hazard
+          value: tsunami
+          type: query
+          disabled: true
+        - name: hazard
+          value: general_disaster
+          type: query
+          disabled: true
+        - name: severity
+          value: high
+          type: query
+          disabled: true
+        - name: severity
+          value: low
+          type: query
+          disabled: true
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Invalid 'severity' value 'critical'. Allowed values: high, low."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/alerts/cap"
+      method: GET
+      params:
+        - name: hazard
+          value: flood
+          type: query
+          disabled: true
+        - name: hazard
+          value: landslide
+          type: query
+          disabled: true
+        - name: hazard
+          value: heavy_rain
+          type: query
+          disabled: true
+        - name: hazard
+          value: strong_wind
+          type: query
+          disabled: true
+        - name: hazard
+          value: lightning
+          type: query
+          disabled: true
+        - name: hazard
+          value: heat
+          type: query
+          disabled: true
+        - name: hazard
+          value: tsunami
+          type: query
+          disabled: true
+        - name: hazard
+          value: general_disaster
+          type: query
+          disabled: true
+        - name: severity
+          value: high
+          type: query
+          disabled: true
+        - name: severity
+          value: low
+          type: query
+          disabled: true
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert. Marked `<status>Draft</status>` with an unofficial extraction `<note>`.

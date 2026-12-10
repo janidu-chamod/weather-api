@@ -1,0 +1,210 @@
+info:
+  name: Fuzzy search Sri Lankan Provinces, Districts, DS Divisions, River Basins, and Marine Zones
+  type: http
+  seq: 1
+  tags:
+    - Places
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/places/search?q=Kandy"
+  params:
+    - name: level
+      value: province
+      type: query
+      description: Optional administrative level filter.
+      disabled: true
+    - name: level
+      value: district
+      type: query
+      description: Optional administrative level filter.
+      disabled: true
+    - name: level
+      value: ds_division
+      type: query
+      description: Optional administrative level filter.
+      disabled: true
+    - name: level
+      value: marine_zone
+      type: query
+      description: Optional administrative level filter.
+      disabled: true
+    - name: level
+      value: river_basin
+      type: query
+      description: Optional administrative level filter.
+      disabled: true
+    - name: limit
+      value: "10"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Matching Sri Lankan places ranked by exact/prefix match and administrative granularity
+    request:
+      url: "{{baseUrl}}/v1/places/search"
+      method: GET
+      params:
+        - name: q
+          value: Kandy
+          type: query
+          description: Search term (e.g. `Kandy`, `Kala Oya`, `Moragaswewa`, `Mannar`).
+        - name: level
+          value: province
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: district
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: ds_division
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: marine_zone
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: river_basin
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: limit
+          value: "10"
+          type: query
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "query": "Kandy",
+            "results": [
+              {
+                "p_code": "LK21",
+                "name": "Kandy",
+                "admin_level": "district",
+                "district": "Kandy",
+                "province": "Central"
+              }
+            ]
+          }
+  - name: 400 Response
+    description: Missing `q` query parameter or invalid `level`.
+    request:
+      url: "{{baseUrl}}/v1/places/search"
+      method: GET
+      params:
+        - name: q
+          value: Kandy
+          type: query
+          description: Search term (e.g. `Kandy`, `Kala Oya`, `Moragaswewa`, `Mannar`).
+        - name: level
+          value: province
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: district
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: ds_division
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: marine_zone
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: river_basin
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: limit
+          value: "10"
+          type: query
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Query parameter 'q' is required."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/places/search"
+      method: GET
+      params:
+        - name: q
+          value: Kandy
+          type: query
+          description: Search term (e.g. `Kandy`, `Kala Oya`, `Moragaswewa`, `Mannar`).
+        - name: level
+          value: province
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: district
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: ds_division
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: marine_zone
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: level
+          value: river_basin
+          type: query
+          description: Optional administrative level filter.
+          disabled: true
+        - name: limit
+          value: "10"
+          type: query
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Autocomplete and fuzzy lookup across all loaded Sri Lankan administrative boundaries, river basins, and marine zones, including common spelling aliases and gauging-station aliases.

@@ -32,6 +32,11 @@ public/assets/aistudio/
 *.log
 .DS_Store
 
+# Bruno API test artifacts and local secrets
+bruno/**/reports/
+bruno/**/.env
+bruno/**/.env.*
+
 # Legacy Python artifacts (if present locally)
 __pycache__/
 *.py[cod]

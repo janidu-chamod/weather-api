@@ -1,0 +1,117 @@
+info:
+  name: GeoJSON boundary for a place p_code
+  type: http
+  seq: 2
+  tags:
+    - Places
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/places/:p_code/geometry"
+  params:
+    - name: p_code
+      value: LK81
+      type: path
+      description: Place `p_code` returned by `/v1/places/search` or `/v1/alerts/point` (e.g. `LK81`, `LK1103`, `LK-RIV-KELANI`).
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: GeoJSON Feature with `ETag` and 24-hour `Cache-Control` headers
+    request:
+      url: "{{baseUrl}}/v1/places/:p_code/geometry"
+      method: GET
+      params:
+        - name: p_code
+          value: LK81
+          type: path
+          description: Place `p_code` returned by `/v1/places/search` or `/v1/alerts/point` (e.g. `LK81`, `LK1103`, `LK-RIV-KELANI`).
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/geo+json
+      body:
+        type: json
+        data: |-
+          {
+            "type": "Feature",
+            "properties": {
+              "p_code": "LK81",
+              "name": "Badulla",
+              "admin_level": "district",
+              "district": "Badulla",
+              "province": "Uva"
+            },
+            "geometry": {}
+          }
+  - name: 304 Response
+    description: Not Modified — `If-None-Match` matched the current response `ETag`.
+    request:
+      url: "{{baseUrl}}/v1/places/:p_code/geometry"
+      method: GET
+      params:
+        - name: p_code
+          value: LK81
+          type: path
+          description: Place `p_code` returned by `/v1/places/search` or `/v1/alerts/point` (e.g. `LK81`, `LK1103`, `LK-RIV-KELANI`).
+    response:
+      status: 304
+      statusText: Not Modified
+      body:
+        type: text
+        data: ""
+  - name: 404 Response
+    description: Unknown place `p_code`.
+    request:
+      url: "{{baseUrl}}/v1/places/:p_code/geometry"
+      method: GET
+      params:
+        - name: p_code
+          value: LK81
+          type: path
+          description: Place `p_code` returned by `/v1/places/search` or `/v1/alerts/point` (e.g. `LK81`, `LK1103`, `LK-RIV-KELANI`).
+    response:
+      status: 404
+      statusText: Not Found
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Unknown place p_code 'LK9999'."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/places/:p_code/geometry"
+      method: GET
+      params:
+        - name: p_code
+          value: LK81
+          type: path
+          description: Place `p_code` returned by `/v1/places/search` or `/v1/alerts/point` (e.g. `LK81`, `LK1103`, `LK-RIV-KELANI`).
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: "Returns an RFC 7946 GeoJSON `Feature` (`Content-Type: application/geo+json`) for the given `p_code`. Cached for 24 hours (`Cache-Control: public, max-age=86400`) with strong `ETag` / `304` support."

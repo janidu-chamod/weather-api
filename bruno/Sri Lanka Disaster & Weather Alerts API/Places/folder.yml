@@ -1,0 +1,10 @@
+info:
+  name: Places
+  type: folder
+
+request:
+  auth: inherit
+
+docs:
+  content: Sri Lanka Province, District, DS Division, River Basin, and Marine Zone lookup & GeoJSON boundaries
+  type: text/markdown

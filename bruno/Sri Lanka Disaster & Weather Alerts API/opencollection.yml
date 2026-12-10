@@ -1,0 +1,107 @@
+opencollection: 1.0.0
+
+info:
+  name: Sri Lanka Disaster & Weather Alerts API
+  version: "1"
+config:
+  proxy:
+    inherit: true
+    config:
+      protocol: http
+      hostname: ""
+      port: ""
+      auth:
+        username: ""
+        password: ""
+      bypassProxy: ""
+
+docs:
+  content: |-
+    Spatial REST API, GeoJSON layers, and OASIS CAP 1.2 XML feed aggregating public Sri Lanka **DMC**, **NBRO**, **Department of Meteorology**, and **Irrigation Department** advisories with trilingual (`en` / `si` / `ta`) support.
+
+    > **Unofficial Feed & Life-Safety Disclaimer:** This API is an **unofficial automated extraction** from public Sri Lankan government PDF bulletins. It is **not** an official government alert channel and must **not** be used as the sole basis for life-safety or evacuation decisions. Always confirm active warnings directly with the Disaster Management Centre (DMC — 117), NBRO, Department of Meteorology, or Irrigation Department. Every alert includes `source_url` pointing to the original PDF, and `/v1/alerts/cap` emits `<status>Draft</status>`.
+
+    ## Access, CORS & Caching
+
+    - **Authentication:** None required — public read-only API (`GET`, `OPTIONS`).
+    - **CORS:** Wildcard origin (`Access-Control-Allow-Origin: *`), safe to call directly from browsers and mobile WebViews. Allowed request headers: `Content-Type`, `If-None-Match`; exposed response headers: `ETag`, `RateLimit`, `RateLimit-Policy`; preflight results cached for 24 hours.
+    - **Query parameters:** strict — undocumented parameter names are rejected with `400` instead of being silently ignored, so typos are visible and cache keys stay bounded.
+    - **Cache headers:**
+      - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=600, stale-while-revalidate=60`
+      - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)
+      - `/health`, error responses (`4xx` / `5xx`, including `429`): `Cache-Control: no-store`
+    - **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.
+
+    ## Error Codes & Response Format
+
+    All error responses use a uniform JSON envelope: `{ "detail": "Human-readable error reason" }`.
+
+    | Status | Meaning | Typical Causes |
+    | :--- | :--- | :--- |
+    | `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |
+    | `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |
+    | `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter, or an undocumented query parameter. |
+    | `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS divisions and marine zones. |
+    | `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |
+    | `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |
+    | `500` | **Internal Server Error** | Unexpected server or database error. |
+
+    ## Data Model & Domain Semantics
+
+    - **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).
+    - **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: "river_basin"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.
+    - **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.
+    - **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: "verified"` alerts are returned by default; pass `include_unverified=true` to inspect unverified rows.
+    - **Feed health (`meta.data_status`):** Every major response includes `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at` / `last_success_at` / `last_error`. If `data_status === "degraded"`, at least one upstream government portal recently failed to sync—surface a subtle partial-data notice in your UI.
+    - **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (with automatic English fallback). Canonical identifiers (`place`, `district`, `province`, `reason`, `native_level`) stay in English.
+
+    ## Usage Patterns
+
+    ### 1. Check active alerts for a user's GPS location
+    ```bash
+    curl "/v1/alerts/point?lat=6.9271&lon=79.8612&lang=si"
+    ```
+    Check `has_active_warning`, inspect `resolved_location` (returns DS Division + overlapping `river_basins` on land, or `admin_level: "marine_zone"` with `covering_zones` offshore), and render `alerts` sorted by severity.
+
+    ### 2. Poll efficiently with `ETag` and `/v1/events`
+    ```bash
+    # Save the ETag header from the first request, then revalidate:
+    curl -i -H 'If-None-Match: W/"a1b2c3d4e5f60718"' "/v1/alerts?severity=high"
+    # Or track incremental state changes (new / escalated / deescalated / cleared):
+    curl "/v1/events?limit=50"
+    ```
+
+    ### 3. Render a live hazard map (Leaflet / Mapbox / QGIS)
+    ```bash
+    curl "/v1/alerts/geojson?lang=en"
+    ```
+    Load directly as a GeoJSON `FeatureCollection`. Style polygons using `feature.properties.severity` and `feature.properties.native_level`, and link popups to `feature.properties.source_url`.
+
+    ### 4. Consume OASIS CAP 1.2 XML
+    ```bash
+    curl "/v1/alerts/cap?severity=high"
+    ```
+    Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks.
+
+    ## Security
+
+    For security architecture and private vulnerability reporting, see [SECURITY.md](https://github.com/janidu-chamod/weather-api/blob/main/SECURITY.md).
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    defaultEnvironment: Local
+    presets:
+      defaultEnvironment: Local
+    ignore:
+      - node_modules
+      - .git
+    openapi:
+      - sourceUrl: https://weather-api-nine-rho.vercel.app/openapi.json
+        groupBy: tags
+        authPlacement: request
+        requestNameSource: summary
+        lastSyncDate: 2026-12-10T07:10:58.983Z
+        specHash: 93784f1831b9b0d1127508d99b3a363d
+        autoCheck: false
+        autoCheckInterval: 5

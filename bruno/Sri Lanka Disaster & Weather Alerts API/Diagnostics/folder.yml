@@ -1,0 +1,10 @@
+info:
+  name: Diagnostics
+  type: folder
+
+request:
+  auth: inherit
+
+docs:
+  content: Feed scraper health, active documents, and audit rejection logs
+  type: text/markdown

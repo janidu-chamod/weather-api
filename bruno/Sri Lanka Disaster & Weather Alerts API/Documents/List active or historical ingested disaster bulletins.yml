@@ -1,0 +1,655 @@
+info:
+  name: List active or historical ingested disaster bulletins
+  type: http
+  seq: 1
+  tags:
+    - Documents
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/documents"
+  params:
+    - name: source_system
+      value: dmc_sitrep
+      type: query
+      disabled: true
+    - name: source_system
+      value: nbro_landslide
+      type: query
+      disabled: true
+    - name: source_system
+      value: meteo_advisory
+      type: query
+      disabled: true
+    - name: source_system
+      value: irrigation_hydrology
+      type: query
+      disabled: true
+    - name: source_system
+      value: irrigation_flood
+      type: query
+      disabled: true
+    - name: source_system
+      value: meteo_tsunami
+      type: query
+      disabled: true
+    - name: bulletin_type
+      value: sitrep
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: drought_sitrep
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: landslide_ew
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: general_forecast
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: heavy_rain_advisory
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: thunderstorm_advisory
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: marine_advisory
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: water_level_report
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: river_flood_warning
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: river_flood_withdrawal
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: tsunami_advisory
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
+      value: advisory
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: include_expired
+      value: "false"
+      type: query
+      description: Include alerts from expired bulletins (hidden by default).
+    - name: include_superseded
+      value: "false"
+      type: query
+      description: Include older bulletins superseded by newer issues.
+    - name: limit
+      value: "50"
+      type: query
+    - name: lang
+      value: en
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+    - name: lang
+      value: si
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Ingested bulletins with per-document alert counts
+    request:
+      url: "{{baseUrl}}/v1/documents"
+      method: GET
+      params:
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_superseded
+          value: "false"
+          type: query
+          description: Include older bulletins superseded by newer issues.
+        - name: limit
+          value: "50"
+          type: query
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "document_count": 6,
+            "documents": [
+              {
+                "id": 42,
+                "source_system": "nbro_landslide",
+                "bulletin_type": "landslide_ew",
+                "scope_key": null,
+                "source_url": "",
+                "issued_at": "",
+                "expires_at": "",
+                "is_superseded": false,
+                "alert_count": 12,
+                "high_severity_count": 4,
+                "headline_summary": "",
+                "headline_summary_si": "",
+                "headline_summary_ta": ""
+              }
+            ],
+            "meta": {
+              "data_status": "live",
+              "sources": {}
+            }
+          }
+  - name: 304 Response
+    description: Not Modified — `If-None-Match` matched the current response `ETag`.
+    request:
+      url: "{{baseUrl}}/v1/documents"
+      method: GET
+      params:
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_superseded
+          value: "false"
+          type: query
+          description: Include older bulletins superseded by newer issues.
+        - name: limit
+          value: "50"
+          type: query
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 304
+      statusText: Not Modified
+      body:
+        type: text
+        data: ""
+  - name: 400 Response
+    description: Invalid `source_system`, `lang`, or `limit` parameter.
+    request:
+      url: "{{baseUrl}}/v1/documents"
+      method: GET
+      params:
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_superseded
+          value: "false"
+          type: query
+          description: Include older bulletins superseded by newer issues.
+        - name: limit
+          value: "50"
+          type: query
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Query parameter 'limit' must be an integer between 1 and 200."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/documents"
+      method: GET
+      params:
+        - name: source_system
+          value: dmc_sitrep
+          type: query
+          disabled: true
+        - name: source_system
+          value: nbro_landslide
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_advisory
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_hydrology
+          type: query
+          disabled: true
+        - name: source_system
+          value: irrigation_flood
+          type: query
+          disabled: true
+        - name: source_system
+          value: meteo_tsunami
+          type: query
+          disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
+        - name: include_superseded
+          value: "false"
+          type: query
+          description: Include older bulletins superseded by newer issues.
+        - name: limit
+          value: "50"
+          type: query
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Returns ingested PDF bulletin records with source URLs, SLST timestamps, trilingual summaries, and per-document alert counts. Supports `ETag` / `If-None-Match` (`304`).

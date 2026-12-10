@@ -6,6 +6,7 @@ dist
 public
 public_vercel
 architecture
+bruno
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm

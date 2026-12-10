@@ -1,0 +1,246 @@
+info:
+  name: List all active high-severity warnings
+  type: http
+  seq: 3
+  tags:
+    - Alerts
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/alerts/all"
+  params:
+    - name: include_geo
+      value: "false"
+      type: query
+      description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+    - name: include_unverified
+      value: "false"
+      type: query
+      description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: lang
+      value: en
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+    - name: lang
+      value: si
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Active high-severity alerts
+    request:
+      url: "{{baseUrl}}/v1/alerts/all"
+      method: GET
+      params:
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "query": {
+              "type": "all",
+              "severity_filter": "high"
+            },
+            "alert_count": 14,
+            "alerts": [
+              {
+                "id": 1042,
+                "place": "Meegahakiula",
+                "admin_level": "ds_division",
+                "marine_zone": null,
+                "river_basin": null,
+                "ds_division": "Meegahakiula",
+                "district": "Badulla",
+                "province": "Uva",
+                "hazard": "landslide",
+                "hazard_label": "Landslide",
+                "severity": "high",
+                "severity_label": "High",
+                "native_level": "Level 2 (Amber)",
+                "reason": "Be ready to evacuate if rainfall continues.",
+                "metrics": {
+                  "affected_families": 42,
+                  "affected_persons": 168,
+                  "deaths": 0,
+                  "injured": 1,
+                  "missing": 0,
+                  "houses_fully_damaged": 2,
+                  "houses_partially_damaged": 11,
+                  "safety_centers": 1,
+                  "rainfall_mm": 124.5,
+                  "water_level_m": 5.4
+                },
+                "source_system": "nbro_landslide",
+                "bulletin_type": "landslide_ew",
+                "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
+                "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
+                "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
+                "verification_status": "verified",
+                "issued_at": "2026-12-07T12:00:00+05:30",
+                "expires_at": "2026-12-08T12:00:00+05:30",
+                "geometry": {}
+              }
+            ],
+            "meta": {
+              "data_status": "live",
+              "sources": {}
+            }
+          }
+  - name: 304 Response
+    description: Not Modified — `If-None-Match` matched the current response `ETag`.
+    request:
+      url: "{{baseUrl}}/v1/alerts/all"
+      method: GET
+      params:
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 304
+      statusText: Not Modified
+      body:
+        type: text
+        data: ""
+  - name: 400 Response
+    description: Invalid `lang` query parameter.
+    request:
+      url: "{{baseUrl}}/v1/alerts/all"
+      method: GET
+      params:
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Invalid 'lang' value 'fr'. Allowed values: en, si, ta."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/alerts/all"
+      method: GET
+      params:
+        - name: include_geo
+          value: "false"
+          type: query
+          description: Include GeoJSON Polygon/MultiPolygon `geometry` on each alert item.
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Convenience endpoint returning all active alerts where `severity = "high"`. Supports `ETag` / `If-None-Match` (`304`).

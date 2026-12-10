@@ -1,0 +1,10 @@
+info:
+  name: Summary & Events
+  type: folder
+
+request:
+  auth: inherit
+
+docs:
+  content: National impact KPIs, hazard breakdowns, and alert state transitions
+  type: text/markdown

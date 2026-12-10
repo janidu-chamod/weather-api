@@ -16,7 +16,10 @@
     "scrape:check": "tsx src/cli-scrape.ts --check",
     "db:migrate-to-turso": "tsx src/cli-migrate-turso.ts",
     "security:check": "node scripts/security-check.mjs",
-    "test": "node scripts/run-tests.mjs"
+    "test": "node scripts/run-tests.mjs",
+    "api:test": "cd \"bruno/Sri Lanka Disaster & Weather Alerts API\" && npx --yes @usebruno/cli@4.4.0 run --env Local",
+    "api:test:prod": "cd \"bruno/Sri Lanka Disaster & Weather Alerts API\" && npx --yes @usebruno/cli@4.4.0 run --env Production",
+    "api:test:smoke": "cd \"bruno/Sri Lanka Disaster & Weather Alerts API\" && npx --yes @usebruno/cli@4.4.0 run --env Local --tags Health"
   },
   "dependencies": {
     "@google/genai": "3.7.0",

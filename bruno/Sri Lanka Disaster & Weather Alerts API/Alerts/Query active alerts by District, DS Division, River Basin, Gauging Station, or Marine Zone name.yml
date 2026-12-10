@@ -1,0 +1,265 @@
+info:
+  name: Query active alerts by District, DS Division, River Basin, Gauging Station, or Marine Zone name
+  type: http
+  seq: 5
+  tags:
+    - Alerts
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/alerts/place?name=Kala Oya"
+  params:
+    - name: include_unverified
+      value: "false"
+      type: query
+      description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: lang
+      value: en
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+    - name: lang
+      value: si
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Matched place(s) (`resolved_location`, plus `resolved_locations` when multiple places match) and active alerts
+    request:
+      url: "{{baseUrl}}/v1/alerts/place"
+      method: GET
+      params:
+        - name: name
+          value: Kala Oya
+          type: query
+          description: District, DS Division, River Basin, Gauging Station/Reservoir, or Marine Zone name (minimum 2 characters; supports fuzzy matching and aliases such as `Badulla`, `Kala Oya`, `Deduru Oya`, `Moragaswewa`, `Colombo`).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "query": {
+              "type": "place",
+              "name": "Kala Oya"
+            },
+            "resolved_location": {
+              "name": "Badulla",
+              "admin_level": "district",
+              "p_code": "LK81",
+              "district": "Badulla",
+              "province": "Uva"
+            },
+            "resolved_locations": [
+              {
+                "name": "Badulla",
+                "admin_level": "district",
+                "p_code": "LK81",
+                "district": "Badulla",
+                "province": "Uva"
+              }
+            ],
+            "has_active_warning": true,
+            "alert_count": 3,
+            "alerts": [
+              {
+                "id": 1042,
+                "place": "Meegahakiula",
+                "admin_level": "ds_division",
+                "marine_zone": null,
+                "river_basin": null,
+                "ds_division": "Meegahakiula",
+                "district": "Badulla",
+                "province": "Uva",
+                "hazard": "landslide",
+                "hazard_label": "Landslide",
+                "severity": "high",
+                "severity_label": "High",
+                "native_level": "Level 2 (Amber)",
+                "reason": "Be ready to evacuate if rainfall continues.",
+                "metrics": {
+                  "affected_families": 42,
+                  "affected_persons": 168,
+                  "deaths": 0,
+                  "injured": 1,
+                  "missing": 0,
+                  "houses_fully_damaged": 2,
+                  "houses_partially_damaged": 11,
+                  "safety_centers": 1,
+                  "rainfall_mm": 124.5,
+                  "water_level_m": 5.4
+                },
+                "source_system": "nbro_landslide",
+                "bulletin_type": "landslide_ew",
+                "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
+                "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
+                "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
+                "verification_status": "verified",
+                "issued_at": "2026-12-07T12:00:00+05:30",
+                "expires_at": "2026-12-08T12:00:00+05:30",
+                "geometry": {}
+              }
+            ],
+            "meta": {
+              "data_status": "live",
+              "sources": {}
+            }
+          }
+  - name: 400 Response
+    description: Query parameter `name` is shorter than 2 characters or `lang` is invalid.
+    request:
+      url: "{{baseUrl}}/v1/alerts/place"
+      method: GET
+      params:
+        - name: name
+          value: Kala Oya
+          type: query
+          description: District, DS Division, River Basin, Gauging Station/Reservoir, or Marine Zone name (minimum 2 characters; supports fuzzy matching and aliases such as `Badulla`, `Kala Oya`, `Deduru Oya`, `Moragaswewa`, `Colombo`).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Query parameter 'name' must be at least 2 characters."
+          }
+  - name: 404 Response
+    description: No Sri Lankan District, DS Division, River Basin, or Marine Zone matched `name`.
+    request:
+      url: "{{baseUrl}}/v1/alerts/place"
+      method: GET
+      params:
+        - name: name
+          value: Kala Oya
+          type: query
+          description: District, DS Division, River Basin, Gauging Station/Reservoir, or Marine Zone name (minimum 2 characters; supports fuzzy matching and aliases such as `Badulla`, `Kala Oya`, `Deduru Oya`, `Moragaswewa`, `Colombo`).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 404
+      statusText: Not Found
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Could not match 'Atlantis' to a Sri Lankan District, DS Division, River Basin, or Marine Zone."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/alerts/place"
+      method: GET
+      params:
+        - name: name
+          value: Kala Oya
+          type: query
+          description: District, DS Division, River Basin, Gauging Station/Reservoir, or Marine Zone name (minimum 2 characters; supports fuzzy matching and aliases such as `Badulla`, `Kala Oya`, `Deduru Oya`, `Moragaswewa`, `Colombo`).
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Fuzzy lookup with Sri Lankan spelling aliases. Querying a **river basin** (e.g. `Kala Oya`, `Deduru Oya`, `Daduru Oya`, `Kelani Ganga`) returns basin-level alerts plus all active downstream DS-division river flood warnings and gauging-station water-level alerts in that basin and its sub-basins. Querying common **gauging stations or reservoirs** (e.g. `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolves to their host DS Division.

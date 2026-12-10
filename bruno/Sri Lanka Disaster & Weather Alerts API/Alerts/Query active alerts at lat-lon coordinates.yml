@@ -1,0 +1,334 @@
+info:
+  name: Query active alerts at lat/lon coordinates
+  type: http
+  seq: 4
+  tags:
+    - Alerts
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/alerts/point?lat=6.9271&lon=79.8612"
+  params:
+    - name: include_unverified
+      value: "false"
+      type: query
+      description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: lang
+      value: en
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+    - name: lang
+      value: si
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Resolved land DS division (with optional river basins) or offshore marine zone and matching active alerts
+    request:
+      url: "{{baseUrl}}/v1/alerts/point"
+      method: GET
+      params:
+        - name: lat
+          value: "6.9271"
+          type: query
+          description: "Latitude inside Sri Lanka land and maritime bounding box (`2.0–16.0`). Example: Colombo `6.9271`, Badulla `6.9934`."
+        - name: lon
+          value: "79.8612"
+          type: query
+          description: "Longitude inside Sri Lanka land and maritime bounding box (`70.0–92.0`). Example: Colombo `79.8612`, Badulla `81.0550`."
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "query": {
+              "type": "point",
+              "lat": 6.9271,
+              "lon": 79.8612
+            },
+            "resolved_location": {
+              "admin_level": "marine_zone",
+              "ds_division": "Colombo",
+              "ds_pcode": "LK1103",
+              "district": "Colombo",
+              "district_pcode": "LK11",
+              "province": "Western",
+              "province_pcode": "LK1",
+              "marine_zone": null,
+              "marine_pcode": null,
+              "p_code": null,
+              "river_basins": [
+                {
+                  "p_code": "LK-RIV-KELANI",
+                  "name": "Kelani Ganga"
+                }
+              ],
+              "covering_zones": [
+                {
+                  "p_code": "LK-RIV-KELANI",
+                  "name": "Kelani Ganga"
+                }
+              ]
+            },
+            "has_active_warning": true,
+            "alert_count": 2,
+            "alerts": [
+              {
+                "id": 1042,
+                "place": "Meegahakiula",
+                "admin_level": "ds_division",
+                "marine_zone": null,
+                "river_basin": null,
+                "ds_division": "Meegahakiula",
+                "district": "Badulla",
+                "province": "Uva",
+                "hazard": "landslide",
+                "hazard_label": "Landslide",
+                "severity": "high",
+                "severity_label": "High",
+                "native_level": "Level 2 (Amber)",
+                "reason": "Be ready to evacuate if rainfall continues.",
+                "metrics": {
+                  "affected_families": 42,
+                  "affected_persons": 168,
+                  "deaths": 0,
+                  "injured": 1,
+                  "missing": 0,
+                  "houses_fully_damaged": 2,
+                  "houses_partially_damaged": 11,
+                  "safety_centers": 1,
+                  "rainfall_mm": 124.5,
+                  "water_level_m": 5.4
+                },
+                "source_system": "nbro_landslide",
+                "bulletin_type": "landslide_ew",
+                "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
+                "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
+                "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
+                "verification_status": "verified",
+                "issued_at": "2026-12-07T12:00:00+05:30",
+                "expires_at": "2026-12-08T12:00:00+05:30",
+                "geometry": {}
+              }
+            ],
+            "meta": {
+              "data_status": "live",
+              "sources": {}
+            }
+          }
+  - name: 400 Response
+    description: Missing, non-numeric, or out-of-bounds coordinates, or invalid `lang`.
+    request:
+      url: "{{baseUrl}}/v1/alerts/point"
+      method: GET
+      params:
+        - name: lat
+          value: "6.9271"
+          type: query
+          description: "Latitude inside Sri Lanka land and maritime bounding box (`2.0–16.0`). Example: Colombo `6.9271`, Badulla `6.9934`."
+        - name: lon
+          value: "79.8612"
+          type: query
+          description: "Longitude inside Sri Lanka land and maritime bounding box (`70.0–92.0`). Example: Colombo `79.8612`, Badulla `81.0550`."
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Coordinates fall outside the Sri Lanka land and maritime bounding box (lat 2.0–16.0, lon 70.0–92.0)."
+          }
+  - name: 404 Response
+    description: Point is inside the bounding box but outside all Sri Lanka land and marine zone polygons.
+    request:
+      url: "{{baseUrl}}/v1/alerts/point"
+      method: GET
+      params:
+        - name: lat
+          value: "6.9271"
+          type: query
+          description: "Latitude inside Sri Lanka land and maritime bounding box (`2.0–16.0`). Example: Colombo `6.9271`, Badulla `6.9934`."
+        - name: lon
+          value: "79.8612"
+          type: query
+          description: "Longitude inside Sri Lanka land and maritime bounding box (`70.0–92.0`). Example: Colombo `79.8612`, Badulla `81.0550`."
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 404
+      statusText: Not Found
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Point is outside Sri Lanka land and marine zone boundaries."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/alerts/point"
+      method: GET
+      params:
+        - name: lat
+          value: "6.9271"
+          type: query
+          description: "Latitude inside Sri Lanka land and maritime bounding box (`2.0–16.0`). Example: Colombo `6.9271`, Badulla `6.9934`."
+        - name: lon
+          value: "79.8612"
+          type: query
+          description: "Longitude inside Sri Lanka land and maritime bounding box (`70.0–92.0`). Example: Colombo `79.8612`, Badulla `81.0550`."
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+  - name: 503 Response
+    description: Spatial boundary index has not finished initializing.
+    request:
+      url: "{{baseUrl}}/v1/alerts/point"
+      method: GET
+      params:
+        - name: lat
+          value: "6.9271"
+          type: query
+          description: "Latitude inside Sri Lanka land and maritime bounding box (`2.0–16.0`). Example: Colombo `6.9271`, Badulla `6.9934`."
+        - name: lon
+          value: "79.8612"
+          type: query
+          description: "Longitude inside Sri Lanka land and maritime bounding box (`70.0–92.0`). Example: Colombo `79.8612`, Badulla `81.0550`."
+        - name: include_unverified
+          value: "false"
+          type: query
+          description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil). Falls back to English when a localized summary is unavailable; canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+    response:
+      status: 503
+      statusText: Service Unavailable
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Spatial index not initialized."
+          }
+
+docs: Performs point-in-polygon resolution across Sri Lanka DS Divisions, overlapping River Basins, and coastal/offshore Marine Zones (with tight shoreline GPS snapping for coastal points) and returns all active warnings covering that coordinate.

@@ -1,0 +1,10 @@
+info:
+  name: Alerts
+  type: folder
+
+request:
+  auth: inherit
+
+docs:
+  content: Spatial point-in-polygon, place/province lookup, filtered lists, GeoJSON, and CAP 1.2 XML feeds
+  type: text/markdown

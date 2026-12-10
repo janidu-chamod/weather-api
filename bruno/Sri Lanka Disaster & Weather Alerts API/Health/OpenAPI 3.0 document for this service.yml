@@ -1,0 +1,46 @@
+info:
+  name: OpenAPI 3.0 document for this service
+  type: http
+  seq: 2
+  tags:
+    - Health
+
+http:
+  method: GET
+  url: "{{baseUrl}}/openapi.json"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.openapi
+      operator: isString
+    - expression: res.body.info.title
+      operator: isString
+
+examples:
+  - name: 200 Response
+    description: OpenAPI 3.0.3 document
+    request:
+      url: "{{baseUrl}}/openapi.json"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: "{}"
+
+docs: Returns this specification. Accepts no query parameters; undocumented names are rejected with `400` like every other endpoint.

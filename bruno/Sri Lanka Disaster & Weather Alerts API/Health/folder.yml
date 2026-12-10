@@ -1,0 +1,10 @@
+info:
+  name: Health
+  type: folder
+
+request:
+  auth: inherit
+
+docs:
+  content: Service liveness and dataset counters
+  type: text/markdown

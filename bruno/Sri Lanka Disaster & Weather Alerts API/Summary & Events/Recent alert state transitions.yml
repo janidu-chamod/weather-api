@@ -1,0 +1,87 @@
+info:
+  name: Recent alert state transitions
+  type: http
+  seq: 2
+  tags:
+    - Summary & Events
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/events"
+  params:
+    - name: limit
+      value: "50"
+      type: query
+      description: Number of recent events to return (`1–200`, clamped automatically).
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Recent alert state transition events
+    request:
+      url: "{{baseUrl}}/v1/events"
+      method: GET
+      params:
+        - name: limit
+          value: "50"
+          type: query
+          description: Number of recent events to return (`1–200`, clamped automatically).
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "event_count": 12,
+            "events": [
+              {
+                "id": 105,
+                "document_id": 42,
+                "source_system": "dmc_sitrep",
+                "bulletin_type": "",
+                "event_type": "new",
+                "admin_level": "province",
+                "p_code": "LK8103",
+                "place_name": "Meegahakiula",
+                "hazard": "flood",
+                "previous_severity": "",
+                "new_severity": "",
+                "created_at": ""
+              }
+            ]
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/events"
+      method: GET
+      params:
+        - name: limit
+          value: "50"
+          type: query
+          description: Number of recent events to return (`1–200`, clamped automatically).
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Returns the latest alert lifecycle transitions (`new`, `escalated`, `deescalated`, `cleared`) ordered newest-first. Ideal for polling bots and notification services.
