@@ -1237,6 +1237,60 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   },
                 },
               },
+              unverified_alerts_count: {
+                type: "integer",
+                example: 0,
+                description: "Active (non-superseded, non-expired) alerts flagged with non-verified snippet status.",
+              },
+              unverified_alerts_total: {
+                type: "integer",
+                example: 0,
+                description: "Total unverified alerts stored across all active and historical documents.",
+              },
+              unverified_alerts_recent: {
+                type: "array",
+                description: "Up to 20 most recent active unverified alerts (hidden from default /v1/alerts unless include_unverified=true).",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "integer" },
+                    document_id: { type: "integer" },
+                    source_system: { type: "string", enum: sourceEnum },
+                    bulletin_type: { type: "string" },
+                    place: { type: "string" },
+                    admin_level: { type: "string", enum: adminLevelEnum },
+                    hazard: { type: "string", enum: hazardEnum },
+                    severity: { type: "string", enum: ["high", "low"] },
+                    verification_status: { type: "string", example: "unverified_snippet" },
+                    source_snippet: { type: "string", nullable: true },
+                    issued_at: { type: "string", format: "date-time" },
+                  },
+                },
+              },
+              failed_urls_count: {
+                type: "integer",
+                example: 0,
+                description: "Total PDF URLs currently tracked in failed_urls (download, parse, or quality-guard failures).",
+              },
+              failed_urls_backoff_count: {
+                type: "integer",
+                example: 0,
+                description: "Number of failed URLs currently suppressed in exponential retry backoff.",
+              },
+              failed_urls_recent: {
+                type: "array",
+                description: "Up to 20 most recently scheduled failed PDF URLs with attempt counts and last error.",
+                items: {
+                  type: "object",
+                  properties: {
+                    url: { type: "string" },
+                    attempts: { type: "integer" },
+                    last_error: { type: "string", nullable: true },
+                    next_retry_at: { type: "string", format: "date-time" },
+                    in_backoff: { type: "boolean" },
+                  },
+                },
+              },
             },
           },
           AlertEventItem: {
@@ -1758,11 +1812,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Diagnostics"],
             summary: "Feed scraper health, database backend & audit rejection diagnostics",
             description:
-              "Operational telemetry showing per-source sync health, database backend, active documents, and recently rejected extraction rows. Supports `ETag` / `If-None-Match` (`304`).",
+              "Operational telemetry showing per-source sync health, database backend, active documents, recently rejected extraction rows, active unverified alerts, and failed PDF URLs in retry backoff. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [langParam],
             responses: {
               "200": {
-                description: "Source status metadata, database backend, active documents, and recent audit rejections",
+                description:
+                  "Source status metadata, database backend, active documents, audit rejections, unverified alerts, and failed URLs",
                 headers: etagHeaders,
                 content: { "application/json": { schema: { $ref: "#/components/schemas/StatusResponse" } } },
               },
@@ -3122,11 +3177,22 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
-    const [rawActiveDocs, activeRejected, meta, auditRejectedTotal] = await Promise.all([
+    const [
+      rawActiveDocs,
+      activeRejected,
+      meta,
+      auditRejectedTotal,
+      activeUnverified,
+      unverifiedAlertsTotal,
+      failedUrls,
+    ] = await Promise.all([
       store.getActiveDocuments(false),
       store.getActiveAuditRejected(false),
       store.getMeta(),
       store.getAuditRejectedCount(),
+      store.getActiveUnverifiedAlerts(false),
+      store.getUnverifiedAlertCount(),
+      store.getFailedUrlsStatus(),
     ]);
     const activeDocs = rawActiveDocs.map((d) => {
       const headlines = resolveLocalizedHeadline(d, lang);
@@ -3152,6 +3218,29 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       rejection_reason: r.rejection_reason,
     }));
 
+    const unverifiedRecent = activeUnverified.slice(0, 20).map((u) => ({
+      id: u.id,
+      document_id: u.document_id,
+      source_system: u.source_system,
+      bulletin_type: u.bulletin_type,
+      place: u.place,
+      admin_level: u.admin_level,
+      hazard: u.hazard,
+      severity: u.severity,
+      verification_status: u.verification_status,
+      source_snippet: u.source_snippet ? u.source_snippet.slice(0, 240) : null,
+      issued_at: toIsoSlst(u.issued_at) ?? u.issued_at,
+    }));
+
+    const failedInBackoffCount = failedUrls.filter((f) => f.in_backoff).length;
+    const failedRecent = failedUrls.slice(0, 20).map((f) => ({
+      url: f.url,
+      attempts: f.attempts,
+      last_error: f.last_error ?? null,
+      next_retry_at: toIsoSlst(f.next_retry_at) ?? f.next_retry_at,
+      in_backoff: f.in_backoff,
+    }));
+
     return sendJsonWithEtag(req, res, {
       meta: {
         ...meta,
@@ -3161,6 +3250,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       audit_rejected_count: activeRejected.length,
       audit_rejected_total: auditRejectedTotal,
       audit_rejected_recent: rejectedRecent,
+      unverified_alerts_count: activeUnverified.length,
+      unverified_alerts_total: unverifiedAlertsTotal,
+      unverified_alerts_recent: unverifiedRecent,
+      failed_urls_count: failedUrls.length,
+      failed_urls_backoff_count: failedInBackoffCount,
+      failed_urls_recent: failedRecent,
     });
   });
 

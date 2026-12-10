@@ -61,6 +61,20 @@ export interface ActiveAlertSnapshotEntry {
   severity: "high" | "low";
 }
 
+export interface ActiveUnverifiedAlertRecord {
+  id: number;
+  document_id: number;
+  source_system: string;
+  bulletin_type: string;
+  place: string;
+  admin_level: string;
+  hazard: string;
+  severity: "high" | "low";
+  verification_status: string;
+  source_snippet: string | null;
+  issued_at: string;
+}
+
 export const DEFAULT_ALERT_TTL_HOURS = 48;
 export const DEFAULT_HYDROLOGY_TTL_HOURS = 12;
 export const DEFAULT_REMOTE_READ_CACHE_TTL_MS = 30_000;
@@ -905,6 +919,25 @@ export class DisasterStore {
     return rowsToObjects<FailedUrlRecord>(rs);
   }
 
+  async getFailedUrlsStatus(
+    nowMs?: number
+  ): Promise<Array<FailedUrlRecord & { in_backoff: boolean }>> {
+    const rows = await this.cachedRead("failed_urls_status", async () => {
+      const rs = await this.exec(
+        "SELECT url, attempts, last_error, next_retry_at FROM failed_urls ORDER BY next_retry_at DESC, attempts DESC, url ASC"
+      );
+      return rowsToObjects<FailedUrlRecord>(rs);
+    });
+    const effectiveNow = nowMs ?? Date.now();
+    return rows.map((row) => {
+      const retryMs = parseUtcTimestampMs(row.next_retry_at);
+      return {
+        ...row,
+        in_backoff: Number.isFinite(retryMs) && retryMs > effectiveNow,
+      };
+    });
+  }
+
   async isUrlInBackoff(sourceUrl: string, nowMs = Date.now()): Promise<boolean> {
     const rs = await this.exec("SELECT next_retry_at FROM failed_urls WHERE url = ? LIMIT 1", [sourceUrl]);
     const row = rowsToObjects<{ next_retry_at: string }>(rs)[0];
@@ -1002,6 +1035,16 @@ export class DisasterStore {
     });
   }
 
+  async getUnverifiedAlertCount(): Promise<number> {
+    return this.cachedRead("count:unverified_alerts", async () => {
+      const rs = await this.exec(
+        "SELECT COUNT(*) AS cnt FROM alerts WHERE verification_status != 'verified'"
+      );
+      const row = rowsToObjects<{ cnt: number }>(rs)[0];
+      return Number(row?.cnt ?? 0);
+    });
+  }
+
   async getActiveDocuments(includeExpired = false, nowMs?: number): Promise<DocumentRecord[]> {
     const effectiveNow = nowMs ?? Date.now();
     const rows = await this.cachedRead("active_docs_raw", async () => {
@@ -1025,6 +1068,8 @@ export class DisasterStore {
           (SELECT COALESCE(MAX(id), 0) FROM alerts) AS alert_max,
           (SELECT COALESCE(MAX(id), 0) FROM alert_events) AS evt_max,
           (SELECT COUNT(*) FROM audit_rejected) AS rej_cnt,
+          (SELECT COUNT(*) FROM failed_urls) AS failed_cnt,
+          (SELECT COALESCE(MAX(next_retry_at), '') FROM failed_urls) AS failed_ts,
           (SELECT COALESCE(MAX(last_checked_at), '') FROM system_status) AS status_ts
       `
       );
@@ -1038,6 +1083,8 @@ export class DisasterStore {
         row.alert_max,
         row.evt_max,
         row.rej_cnt,
+        row.failed_cnt,
+        row.failed_ts,
         row.status_ts,
       ].join(":");
     });
@@ -1185,6 +1232,85 @@ export class DisasterStore {
       if (!isDocActive(plain, includeExpired, effectiveNow)) continue;
       const { expires_at: _exp, is_superseded: _sup, ...rest } = plain;
       active.push(rest);
+    }
+    return active;
+  }
+
+  async getActiveUnverifiedAlerts(
+    includeExpired = false,
+    nowMs?: number
+  ): Promise<ActiveUnverifiedAlertRecord[]> {
+    const rows = await this.cachedRead("active_unverified_alerts_raw", async () => {
+      const rs = await this.exec(
+        `
+        SELECT
+          a.id,
+          a.document_id,
+          a.source_system,
+          COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
+          a.admin_level,
+          a.province_name,
+          a.district_name,
+          a.ds_name,
+          a.ds_pcode,
+          a.hazard,
+          a.severity,
+          a.verification_status,
+          a.source_snippet,
+          d.issued_at AS issued_at,
+          d.expires_at AS expires_at,
+          d.is_superseded AS is_superseded
+        FROM alerts a
+        INNER JOIN documents d ON d.id = a.document_id
+        WHERE d.is_superseded = 0 AND a.verification_status != 'verified'
+        ORDER BY a.id DESC
+      `
+      );
+      return rowsToObjects<{
+        id: number;
+        document_id: number;
+        source_system: string;
+        bulletin_type: string;
+        admin_level: string;
+        province_name: string;
+        district_name: string | null;
+        ds_name: string | null;
+        ds_pcode: string | null;
+        hazard: string;
+        severity: "high" | "low";
+        verification_status: string;
+        source_snippet: string | null;
+        issued_at: string;
+        expires_at: string | null;
+        is_superseded: number;
+      }>(rs);
+    });
+
+    const effectiveNow = nowMs ?? Date.now();
+    const active: ActiveUnverifiedAlertRecord[] = [];
+    for (const row of rows) {
+      if (!isDocActive(row, includeExpired, effectiveNow)) continue;
+      const place =
+        row.admin_level === "ds_division" ||
+        row.admin_level === "marine_zone" ||
+        row.admin_level === "river_basin"
+          ? row.ds_name || this.placesByPcode.get(row.ds_pcode || "")?.name_en || row.province_name
+          : row.admin_level === "district"
+            ? row.district_name || row.province_name
+            : row.province_name;
+      active.push({
+        id: row.id,
+        document_id: row.document_id,
+        source_system: row.source_system,
+        bulletin_type: row.bulletin_type,
+        place,
+        admin_level: row.admin_level,
+        hazard: row.hazard,
+        severity: row.severity,
+        verification_status: row.verification_status,
+        source_snippet: row.source_snippet,
+        issued_at: row.issued_at,
+      });
     }
     return active;
   }

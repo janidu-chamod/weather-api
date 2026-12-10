@@ -41,10 +41,14 @@ runtime:
       operator: isString
     - expression: res.body.active_documents
       operator: isArray
+    - expression: res.body.unverified_alerts_recent
+      operator: isArray
+    - expression: res.body.failed_urls_recent
+      operator: isArray
 
 examples:
   - name: 200 Response
-    description: Source status metadata, database backend, active documents, and recent audit rejections
+    description: Source status metadata, database backend, active documents, audit rejections, unverified alerts, and failed URLs
     request:
       url: "{{baseUrl}}/v1/status"
       method: GET
@@ -101,6 +105,34 @@ examples:
                 "raw_location_name": "",
                 "admin_level": "",
                 "rejection_reason": ""
+              }
+            ],
+            "unverified_alerts_count": 0,
+            "unverified_alerts_total": 0,
+            "unverified_alerts_recent": [
+              {
+                "id": 0,
+                "document_id": 0,
+                "source_system": "meteo_advisory",
+                "bulletin_type": "marine_advisory",
+                "place": "",
+                "admin_level": "marine_zone",
+                "hazard": "strong_wind",
+                "severity": "high",
+                "verification_status": "unverified_snippet",
+                "source_snippet": "",
+                "issued_at": ""
+              }
+            ],
+            "failed_urls_count": 0,
+            "failed_urls_backoff_count": 0,
+            "failed_urls_recent": [
+              {
+                "url": "",
+                "attempts": 1,
+                "last_error": "",
+                "next_retry_at": "",
+                "in_backoff": true
               }
             ]
           }
@@ -195,4 +227,4 @@ examples:
             "detail": "Internal server error."
           }
 
-docs: Operational telemetry showing per-source sync health, database backend, active documents, and recently rejected extraction rows. Supports `ETag` / `If-None-Match` (`304`).
+docs: Operational telemetry showing per-source sync health, database backend, active documents, recently rejected extraction rows, active unverified alerts, and failed PDF URLs in retry backoff. Supports `ETag` / `If-None-Match` (`304`).

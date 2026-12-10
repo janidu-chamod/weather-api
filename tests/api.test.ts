@@ -2350,6 +2350,212 @@ test("Security hardening round 2: fuzzy query limits, non-cacheable 429/errors, 
   }
 });
 
+test("/v1/status exposes active unverified alerts, failed URLs backoff diagnostics, ETag updates, and OpenAPI schema", async () => {
+  const store = await buildTestStore();
+  const now = Date.now();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const toUtcSql = (ms: number) => {
+    const d = new Date(ms);
+    return (
+      `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ` +
+      `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
+    );
+  };
+  const issuedNow = toUtcSql(now - 3600_000);
+  const expiresFuture = toUtcSql(now + 24 * 3600_000);
+  const expiresPast = toUtcSql(now - 3600_000);
+  const longSnippet = "Deep-sea cyclone warning ".repeat(20).trim();
+
+  await store.withWriteLock(async () => {
+    // 1. Active document with 1 unverified alert
+    const activeDoc = await store.insertDocument({
+      source_system: "meteo_advisory",
+      bulletin_type: "marine_advisory",
+      source_url: "https://www.dmc.gov.lk/active-marine.pdf",
+      content_hash: "active-marine-hash",
+      issued_at: issuedNow,
+      expires_at: expiresFuture,
+      headline_summary: "Active marine cyclone warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: activeDoc.id,
+      source_system: "meteo_advisory",
+      admin_level: "marine_zone",
+      province_pcode: "LK-MARINE",
+      province_name: "Sri Lanka Sea Areas",
+      district_pcode: null,
+      district_name: null,
+      ds_pcode: "LK-M00",
+      ds_name: "Sri Lanka Deep Sea",
+      hazard: "strong_wind",
+      severity: "high",
+      native_level: "Warning",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Deep sea warning",
+      source_snippet: longSnippet,
+      verification_status: "unverified_snippet",
+    });
+
+    // 2. Superseded document with 1 historical unverified alert (must count in total only)
+    const supersededDoc = await store.insertDocument({
+      source_system: "irrigation_flood",
+      bulletin_type: "river_flood_warning",
+      source_url: "https://www.dmc.gov.lk/superseded-flood.pdf",
+      content_hash: "superseded-flood-hash",
+      issued_at: issuedNow,
+      expires_at: expiresFuture,
+      is_superseded: 1,
+      headline_summary: "Old flood warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: supersededDoc.id,
+      source_system: "irrigation_flood",
+      admin_level: "ds_division",
+      province_pcode: "LK8",
+      province_name: "Uva",
+      district_pcode: "LK81",
+      district_name: "Badulla",
+      ds_pcode: "LK8103",
+      ds_name: "Meegahakiula",
+      hazard: "flood",
+      severity: "low",
+      native_level: "Minor Flood",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Old minor flood",
+      source_snippet: "Old flood snippet",
+      verification_status: "unverified_snippet",
+    });
+
+    // 3. Expired document with 1 historical unverified alert (must count in total only)
+    const expiredDoc = await store.insertDocument({
+      source_system: "nbro_landslide",
+      bulletin_type: "landslide_ew",
+      source_url: "https://www.dmc.gov.lk/expired-landslide.pdf",
+      content_hash: "expired-landslide-hash",
+      issued_at: toUtcSql(now - 72 * 3600_000),
+      expires_at: expiresPast,
+      headline_summary: "Expired landslide warning",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: expiredDoc.id,
+      source_system: "nbro_landslide",
+      admin_level: "district",
+      province_pcode: "LK8",
+      province_name: "Uva",
+      district_pcode: "LK81",
+      district_name: "Badulla",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "landslide",
+      severity: "high",
+      native_level: "Level 2",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Expired landslide",
+      source_snippet: "Expired landslide snippet",
+      verification_status: "unverified_snippet",
+    });
+
+    // 4. Two failed URLs: one actively in backoff (future), one past retry window
+    await store.recordFailedUrl(
+      "https://www.dmc.gov.lk/broken-quality-guard.pdf",
+      "Extraction quality guard: 0 valid alerts staged for landslide_ew",
+      now
+    );
+    await store.recordFailedUrl(
+      "https://www.dmc.gov.lk/past-retry.pdf",
+      "HTTP 503 fetching PDF",
+      now - 4 * 3600_000
+    );
+  });
+
+  await withServer(store, async (base) => {
+    const firstResp = await fetch(`${base}/v1/status`);
+    assert.equal(firstResp.status, 200);
+    const firstEtag = firstResp.headers.get("etag");
+    assert.ok(firstEtag, "/v1/status must return an ETag");
+    const data = await firstResp.json();
+
+    assert.equal(data.unverified_alerts_count, 1);
+    assert.equal(data.unverified_alerts_total, 3);
+    assert.equal(data.unverified_alerts_recent.length, 1);
+    assert.equal(data.unverified_alerts_recent[0].place, "Sri Lanka Deep Sea");
+    assert.equal(data.unverified_alerts_recent[0].bulletin_type, "marine_advisory");
+    assert.equal(data.unverified_alerts_recent[0].verification_status, "unverified_snippet");
+    assert.ok(data.unverified_alerts_recent[0].source_snippet.length <= 240);
+    assert.match(data.unverified_alerts_recent[0].issued_at, /\+05:30$/);
+
+    assert.equal(data.failed_urls_count, 2);
+    assert.equal(data.failed_urls_backoff_count, 1);
+    assert.equal(data.failed_urls_recent.length, 2);
+    assert.equal(data.failed_urls_recent[0].url, "https://www.dmc.gov.lk/broken-quality-guard.pdf");
+    assert.equal(data.failed_urls_recent[0].in_backoff, true);
+    assert.match(data.failed_urls_recent[0].next_retry_at, /\+05:30$/);
+    assert.equal(data.failed_urls_recent[1].url, "https://www.dmc.gov.lk/past-retry.pdf");
+    assert.equal(data.failed_urls_recent[1].in_backoff, false);
+
+    // Recording another failed URL must invalidate the /v1/status ETag
+    await store.withWriteLock(async () => {
+      await store.recordFailedUrl("https://www.dmc.gov.lk/new-failure.pdf", "Parse error", now + 60_000);
+    });
+    const secondResp = await fetch(`${base}/v1/status`, {
+      headers: { "If-None-Match": firstEtag },
+    });
+    assert.equal(secondResp.status, 200, "Failed URL mutation must invalidate ETag");
+    assert.notEqual(secondResp.headers.get("etag"), firstEtag);
+    const secondData = await secondResp.json();
+    assert.equal(secondData.failed_urls_count, 3);
+    assert.equal(secondData.failed_urls_backoff_count, 2);
+
+    // OpenAPI StatusResponse schema documents all new diagnostic fields
+    const spec = await fetch(`${base}/openapi.json`).then((r) => r.json());
+    const statusProps = spec.components.schemas.StatusResponse.properties;
+    for (const key of [
+      "unverified_alerts_count",
+      "unverified_alerts_total",
+      "unverified_alerts_recent",
+      "failed_urls_count",
+      "failed_urls_backoff_count",
+      "failed_urls_recent",
+    ]) {
+      assert.ok(key in statusProps, `StatusResponse schema missing ${key}`);
+    }
+  });
+});
+
+
 
 
 
