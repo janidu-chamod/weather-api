@@ -1,6 +1,7 @@
 const state = {
   lang: "en",
   includeExpired: false,
+  includeSitrep: false,
   hazard: "",
   severity: "",
   viewMode: "cards",
@@ -8,7 +9,7 @@ const state = {
   selectedLocationLabel: null,
   selectedQuery: null,
   selectionRequestSeq: 0,
-  currentApiPath: "/v1/alerts?lang=en",
+  currentApiPath: "/v1/alerts?lang=en&include_sitrep=false",
   lastPayload: null,
   map: null,
   geoLayer: null,
@@ -66,7 +67,26 @@ const ADMIN_Z_ORDER = {
   ds_division: 4,
 };
 
+function isSitrepAlert(alert) {
+  return (
+    alert?.alert_kind === "situation_report" ||
+    alert?.source_system === "dmc_sitrep" ||
+    alert?.bulletin_type === "sitrep" ||
+    alert?.bulletin_type === "drought_sitrep"
+  );
+}
+
 function classifyAlertTier(alert) {
+  if (isSitrepAlert(alert)) {
+    return {
+      rank: 3,
+      label: "SitRep",
+      textClass: "text-indigo-400",
+      stroke: "#6366f1",
+      fillOpacity: 0.22,
+    };
+  }
+
   const native = String(alert?.native_level || "").toLowerCase();
   const sev = String(alert?.severity || "").toLowerCase();
 
@@ -86,7 +106,7 @@ function classifyAlertTier(alert) {
     };
   }
 
-  // All other high-severity alerts (NBRO Level 3 Red, Marine Warning, Heavy Falls >100mm, Flood Warnings, SitRep High) render Red
+  // All other high-severity alerts (NBRO Level 3 Red, Marine Warning, Heavy Falls >100mm, Flood Warnings) render Red
   if (
     sev === "high" ||
     native.includes("level 3") ||
@@ -274,7 +294,7 @@ function initMap() {
       return {
         color: tier.stroke,
         weight: isProvince ? 1.5 : tier.rank === 0 ? 2 : 1.5,
-        dashArray: isProvince ? "5 4" : undefined,
+        dashArray: isProvince || tier.rank === 3 ? "5 4" : undefined,
         fillOpacity: isProvince ? 0.12 : tier.fillOpacity,
       };
     },
@@ -375,9 +395,15 @@ function renderAlerts(alerts, selectionLabel = null, hiddenByFilterCount = 0) {
       : "";
 
   if (!sorted.length) {
+    const sitrepHintHtml = !state.includeSitrep
+      ? `<button type="button" data-action="enable-sitrep" class="mt-2 inline-block font-mono text-[11px] font-semibold text-indigo-400 underline underline-offset-2 hover:text-indigo-300">Show cumulative DMC Situation Reports</button>`
+      : "";
     listEl.innerHTML =
       filterHintHtml +
-      '<div class="col-span-full rounded-lg border border-white/[0.08] bg-[#0c0c0f] p-4 text-xs text-zinc-400">No active alerts match the current filter or selected location.</div>';
+      `<div class="col-span-full rounded-lg border border-white/[0.08] bg-[#0c0c0f] p-4 text-xs text-zinc-400">
+        <div>No active alerts match the current filter or selected location.</div>
+        ${sitrepHintHtml}
+      </div>`;
     return;
   }
 
@@ -424,18 +450,26 @@ function renderAlerts(alerts, selectionLabel = null, hiddenByFilterCount = 0) {
 
 async function loadSummaryAndStatus() {
   const langParam = encodeURIComponent(state.lang);
+  const sitrepParam = state.includeSitrep ? "true" : "false";
   const [summary, status, events] = await Promise.all([
-    fetchJson(`/v1/summary?lang=${langParam}`),
+    fetchJson(`/v1/summary?lang=${langParam}&include_sitrep=${sitrepParam}`),
     fetchJson(`/v1/status?lang=${langParam}`),
     fetchJson("/v1/events?limit=30"),
   ]);
 
   document.getElementById("kpiTotalAlerts").textContent = String(summary.total_alerts ?? 0);
   document.getElementById("kpiHighAlerts").textContent = String(summary.high_severity_count ?? 0);
-  document.getElementById("kpiFamilies").textContent = String(summary.totals?.affected_families ?? 0);
-  document.getElementById("kpiHouses").textContent = String(
-    (summary.totals?.houses_fully_damaged ?? 0) + (summary.totals?.houses_partially_damaged ?? 0)
-  );
+  const famCount = state.includeSitrep
+    ? summary.totals?.affected_families ?? 0
+    : (summary.totals?.affected_families ?? 0) + (summary.sitrep_totals?.affected_families ?? 0);
+  const housesCount = state.includeSitrep
+    ? (summary.totals?.houses_fully_damaged ?? 0) + (summary.totals?.houses_partially_damaged ?? 0)
+    : (summary.totals?.houses_fully_damaged ?? 0) +
+      (summary.totals?.houses_partially_damaged ?? 0) +
+      (summary.sitrep_totals?.houses_fully_damaged ?? 0) +
+      (summary.sitrep_totals?.houses_partially_damaged ?? 0);
+  document.getElementById("kpiFamilies").textContent = String(famCount);
+  document.getElementById("kpiHouses").textContent = String(housesCount);
 
   const sources = status.meta?.sources || {};
   const entries = Object.entries(sources);
@@ -505,7 +539,10 @@ async function loadSummaryAndStatus() {
 }
 
 async function refreshMapAndAlerts() {
-  const params = new URLSearchParams({ lang: state.lang });
+  const params = new URLSearchParams({
+    lang: state.lang,
+    include_sitrep: state.includeSitrep ? "true" : "false",
+  });
   if (state.includeExpired) params.set("include_expired", "true");
   if (state.hazard) params.set("hazard", state.hazard);
   if (state.severity) params.set("severity", state.severity);
@@ -531,7 +568,7 @@ async function refreshMapAndAlerts() {
 async function queryPoint(lat, lon) {
   const reqSeq = ++state.selectionRequestSeq;
   const banner = document.getElementById("mapBanner");
-  const reqPath = `/v1/alerts/point?lat=${lat}&lon=${lon}&lang=${encodeURIComponent(state.lang)}`;
+  const reqPath = `/v1/alerts/point?lat=${lat}&lon=${lon}&lang=${encodeURIComponent(state.lang)}&include_sitrep=${state.includeSitrep ? "true" : "false"}`;
   try {
     const data = await fetchJson(reqPath);
     if (reqSeq !== state.selectionRequestSeq) return;
@@ -597,13 +634,14 @@ async function selectPlace(place) {
   try {
     let reqPath;
     let data;
+    const sitrepParam = state.includeSitrep ? "true" : "false";
     if (place.admin_level === "province") {
-      reqPath = `/v1/alerts/province?name=${encodeURIComponent(place.name)}&lang=${encodeURIComponent(state.lang)}`;
+      reqPath = `/v1/alerts/province?name=${encodeURIComponent(place.name)}&lang=${encodeURIComponent(state.lang)}&include_sitrep=${sitrepParam}`;
       data = await fetchJson(reqPath);
       if (reqSeq !== state.selectionRequestSeq) return;
       state.selectedLocationLabel = `${data.resolved_province.name} Province`;
     } else {
-      reqPath = `/v1/alerts/place?name=${encodeURIComponent(place.name)}&lang=${encodeURIComponent(state.lang)}`;
+      reqPath = `/v1/alerts/place?name=${encodeURIComponent(place.name)}&lang=${encodeURIComponent(state.lang)}&include_sitrep=${sitrepParam}`;
       data = await fetchJson(reqPath);
       if (reqSeq !== state.selectionRequestSeq) return;
       state.selectedLocationLabel = `${data.resolved_location.name} (${String(data.resolved_location.admin_level).replace(/_/g, " ")})`;
@@ -725,18 +763,43 @@ function bindEvents() {
     resetSelectionAndRefreshAlerts();
   });
 
+  const syncSitrepLegend = () => {
+    const legendItem = document.getElementById("sitrepLegendItem");
+    if (!legendItem) return;
+    legendItem.classList.toggle("hidden", !state.includeSitrep);
+    legendItem.classList.toggle("inline-flex", state.includeSitrep);
+  };
+
   document.getElementById("includeExpiredToggle").addEventListener("change", (e) => {
     state.includeExpired = e.target.checked;
     resetSelectionAndRefreshAlerts();
+  });
+
+  document.getElementById("includeSitrepToggle").addEventListener("change", async (e) => {
+    state.includeSitrep = e.target.checked;
+    syncSitrepLegend();
+    try {
+      await Promise.all([
+        loadSummaryAndStatus(),
+        refreshMapAndAlerts(),
+        state.selectedQuery ? reloadSelectedQuery() : Promise.resolve(),
+      ]);
+    } catch (err) {
+      document.getElementById("mapBanner").textContent = `Failed to toggle SitRep layer: ${err.message}`;
+    }
   });
 
   document.getElementById("resetViewBtn").addEventListener("click", () => {
     state.hazard = "";
     state.severity = "";
     state.includeExpired = false;
+    state.includeSitrep = false;
     updateHazardButtons("");
     document.getElementById("severityFilter").value = "";
     document.getElementById("includeExpiredToggle").checked = false;
+    document.getElementById("includeSitrepToggle").checked = false;
+    syncSitrepLegend();
+    loadSummaryAndStatus().catch(() => {});
     clearSelectionAndReset(true);
   });
 
@@ -745,6 +808,23 @@ function bindEvents() {
   });
 
   document.getElementById("alertsList").addEventListener("click", async (e) => {
+    const sitrepBtn = e.target.closest("[data-action='enable-sitrep']");
+    if (sitrepBtn) {
+      state.includeSitrep = true;
+      document.getElementById("includeSitrepToggle").checked = true;
+      syncSitrepLegend();
+      try {
+        await Promise.all([
+          loadSummaryAndStatus(),
+          refreshMapAndAlerts(),
+          state.selectedQuery ? reloadSelectedQuery() : Promise.resolve(),
+        ]);
+      } catch (err) {
+        document.getElementById("mapBanner").textContent = `Failed to load SitRep layer: ${err.message}`;
+      }
+      return;
+    }
+
     const btn = e.target.closest("[data-action='clear-filters']");
     if (!btn) return;
     state.hazard = "";

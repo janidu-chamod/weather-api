@@ -16,7 +16,8 @@ import {
   sanitizeLocalizedHeadline,
   SUBBASIN_PARENT_BASINS,
 } from "./places.js";
-import { DisasterStore, extractAlertBasinSlugs, toIsoSlst } from "./store.js";
+import { parseSitrepDistrictTotalSnippet } from "./sitrep.js";
+import { DisasterStore, extractAlertBasinSlugs, getAlertKind, toIsoSlst } from "./store.js";
 import {
   SourceSystemSchema,
   type Lang,
@@ -178,6 +179,13 @@ function parseBool(raw: unknown): boolean {
   if (typeof raw === "boolean") return raw;
   if (typeof raw !== "string") return false;
   return ["1", "true", "yes", "on"].includes(raw.trim().toLowerCase());
+}
+
+function parseBoolDefaultTrue(raw: unknown): boolean {
+  if (raw === undefined || raw === null || raw === "") return true;
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw !== "string") return true;
+  return !["0", "false", "no", "off"].includes(raw.trim().toLowerCase());
 }
 
 function xmlEscape(val: unknown): string {
@@ -393,6 +401,7 @@ export const ROUTE_QUERY_PARAMS: Record<string, readonly string[]> = {
     "hazard",
     "include_expired",
     "include_geo",
+    "include_sitrep",
     "include_unverified",
     "lang",
     "limit",
@@ -404,21 +413,22 @@ export const ROUTE_QUERY_PARAMS: Record<string, readonly string[]> = {
     "source_system",
     "verification_status",
   ],
-  "/v1/alerts/all": ["include_geo", "include_unverified", "lang"],
-  "/v1/alerts/cap": ["hazard", "include_unverified", "severity", "source_system"],
+  "/v1/alerts/all": ["include_geo", "include_sitrep", "include_unverified", "lang"],
+  "/v1/alerts/cap": ["hazard", "include_sitrep", "include_unverified", "severity", "source_system"],
   "/v1/alerts/geojson": [
     "admin_level",
     "bulletin_type",
     "hazard",
     "include_expired",
+    "include_sitrep",
     "include_unverified",
     "lang",
     "severity",
     "source_system",
   ],
-  "/v1/alerts/place": ["include_unverified", "lang", "name"],
-  "/v1/alerts/point": ["include_unverified", "lang", "lat", "lon"],
-  "/v1/alerts/province": ["include_geo", "include_unverified", "lang", "name"],
+  "/v1/alerts/place": ["include_sitrep", "include_unverified", "lang", "name"],
+  "/v1/alerts/point": ["include_sitrep", "include_unverified", "lang", "lat", "lon"],
+  "/v1/alerts/province": ["include_geo", "include_sitrep", "include_unverified", "lang", "name"],
   "/v1/alerts/{id}": ["include_geo", "lang"],
   "/v1/documents": [
     "bulletin_type",
@@ -431,8 +441,9 @@ export const ROUTE_QUERY_PARAMS: Record<string, readonly string[]> = {
   "/v1/events": ["limit"],
   "/v1/places/search": ["level", "limit", "q"],
   "/v1/places/{p_code}/geometry": [],
+  "/v1/situation-report": ["district", "include_expired", "lang", "province"],
   "/v1/status": ["lang"],
-  "/v1/summary": ["include_unverified", "lang"],
+  "/v1/summary": ["include_sitrep", "include_unverified", "lang"],
 };
 
 const ROUTE_QUERY_PATTERNS: ReadonlyArray<{ pattern: RegExp; params: readonly string[] }> = Object.entries(
@@ -654,6 +665,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       schema: { type: "boolean", default: false },
       description:
         "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default.",
+    };
+    const includeSitrepParam = {
+      name: "include_sitrep",
+      in: "query",
+      schema: { type: "boolean", default: true },
+      description:
+        "Include cumulative DMC Situation Report district entries (`alert_kind: situation_report`). Defaults to `true` for API backward compatibility; pass `false` to focus strictly on live early warnings.",
     };
     const hazardEnum = [
       "flood",
@@ -886,6 +904,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: `Document classification (${bulletinTypeEnum.map((b) => `\`${b}\``).join(", ")}, or \`general\`).`,
                 example: "landslide_ew",
               },
+              alert_kind: {
+                type: "string",
+                enum: ["early_warning", "situation_report"],
+                description:
+                  "`early_warning` for active forecasts/warnings or `situation_report` for cumulative DMC Situation Report impact summaries.",
+                example: "early_warning",
+              },
               headline_summary: {
                 type: "string",
                 nullable: true,
@@ -968,6 +993,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   since: { type: "string", format: "date-time", nullable: true },
                   verification_status: { type: "string", nullable: true },
                   include_expired: { type: "boolean", example: false },
+                  include_sitrep: { type: "boolean", example: true },
                   include_unverified: { type: "boolean", example: false },
                   limit: { type: "integer", nullable: true, example: 20 },
                   offset: { type: "integer", example: 0 },
@@ -1056,6 +1082,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 },
               },
               has_active_warning: { type: "boolean", example: true },
+              has_live_warning: { type: "boolean", example: true },
+              has_situation_report: { type: "boolean", example: false },
               alert_count: { type: "integer", example: 2 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
@@ -1078,6 +1106,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 items: { $ref: "#/components/schemas/ResolvedPlaceSummary" },
               },
               has_active_warning: { type: "boolean", example: true },
+              has_live_warning: { type: "boolean", example: true },
+              has_situation_report: { type: "boolean", example: false },
               alert_count: { type: "integer", example: 3 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
@@ -1101,6 +1131,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 },
               },
               has_active_warning: { type: "boolean", example: true },
+              has_live_warning: { type: "boolean", example: true },
+              has_situation_report: { type: "boolean", example: false },
               alert_count: { type: "integer", example: 8 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
@@ -1226,6 +1258,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   safety_centers: { type: "integer", example: 1 },
                 },
               },
+              sitrep_totals: {
+                type: "object",
+                description: "Active DMC Situation Report cumulative impact totals (always reported regardless of `include_sitrep`).",
+                properties: {
+                  district_count: { type: "integer", example: 23 },
+                  affected_families: { type: "integer", example: 37371 },
+                  affected_persons: { type: "integer", example: 127080 },
+                  deaths: { type: "integer", example: 12 },
+                  injured: { type: "integer", example: 18 },
+                  missing: { type: "integer", example: 1 },
+                  houses_fully_damaged: { type: "integer", example: 42 },
+                  houses_partially_damaged: { type: "integer", example: 1205 },
+                  safety_centers: { type: "integer", example: 12 },
+                  safe_families: { type: "integer", example: 184 },
+                  safe_persons: { type: "integer", example: 602 },
+                },
+              },
               active_documents: {
                 type: "array",
                 items: {
@@ -1240,6 +1289,64 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                     headline_summary_si: { type: "string", nullable: true },
                     headline_summary_ta: { type: "string", nullable: true },
                     source_url: { type: "string", nullable: true },
+                  },
+                },
+              },
+              meta: { $ref: "#/components/schemas/DatasetMeta" },
+            },
+          },
+          SituationReportResponse: {
+            type: "object",
+            properties: {
+              query: {
+                type: "object",
+                properties: {
+                  district: { type: "string", nullable: true },
+                  province: { type: "string", nullable: true },
+                  include_expired: { type: "boolean", example: false },
+                  lang: { type: "string", enum: ["en", "si", "ta"], example: "en" },
+                },
+              },
+              document: { $ref: "#/components/schemas/DocumentItem", nullable: true },
+              documents: { type: "array", items: { $ref: "#/components/schemas/DocumentItem" } },
+              district_count: { type: "integer", example: 23 },
+              totals: {
+                type: "object",
+                properties: {
+                  affected_families: { type: "integer" },
+                  affected_persons: { type: "integer" },
+                  deaths: { type: "integer" },
+                  injured: { type: "integer" },
+                  missing: { type: "integer" },
+                  houses_fully_damaged: { type: "integer" },
+                  houses_partially_damaged: { type: "integer" },
+                  safety_centers: { type: "integer" },
+                  safe_families: { type: "integer" },
+                  safe_persons: { type: "integer" },
+                },
+              },
+              districts: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "integer" },
+                    district: { type: "string", nullable: true },
+                    district_pcode: { type: "string", nullable: true },
+                    province: { type: "string" },
+                    hazard: { type: "string", enum: hazardEnum },
+                    hazard_label: { type: "string" },
+                    severity: { type: "string", enum: ["high", "low"] },
+                    severity_label: { type: "string" },
+                    native_level: { type: "string", nullable: true },
+                    ds_divisions_count: { type: "integer", nullable: true },
+                    commenced_at: { type: "string", nullable: true },
+                    reason: { type: "string" },
+                    remarks: { type: "string", nullable: true },
+                    metrics: { type: "object", additionalProperties: { type: "number" } },
+                    source_url: { type: "string", nullable: true },
+                    issued_at: { type: "string", format: "date-time" },
+                    expires_at: { type: "string", format: "date-time", nullable: true },
                   },
                 },
               },
@@ -1504,6 +1611,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: "Optional zero-based pagination offset (`0–5000`).",
               },
               includeExpiredParam,
+              includeSitrepParam,
               includeUnverifiedParam,
               includeGeoParam,
               langParam,
@@ -1556,7 +1664,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "List all active high-severity warnings",
             description: "Convenience endpoint returning all active alerts where `severity = \"high\"`. Supports `ETag` / `If-None-Match` (`304`).",
-            parameters: [includeGeoParam, includeUnverifiedParam, langParam],
+            parameters: [includeGeoParam, includeSitrepParam, includeUnverifiedParam, langParam],
             responses: {
               "200": {
                 description: "Active high-severity alerts",
@@ -1590,6 +1698,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 schema: { type: "number", minimum: 70.0, maximum: 92.0, example: 79.8612 },
                 description: "Longitude inside Sri Lanka land and maritime bounding box (`70.0–92.0`). Example: Colombo `79.8612`, Badulla `81.0550`.",
               },
+              includeSitrepParam,
               includeUnverifiedParam,
               langParam,
             ],
@@ -1626,6 +1735,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description:
                   "District, DS Division, River Basin, Gauging Station/Reservoir, or Marine Zone name (minimum 2 characters; supports fuzzy matching and aliases such as `Badulla`, `Kala Oya`, `Deduru Oya`, `Moragaswewa`, `Colombo`).",
               },
+              includeSitrepParam,
               includeUnverifiedParam,
               langParam,
             ],
@@ -1659,6 +1769,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 schema: { type: "string", minLength: 2, example: "Uva" },
               },
               includeGeoParam,
+              includeSitrepParam,
               includeUnverifiedParam,
               langParam,
             ],
@@ -1694,6 +1805,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
               { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               includeExpiredParam,
+              includeSitrepParam,
               includeUnverifiedParam,
               langParam,
             ],
@@ -1722,6 +1834,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
               { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
+              includeSitrepParam,
               includeUnverifiedParam,
             ],
             responses: {
@@ -1785,8 +1898,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Summary & Events"],
             summary: "Aggregate national KPIs, hazard counts, and district breakdown",
             description:
-              "Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, plus active document metadata. Supports `ETag` / `If-None-Match` (`304`).",
-            parameters: [includeUnverifiedParam, langParam],
+              "Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, plus active document metadata and `sitrep_totals`. Supports `ETag` / `If-None-Match` (`304`).",
+            parameters: [includeSitrepParam, includeUnverifiedParam, langParam],
             responses: {
               "200": {
                 description: "National impact totals, hazard counts, source counts, district breakdown, and active documents",
@@ -1795,6 +1908,41 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
               "304": notModifiedResponse,
               "400": errorRef("Invalid `lang` query parameter.", "Invalid 'lang' value 'fr'. Allowed values: en, si, ta."),
+              "500": internalErrorResponse,
+            },
+          },
+        },
+        "/v1/situation-report": {
+          get: {
+            tags: ["Summary & Events"],
+            summary: "Cumulative DMC Situation Report district impact breakdown and national totals",
+            description:
+              "Dedicated endpoint for cumulative DMC Situation Reports (`dmc_sitrep`), returning district-level disaster impact counts, DS division counts, commenced dates, safety center totals, and PDF remarks separated from live early warnings.",
+            parameters: [
+              {
+                name: "district",
+                in: "query",
+                schema: { type: "string", example: "Anuradhapura" },
+                description: "Filter SitRep entries by Sri Lankan District name or `p_code`.",
+              },
+              {
+                name: "province",
+                in: "query",
+                schema: { type: "string", example: "North Central" },
+                description: "Filter SitRep entries by Sri Lankan Province name or `p_code`.",
+              },
+              includeExpiredParam,
+              langParam,
+            ],
+            responses: {
+              "200": {
+                description: "Situation Report metadata, cumulative national totals, and per-district impact rows",
+                headers: etagHeaders,
+                content: { "application/json": { schema: { $ref: "#/components/schemas/SituationReportResponse" } } },
+              },
+              "304": notModifiedResponse,
+              "400": errorRef("Invalid `lang` or parameter length.", "Unsupported language 'fr'. Supported values: en, si, ta."),
+              "404": errorRef("Unknown district or province filter.", "Could not match district 'Atlantis' to a Sri Lankan District."),
               "500": internalErrorResponse,
             },
           },
@@ -2174,6 +2322,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
 
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       return res
@@ -2296,6 +2445,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         store.queryFilteredAlerts({
           include_expired: false,
           include_unverified: includeUnverified,
+          include_sitrep: includeSitrep,
         }),
         store.getMeta(),
       ]);
@@ -2308,6 +2458,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       );
 
       const alerts = store.formatAlerts(matchedRows, false, lang);
+      const hasLiveWarning = alerts.some((a) => a.alert_kind === "early_warning");
+      const hasSituationReport = alerts.some((a) => a.alert_kind === "situation_report");
       const resolvedLocation: Record<string, unknown> = {
         ds_division: matchedDs.name_en,
         ds_pcode: matchedDs.p_code,
@@ -2327,6 +2479,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         query: { type: "point", lat, lon },
         resolved_location: resolvedLocation,
         has_active_warning: alerts.length > 0,
+        has_live_warning: hasLiveWarning,
+        has_situation_report: hasSituationReport,
         alert_count: alerts.length,
         alerts,
         meta,
@@ -2339,6 +2493,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       store.queryFilteredAlerts({
         include_expired: false,
         include_unverified: includeUnverified,
+        include_sitrep: includeSitrep,
       }),
       store.getMeta(),
     ]);
@@ -2368,6 +2523,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         })),
       },
       has_active_warning: alerts.length > 0,
+      has_live_warning: alerts.some((a) => a.alert_kind === "early_warning"),
+      has_situation_report: alerts.some((a) => a.alert_kind === "situation_report"),
       alert_count: alerts.length,
       alerts,
       meta,
@@ -2380,6 +2537,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
     if (name.length < 2) {
       return res.status(400).json({ detail: "Query parameter 'name' must be at least 2 characters." });
     }
@@ -2405,6 +2563,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       store.queryFilteredAlerts({
         include_expired: false,
         include_unverified: includeUnverified,
+        include_sitrep: includeSitrep,
       }),
       store.getMeta(),
     ]);
@@ -2479,6 +2638,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         province: primary.province_name,
       },
       has_active_warning: alerts.length > 0,
+      has_live_warning: alerts.some((a) => a.alert_kind === "early_warning"),
+      has_situation_report: alerts.some((a) => a.alert_kind === "situation_report"),
       alert_count: alerts.length,
       alerts,
       meta,
@@ -2500,6 +2661,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
   app.get("/v1/alerts/all", async (req: Request, res: Response) => {
     const includeGeo = parseBool(req.query.include_geo);
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
@@ -2508,6 +2670,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         severity: "high",
         include_expired: false,
         include_unverified: includeUnverified,
+        include_sitrep: includeSitrep,
       }),
       store.getMeta(),
     ]);
@@ -2524,6 +2687,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
     const includeGeo = parseBool(req.query.include_geo);
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
@@ -2551,6 +2715,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       store.queryFilteredAlerts({
         include_expired: false,
         include_unverified: includeUnverified,
+        include_sitrep: includeSitrep,
       }),
       store.getMeta(),
     ]);
@@ -2568,6 +2733,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         p_code: province.p_code,
       },
       has_active_warning: alerts.length > 0,
+      has_live_warning: alerts.some((a) => a.alert_kind === "early_warning"),
+      has_situation_report: alerts.some((a) => a.alert_kind === "situation_report"),
       alert_count: alerts.length,
       alerts,
       meta,
@@ -2591,6 +2758,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const bulletinType = bulletinTypeRes.value;
     const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
 
     const [rows, meta] = await Promise.all([
       store.queryFilteredAlerts({
@@ -2601,6 +2769,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         admin_level: adminRes.value,
         include_expired: includeExpired,
         include_unverified: includeUnverified,
+        include_sitrep: includeSitrep,
       }),
       store.getMeta(),
     ]);
@@ -2634,12 +2803,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
     if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
     const rows = await store.queryFilteredAlerts({
       hazard: hazardRes.value,
       severity: severityRes.value,
       source_system: sourceRes.value,
       include_expired: false,
       include_unverified: includeUnverified,
+      include_sitrep: includeSitrep,
     });
     const alerts = store.formatAlerts(rows, false, "en");
     const sent = toIsoSlst(new Date())!;
@@ -2861,6 +3032,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
     const includeGeo = parseBool(req.query.include_geo);
 
     const [rows, meta] = await Promise.all([
@@ -2879,6 +3051,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         sinceMs: sinceRes.ms,
         include_expired: includeExpired,
         include_unverified: includeUnverified,
+        include_sitrep: includeSitrep,
       }),
       store.getMeta(),
     ]);
@@ -2903,6 +3076,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         since: sinceRes.iso ?? null,
         verification_status: verRes.value ?? null,
         include_expired: includeExpired,
+        include_sitrep: includeSitrep,
         include_unverified: includeUnverified,
         limit,
         offset,
@@ -2968,18 +3142,24 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
   app.get("/v1/summary", async (req: Request, res: Response) => {
     const includeUnverified = parseBool(req.query.include_unverified);
+    const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
     const langRes = parseLangStrict(req.query.lang);
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
-    const [rawActiveDocs, activeAlerts, meta] = await Promise.all([
+    const [rawActiveDocs, allActiveAlerts, meta] = await Promise.all([
       store.getActiveDocuments(false),
       store.queryFilteredAlerts({
         include_expired: false,
         include_unverified: includeUnverified,
+        include_sitrep: true,
       }),
       store.getMeta(),
     ]);
-    const activeDocs = rawActiveDocs.map((d) => {
+
+    const filteredDocs = includeSitrep
+      ? rawActiveDocs
+      : rawActiveDocs.filter((d) => getAlertKind(d.source_system, d.bulletin_type) === "early_warning");
+    const activeDocs = filteredDocs.map((d) => {
       const headlines = resolveLocalizedHeadline(d, lang);
       return {
         id: d.id,
@@ -2993,6 +3173,43 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         source_url: d.source_url,
       };
     });
+
+    const activeAlerts = includeSitrep
+      ? allActiveAlerts
+      : allActiveAlerts.filter((a) => getAlertKind(a.source_system, a.bulletin_type) === "early_warning");
+
+    const sitrepTotals = {
+      district_count: 0,
+      affected_families: 0,
+      affected_persons: 0,
+      deaths: 0,
+      injured: 0,
+      missing: 0,
+      houses_fully_damaged: 0,
+      houses_partially_damaged: 0,
+      safety_centers: 0,
+      safe_families: 0,
+      safe_persons: 0,
+    };
+    const sitrepDistrictSet = new Set<string>();
+    for (const a of allActiveAlerts) {
+      if (getAlertKind(a.source_system, a.bulletin_type) !== "situation_report") continue;
+      if (a.district_pcode) sitrepDistrictSet.add(a.district_pcode);
+      sitrepTotals.affected_families += a.affected_families ?? 0;
+      sitrepTotals.affected_persons += a.affected_persons ?? 0;
+      sitrepTotals.deaths += a.deaths ?? 0;
+      sitrepTotals.injured += a.injured ?? 0;
+      sitrepTotals.missing += a.missing ?? 0;
+      sitrepTotals.houses_fully_damaged += a.houses_fully_damaged ?? 0;
+      sitrepTotals.houses_partially_damaged += a.houses_partially_damaged ?? 0;
+      sitrepTotals.safety_centers += a.safety_centers ?? 0;
+      const parsedSafe = parseSitrepDistrictTotalSnippet(a.source_snippet);
+      if (parsedSafe && (a.affected_families !== null || a.safety_centers !== null)) {
+        sitrepTotals.safe_families += parsedSafe.safe_families;
+        sitrepTotals.safe_persons += parsedSafe.safe_persons;
+      }
+    }
+    sitrepTotals.district_count = sitrepDistrictSet.size;
 
     const totals = {
       affected_families: 0,
@@ -3091,10 +3308,196 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       total_alerts: activeAlerts.length,
       high_severity_count: highSeverityCount,
       totals,
+      sitrep_totals: sitrepTotals,
       by_hazard: hazardCounts,
       by_source: [...sourceMap.values()],
       by_district: byDistrict,
       active_documents: activeDocs,
+      meta,
+    });
+  });
+
+  app.get("/v1/situation-report", async (req: Request, res: Response) => {
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const lang = langRes.value;
+    const includeExpired = parseBool(req.query.include_expired);
+
+    const districtRaw =
+      typeof req.query.district === "string" && req.query.district.trim()
+        ? req.query.district.trim()
+        : undefined;
+    const provinceRaw =
+      typeof req.query.province === "string" && req.query.province.trim()
+        ? req.query.province.trim()
+        : undefined;
+
+    if (districtRaw && districtRaw.length > MAX_PLACE_QUERY_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'district' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
+      });
+    }
+    if (provinceRaw && provinceRaw.length > MAX_PLACE_QUERY_LEN) {
+      return res.status(400).json({
+        detail: `Query parameter 'province' must be at most ${MAX_PLACE_QUERY_LEN} characters.`,
+      });
+    }
+
+    let districtPcode: string | undefined;
+    if (districtRaw) {
+      const byCode = store.getPlaceByPcode(districtRaw.toUpperCase());
+      if (byCode?.admin_level === "district") {
+        districtPcode = byCode.p_code;
+      } else {
+        const [matched] = resolvePlacesByName(store.allPlaces, districtRaw, ["district"]);
+        if (!matched) {
+          return res.status(404).json({
+            detail: `Could not match district '${districtRaw}' to a Sri Lankan District.`,
+          });
+        }
+        districtPcode = matched.p_code;
+      }
+    }
+
+    let provincePcode: string | undefined;
+    if (provinceRaw) {
+      const byCode = store.getPlaceByPcode(provinceRaw.toUpperCase());
+      if (byCode?.admin_level === "province") {
+        provincePcode = byCode.p_code;
+      } else {
+        const [matched] = resolvePlacesByName(store.allPlaces, provinceRaw, ["province"]);
+        if (!matched) {
+          return res.status(404).json({
+            detail: `Could not match province '${provinceRaw}' to a Sri Lankan Province.`,
+          });
+        }
+        provincePcode = matched.p_code;
+      }
+    }
+
+    const [rawDocs, rawRows, meta] = await Promise.all([
+      store.queryDocuments({
+        source_system: "dmc_sitrep",
+        include_expired: includeExpired,
+        limit: 20,
+      }),
+      store.queryFilteredAlerts({
+        source_system: "dmc_sitrep",
+        district_pcode: districtPcode,
+        province_pcode: provincePcode,
+        include_expired: includeExpired,
+      }),
+      store.getMeta(),
+    ]);
+
+    const documents = rawDocs.map((d) => {
+      const headlines = resolveLocalizedHeadline(d, lang);
+      return {
+        id: d.id,
+        source_system: d.source_system,
+        bulletin_type: d.bulletin_type,
+        scope_key: d.scope_key ?? null,
+        source_url: d.source_url,
+        issued_at: toIsoSlst(d.issued_at) ?? d.issued_at,
+        expires_at: toIsoSlst(d.expires_at),
+        is_superseded: Boolean(d.is_superseded),
+        alert_count: d.alert_count,
+        high_severity_count: d.high_severity_count,
+        headline_summary: headlines.headline_summary,
+        headline_summary_si: headlines.headline_summary_si,
+        headline_summary_ta: headlines.headline_summary_ta,
+      };
+    });
+
+    const formatted = store.formatAlerts(rawRows, false, lang);
+    const rawById = new Map(rawRows.map((r) => [r.id, r]));
+
+    const totals = {
+      affected_families: 0,
+      affected_persons: 0,
+      deaths: 0,
+      injured: 0,
+      missing: 0,
+      houses_fully_damaged: 0,
+      houses_partially_damaged: 0,
+      safety_centers: 0,
+      safe_families: 0,
+      safe_persons: 0,
+    };
+
+    const districts = formatted.map((item) => {
+      const raw = rawById.get(Number(item.id));
+      const parsedTotals = parseSitrepDistrictTotalSnippet(raw?.source_snippet);
+      const metrics: Record<string, number> = {
+        ...((item.metrics as Record<string, number>) || {}),
+      };
+      const hasPrimaryTotals =
+        raw && (raw.affected_families !== null || raw.safety_centers !== null);
+      if (parsedTotals && hasPrimaryTotals) {
+        metrics.safe_families = parsedTotals.safe_families;
+        metrics.safe_persons = parsedTotals.safe_persons;
+      }
+
+      totals.affected_families += metrics.affected_families ?? 0;
+      totals.affected_persons += metrics.affected_persons ?? 0;
+      totals.deaths += metrics.deaths ?? 0;
+      totals.injured += metrics.injured ?? 0;
+      totals.missing += metrics.missing ?? 0;
+      totals.houses_fully_damaged += metrics.houses_fully_damaged ?? 0;
+      totals.houses_partially_damaged += metrics.houses_partially_damaged ?? 0;
+      totals.safety_centers += metrics.safety_centers ?? 0;
+      totals.safe_families += metrics.safe_families ?? 0;
+      totals.safe_persons += metrics.safe_persons ?? 0;
+
+      const reasonStr = String(item.reason || "");
+      const nativeStr = String(item.native_level || "");
+      const dsMatch =
+        nativeStr.match(/\b(\d+)\s+DS\s+Divisions?\b/i) ||
+        reasonStr.match(/\b(\d+)\s+DS\s+Divisions?\b/i);
+      const dsDivisionsCount = dsMatch ? Number.parseInt(dsMatch[1], 10) : null;
+      const sinceMatch =
+        reasonStr.match(/\bsince\s+(20\d{2}-\d{2}-\d{2})\b/i) ||
+        String(raw?.source_snippet || "").match(/\b(20\d{2})[./-](\d{1,2})[./-](\d{1,2})\b/);
+      const commencedAt = sinceMatch
+        ? sinceMatch.length >= 4
+          ? `${sinceMatch[1]}-${sinceMatch[2].padStart(2, "0")}-${sinceMatch[3].padStart(2, "0")}`
+          : sinceMatch[1]
+        : null;
+      const remarksMatch = reasonStr.match(/\bRemarks:\s*(.+?)\.?$/i);
+
+      return {
+        id: item.id,
+        district: item.district,
+        district_pcode: raw?.district_pcode ?? null,
+        province: item.province,
+        hazard: item.hazard,
+        hazard_label: item.hazard_label,
+        severity: item.severity,
+        severity_label: item.severity_label,
+        native_level: item.native_level,
+        ds_divisions_count: dsDivisionsCount,
+        commenced_at: commencedAt,
+        reason: reasonStr,
+        remarks: remarksMatch ? remarksMatch[1].trim() : null,
+        metrics,
+        source_url: item.source_url,
+        issued_at: item.issued_at,
+        expires_at: item.expires_at,
+      };
+    });
+
+    return sendJsonWithEtag(req, res, {
+      query: {
+        district: districtRaw ?? null,
+        province: provinceRaw ?? null,
+        include_expired: includeExpired,
+        lang,
+      },
+      document: documents[0] ?? null,
+      documents,
+      district_count: districts.length,
+      totals,
+      districts,
       meta,
     });
   });

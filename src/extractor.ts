@@ -5,6 +5,7 @@ import { GoogleGenAI, ThinkingLevel, Type, type Schema } from "@google/genai";
 import {
   buildFeedPromptConfig,
   DEFAULT_SYSTEM_INSTRUCTION,
+  hasSeaAreaForecast,
   preparePromptText,
   wrapUntrustedDocument,
 } from "./feeds/prompts.js";
@@ -30,11 +31,16 @@ import {
   sanitizeLocalizedHeadline,
   validityPeriodFromText,
 } from "./places.js";
-import { computeSitrepSeverity, reconcileSitrepAlerts } from "./sitrep.js";
+import {
+  computeSitrepSeverity,
+  extractSitrepDistrictTotals,
+  reconcileSitrepAlerts,
+} from "./sitrep.js";
 import {
   DEFAULT_ALERT_TTL_HOURS,
   DisasterStore,
   getDefaultTtlHours,
+  isDocActive,
   METRIC_FIELDS,
   type ActiveAlertSnapshotEntry,
 } from "./store.js";
@@ -256,6 +262,38 @@ export function deriveIrrigationFloodScopeKeys(
   return basins.size > 0 ? [...basins].sort() : null;
 }
 
+export function deriveGeneralForecastScopeKeys(
+  stagedAlerts: Array<{ place: PlaceRecord }>,
+  rawText: string
+): string[] {
+  const hasSea =
+    hasSeaAreaForecast(rawText) || stagedAlerts.some((s) => s.place.admin_level === "marine_zone");
+  return hasSea ? ["land", "marine"] : ["land"];
+}
+
+export function isExplicitAllNilSitrep(rawText: string): boolean {
+  const lower = (rawText || "").toLowerCase();
+  const hasTableFooter =
+    lower.includes("district total") ||
+    lower.includes("grand total") ||
+    (lower.includes("district") && lower.includes("families"));
+  if (!hasTableFooter) return false;
+  const footerCut = Math.min(
+    ...[
+      lower.indexOf("grand total"),
+      lower.indexOf("disaster management centre"),
+      lower.indexOf("hot lines"),
+    ].filter((idx) => idx !== -1),
+    lower.length
+  );
+  const tableBody = lower.slice(0, footerCut);
+  const hasNilRow = /\bnil(?:\s*\|?\s*nil){3,}\b/i.test(tableBody);
+  const hasAnyDistrict = SL_DISTRICT_NAMES.some((dist) =>
+    new RegExp(`\\b${dist.replace(/\s+/g, "\\s+")}\\b`, "i").test(tableBody)
+  );
+  return hasNilRow && !hasAnyDistrict;
+}
+
 export const SYSTEM_INSTRUCTION = DEFAULT_SYSTEM_INSTRUCTION;
 
 export function enforceFeedSeverity(
@@ -374,6 +412,13 @@ const GEMINI_RESPONSE_SCHEMA: Schema = {
       nullable: true,
       description:
         "One of: sitrep, drought_sitrep, landslide_ew, general_forecast, heavy_rain_advisory, thunderstorm_advisory, marine_advisory, water_level_report, river_flood_warning, river_flood_withdrawal, tsunami_advisory, advisory.",
+    },
+    report_category: {
+      type: Type.STRING,
+      nullable: true,
+      enum: ["early_warning", "situation_report", "routine_forecast"],
+      description:
+        "Set 'situation_report' for cumulative DMC Situation Reports (impact summary tables with 'District Total' / affected families / damaged houses), 'early_warning' for active hazard warnings/advisories/watch/alert bulletins, or 'routine_forecast' for routine weather forecasts with no active warning.",
     },
     headline_summary: {
       type: Type.STRING,
@@ -1395,6 +1440,7 @@ function buildOpenAiCompatibleJsonSystemPrompt(baseInstruction: string): string 
   return `${baseInstruction}\n\nReturn ONLY a single valid JSON object (no markdown fences, no commentary) with keys:
 - issued_at (string), expires_at (string|null)
 - bulletin_type: one of "sitrep" | "drought_sitrep" | "landslide_ew" | "general_forecast" | "heavy_rain_advisory" | "thunderstorm_advisory" | "marine_advisory" | "water_level_report" | "river_flood_warning" | "river_flood_withdrawal" | "tsunami_advisory" | "advisory"
+- report_category: one of "early_warning" | "situation_report" | "routine_forecast" | null
 - headline_summary (string, concise English), headline_summary_si (string|null, clean Unicode Sinhala translation), headline_summary_ta (string|null, clean Unicode Tamil translation)
 - alerts: array of {location_name, parent_district, admin_level ("province"|"district"|"ds_division"|"marine_zone"|"river_basin"), hazard ("flood"|"landslide"|"heavy_rain"|"strong_wind"|"lightning"|"heat"|"tsunami"|"general_disaster"), severity ("high"|"low"), native_level, reason, source_snippet, affected_families, affected_persons, deaths, injured, missing, houses_fully_damaged, houses_partially_damaged, safety_centers, rainfall_mm, water_level_m}.`;
 }
@@ -2073,7 +2119,7 @@ export async function ingestReport(
 
   // Deterministic computer-generated template classification takes priority over LLM guess,
   // while a deterministic flood withdrawal overrides a title-guessed river_flood_warning.
-  const resolvedBulletinType =
+  let resolvedBulletinType =
     (sourceSystem === "irrigation_flood" || sourceSystem === "irrigation_hydrology") &&
     report.bulletin_type === "river_flood_withdrawal"
       ? "river_flood_withdrawal"
@@ -2082,6 +2128,22 @@ export async function ingestReport(
           ? deterministicBulletinType
           : report.bulletin_type ||
             inferBulletinType(sourceSystem, sourceUrl, report.headline_summary, rawText));
+
+  // If the LLM flags a document as situation_report and deterministic SitRep table cues confirm it,
+  // classify it cleanly as sitrep / drought_sitrep even when posted via an unexpected feed or filename.
+  if (
+    !explicitType &&
+    resolvedBulletinType !== "sitrep" &&
+    resolvedBulletinType !== "drought_sitrep" &&
+    report.report_category === "situation_report" &&
+    rawText &&
+    (hasStructuredLocationTable(rawText, "sitrep") ||
+      extractSitrepDistrictTotals(rawText, store.allPlaces).size > 0)
+  ) {
+    resolvedBulletinType = /drought\s+situation\s+report/i.test(rawText)
+      ? "drought_sitrep"
+      : "sitrep";
+  }
 
   const [validityIssued, validityExpires] = validityPeriodFromText(rawText);
   const deterministicIssued = extractIssuedFromText(rawText) || validityIssued;
@@ -2268,7 +2330,12 @@ export async function ingestReport(
   const unverifiedCount = stagedAlerts.filter((s) => s.verificationStatus !== "verified").length;
 
   // Quality guard: never wipe active alerts if a structured table bulletin produced 0 valid alerts
-  const expectsAlerts = hasStructuredLocationTable(rawText, resolvedBulletinType);
+  // or if a Situation Report produced 0 valid alerts without an explicit All-Nil table.
+  const isSitrepBulletin =
+    resolvedBulletinType === "sitrep" || resolvedBulletinType === "drought_sitrep";
+  const expectsAlerts =
+    hasStructuredLocationTable(rawText, resolvedBulletinType) ||
+    (isSitrepBulletin && Boolean(rawText) && !isExplicitAllNilSitrep(rawText));
   const nonIgnoredAlertCount = report.alerts.length - ignoredNonPlaceCount;
   if (stagedAlerts.length === 0 && (nonIgnoredAlertCount > 0 || expectsAlerts)) {
     throw new Error(
@@ -2279,9 +2346,15 @@ export async function ingestReport(
   const isRiverFloodBulletin =
     resolvedBulletinType === "river_flood_warning" ||
     resolvedBulletinType === "river_flood_withdrawal";
+  const isGeneralForecast =
+    sourceSystem === "meteo_advisory" && resolvedBulletinType === "general_forecast";
   const scopeKeys = isRiverFloodBulletin
     ? deriveIrrigationFloodScopeKeys(stagedAlerts, rawText, sourceUrl, report.headline_summary)
-    : null;
+    : isGeneralForecast
+      ? deriveGeneralForecastScopeKeys(stagedAlerts, rawText)
+      : null;
+  const isLandOnlyGeneralForecast =
+    isGeneralForecast && Boolean(scopeKeys && !scopeKeys.includes("marine"));
   const scopeKeyStr = scopeKeys ? scopeKeys.join(",") : null;
 
   const { doc, status, insertedCount, rejected, events } = await store.withWriteLock(async () => {
@@ -2308,21 +2381,64 @@ export async function ingestReport(
       ? ["river_flood_warning", "river_flood_withdrawal"]
       : resolvedBulletinType;
 
-    // Chronological guard: never let an older delayed report supersede a newer active bulletin
-    const latestActive = await store.getLatestActiveDocument(
-      supersessionSources,
-      supersessionScope,
-      scopeKeys
-    );
     const newIssuedMs = Date.parse(issuedUtc.replace(" ", "T") + (issuedUtc.endsWith("Z") ? "" : "Z"));
+    const snapshotAsOfMs = Number.isFinite(newIssuedMs) ? newIssuedMs : Date.now();
+    const cleanHeadlineSi = sanitizeLocalizedHeadline(report.headline_summary_si, "si");
+    const cleanHeadlineTa = sanitizeLocalizedHeadline(report.headline_summary_ta, "ta");
+
+    let targetGeneralDocIds: number[] = [];
+    let carriedMarineAlerts: Awaited<ReturnType<DisasterStore["getAlertsForDocument"]>> = [];
+    let effectiveScopeKeyStr = scopeKeyStr;
+
+    let latestActive: Awaited<ReturnType<DisasterStore["getLatestActiveDocument"]>>;
+    if (isGeneralForecast) {
+      const unsuperseded = await store.getUnsupersededDocuments(
+        supersessionSources,
+        supersessionScope
+      );
+      if (isLandOnlyGeneralForecast) {
+        const targetDocs: typeof unsuperseded = [];
+        for (const existingDoc of unsuperseded) {
+          if (existingDoc.scope_key === "marine") continue;
+          const existingAlerts = await store.getAlertsForDocument(existingDoc.id);
+          const marineAlerts = existingAlerts.filter((a) => a.admin_level === "marine_zone");
+          const nonMarineAlerts = existingAlerts.filter((a) => a.admin_level !== "marine_zone");
+          // Pure marine forecast stays untouched by land-only updates.
+          if (marineAlerts.length > 0 && nonMarineAlerts.length === 0) {
+            continue;
+          }
+          targetDocs.push(existingDoc);
+          if (
+            carriedMarineAlerts.length === 0 &&
+            marineAlerts.length > 0 &&
+            isDocActive(existingDoc, false, snapshotAsOfMs)
+          ) {
+            carriedMarineAlerts = marineAlerts;
+            effectiveScopeKeyStr = "land,marine";
+          }
+        }
+        latestActive = targetDocs[0];
+        targetGeneralDocIds = targetDocs.map((d) => d.id);
+      } else {
+        // Full sea+land forecast supersedes all unsuperseded general_forecast docs (including legacy scope_key=null)
+        latestActive = unsuperseded[0];
+        targetGeneralDocIds = unsuperseded.map((d) => d.id);
+      }
+    } else {
+      // Chronological guard: never let an older delayed report supersede a newer active bulletin
+      latestActive = await store.getLatestActiveDocument(
+        supersessionSources,
+        supersessionScope,
+        scopeKeys
+      );
+    }
+
     const activeIssuedMs = latestActive
       ? Date.parse(
           latestActive.issued_at.replace(" ", "T") +
             (latestActive.issued_at.endsWith("Z") ? "" : "Z")
         )
       : NaN;
-    const cleanHeadlineSi = sanitizeLocalizedHeadline(report.headline_summary_si, "si");
-    const cleanHeadlineTa = sanitizeLocalizedHeadline(report.headline_summary_ta, "ta");
 
     if (
       latestActive &&
@@ -2333,7 +2449,7 @@ export async function ingestReport(
       const archivedDoc = await store.insertDocument({
         source_system: sourceSystem,
         bulletin_type: resolvedBulletinType,
-        scope_key: scopeKeyStr,
+        scope_key: effectiveScopeKeyStr,
         source_url: sourceUrl || `local://${contentHash.slice(0, 12)}`,
         content_hash: contentHash,
         issued_at: issuedUtc,
@@ -2352,19 +2468,24 @@ export async function ingestReport(
       };
     }
 
-    const snapshotAsOfMs = Number.isFinite(newIssuedMs) ? newIssuedMs : Date.now();
-    const previousAlerts = await store.snapshotActiveAlerts(
-      supersessionSources,
-      supersessionScope,
-      scopeKeys,
-      snapshotAsOfMs
-    );
-    await store.supersedeDocuments(supersessionSources, supersessionScope, scopeKeys);
+    const previousAlerts = isGeneralForecast
+      ? await store.snapshotAlertsForDocuments(targetGeneralDocIds, snapshotAsOfMs)
+      : await store.snapshotActiveAlerts(
+          supersessionSources,
+          supersessionScope,
+          scopeKeys,
+          snapshotAsOfMs
+        );
+    if (isGeneralForecast) {
+      await store.supersedeDocumentIds(targetGeneralDocIds);
+    } else {
+      await store.supersedeDocuments(supersessionSources, supersessionScope, scopeKeys);
+    }
 
     const newDoc = await store.insertDocument({
       source_system: sourceSystem,
       bulletin_type: resolvedBulletinType,
-      scope_key: scopeKeyStr,
+      scope_key: effectiveScopeKeyStr,
       source_url: sourceUrl || `local://${contentHash.slice(0, 12)}`,
       content_hash: contentHash,
       issued_at: issuedUtc,
@@ -2441,6 +2562,47 @@ export async function ingestReport(
           severity: item.severity,
         });
       }
+    }
+
+    for (const carried of carriedMarineAlerts) {
+      const pCode = carried.ds_pcode || carried.district_pcode || carried.province_pcode;
+      const carriedKey = `${pCode}::${carried.hazard}`;
+      if (currentAlerts.has(carriedKey)) continue;
+      await store.insertAlert({
+        document_id: newDoc.id,
+        source_system: carried.source_system,
+        admin_level: carried.admin_level,
+        province_pcode: carried.province_pcode,
+        province_name: carried.province_name,
+        district_pcode: carried.district_pcode,
+        district_name: carried.district_name,
+        ds_pcode: carried.ds_pcode,
+        ds_name: carried.ds_name,
+        hazard: carried.hazard,
+        severity: carried.severity,
+        native_level: carried.native_level,
+        affected_families: carried.affected_families,
+        affected_persons: carried.affected_persons,
+        deaths: carried.deaths,
+        injured: carried.injured,
+        missing: carried.missing,
+        houses_fully_damaged: carried.houses_fully_damaged,
+        houses_partially_damaged: carried.houses_partially_damaged,
+        safety_centers: carried.safety_centers,
+        rainfall_mm: carried.rainfall_mm,
+        water_level_m: carried.water_level_m,
+        reason: carried.reason,
+        source_snippet: carried.source_snippet,
+        verification_status: carried.verification_status,
+      });
+      inserted += 1;
+      currentAlerts.set(carriedKey, {
+        admin_level: carried.admin_level,
+        p_code: pCode,
+        place_name: carried.ds_name || store.getPlaceByPcode(pCode)?.name_en || carried.province_name,
+        hazard: carried.hazard,
+        severity: carried.severity,
+      });
     }
 
     const recordedEvents = await store.recordAlertEvents(

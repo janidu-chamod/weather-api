@@ -8,6 +8,7 @@ import {
   buildFallbackHeadline,
   PlaceResolver,
   buildFeedPromptConfig,
+  deriveGeneralForecastScopeKeys,
   deriveIrrigationFloodScopeKeys,
   enforceFeedSeverity,
   extractTextWithProviderChain,
@@ -22,6 +23,7 @@ import {
   getThinkingConfigForModel,
   hasStructuredLocationTable,
   ingestReport,
+  isExplicitAllNilSitrep,
   isGeminiModelUnavailableError,
   isGeminiOverloadedError,
   isGeminiQuotaError,
@@ -4851,7 +4853,399 @@ test("hasStructuredLocationTable allows all-Nil SitReps even when footer contain
     "Disaster Management Centre, Vidya Mawatha, Colombo 07",
   ].join("\n");
   assert.equal(hasStructuredLocationTable(nilSitrepWithFooterAddress, "sitrep"), false);
+  assert.equal(isExplicitAllNilSitrep(nilSitrepWithFooterAddress), true);
 });
+
+test("reconcileSitrepAlerts extracts commenced_date, ds_divisions_count, safe totals, and remarks into enriched cumulative reason", () => {
+  const places = makeSeedPlaces();
+  const sitrepRawText = [
+    "North Central Anuradhapura Heavy Rain 16 DS Divisions 2026.11.21-29 1204 3771 0 0 0 0 60 0 0 6 88 265 Bridge damaged near Kala Oya",
+    "District Total 1204 3771 0 0 0 0 60 0 0 6 88 265",
+  ].join("\n");
+  const anuradhapuraPlace: PlaceRecord = {
+    p_code: "LK71",
+    admin_level: "district",
+    name_en: "Anuradhapura",
+    normalized_name: "anuradhapura",
+    province_pcode: "LK7",
+    province_name: "North Central",
+    district_pcode: "LK71",
+    district_name: "Anuradhapura",
+    min_lon: 80.1,
+    min_lat: 8.1,
+    max_lon: 80.8,
+    max_lat: 8.7,
+    geometry: makePolygon(80.1, 8.1, 80.8, 8.7),
+  };
+  const allPlaces = [...places, anuradhapuraPlace];
+  const totals = extractSitrepDistrictTotals(sitrepRawText, allPlaces);
+  const anuMetrics = totals.get("LK71");
+  assert.ok(anuMetrics);
+  assert.equal(anuMetrics.commenced_date, "2026-11-21");
+  assert.equal(anuMetrics.ds_divisions_count, 16);
+  assert.equal(anuMetrics.safe_families, 88);
+  assert.equal(anuMetrics.safe_persons, 265);
+  assert.match(anuMetrics.remarks ?? "", /Bridge damaged near Kala Oya/);
+
+  const staged = [
+    {
+      place: anuradhapuraPlace,
+      verificationStatus: "verified" as const,
+      item: {
+        location_name: "Anuradhapura",
+        parent_district: null,
+        admin_level: "district" as const,
+        hazard: "heavy_rain" as const,
+        severity: "low" as const,
+        native_level: "Heavy Rain (16 DS Divisions)",
+        reason: "Heavy rain and strong winds across 16 DS Divisions.",
+        source_snippet: "District Total 1204 3771 0 0 0 0 60 0 0 6 88 265",
+        affected_families: 1204,
+        affected_persons: 3771,
+        deaths: 0,
+        injured: 0,
+        missing: 0,
+        houses_fully_damaged: 0,
+        houses_partially_damaged: 60,
+        safety_centers: 6,
+        rainfall_mm: null,
+        water_level_m: null,
+      },
+    },
+  ];
+  const reconciled = reconcileSitrepAlerts(staged, sitrepRawText, allPlaces);
+  assert.equal(reconciled, 1);
+  assert.match(staged[0].item.reason, /^Cumulative DMC Situation Report since 2026-11-21 across 16 DS Divisions/);
+  assert.match(staged[0].item.reason, /individual DS divisions not listed by DMC/);
+  assert.match(staged[0].item.reason, /Safety centers: 6 \(88 families, 265 persons\)/);
+  assert.match(staged[0].item.reason, /Remarks: Bridge damaged near Kala Oya/);
+});
+
+test("land-only general_forecast preserves active marine_zone alerts from mixed/legacy docs while sea+land forecast supersedes cleanly", async () => {
+  const seaZone: PlaceRecord = {
+    p_code: "LK-SEA-EEZ",
+    admin_level: "marine_zone",
+    name_en: "Sri Lanka Deep Sea",
+    normalized_name: "srilankadeepsea",
+    province_pcode: "LK-SEA",
+    province_name: "Sri Lanka Marine",
+    district_pcode: null,
+    district_name: null,
+    min_lon: 77.0,
+    min_lat: 2.5,
+    max_lon: 85.2,
+    max_lat: 11.4,
+    geometry: makePolygon(77.0, 2.5, 85.2, 11.4),
+  };
+  const badullaDistrict: PlaceRecord = {
+    p_code: "LK81",
+    admin_level: "district",
+    name_en: "Badulla",
+    normalized_name: "badulla",
+    province_pcode: "LK8",
+    province_name: "Uva",
+    district_pcode: "LK81",
+    district_name: "Badulla",
+    min_lon: 80.8,
+    min_lat: 6.7,
+    max_lon: 81.4,
+    max_lat: 7.4,
+    geometry: makePolygon(80.8, 6.7, 81.4, 7.4),
+  };
+  const places = [...makeSeedPlaces(), badullaDistrict, seaZone];
+
+  const now = Date.now();
+  const isoAt = (offsetHours: number) =>
+    new Date(now + offsetHours * 3600_000).toISOString().replace("T", " ").slice(0, 19);
+  const utcIsoAt = (offsetHours: number) => new Date(now + offsetHours * 3600_000).toISOString();
+
+  // Seed legacy mixed doc (like live DB doc 165 with scope_key=null) holding both land & marine alerts
+  const store = await DisasterStore.create(
+    {
+      places,
+      documents: [
+        {
+          id: 1,
+          source_system: "meteo_advisory",
+          bulletin_type: "general_forecast",
+          scope_key: null,
+          source_url: "https://www.meteo.gov.lk/Weather_Report_at_1400.pdf",
+          content_hash: "meteo-1400",
+          issued_at: isoAt(-4),
+          expires_at: isoAt(20),
+          is_superseded: 0,
+          headline_summary: "Land and sea weather forecast issued at 14:00.",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+        },
+      ],
+      alerts: [
+        {
+          id: 1,
+          document_id: 1,
+          source_system: "meteo_advisory",
+          admin_level: "district",
+          province_pcode: "LK1",
+          province_name: "Western",
+          district_pcode: "LK11",
+          district_name: "Colombo",
+          ds_pcode: null,
+          ds_name: null,
+          hazard: "heavy_rain",
+          severity: "high",
+          native_level: "Heavy Falls >100mm",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Heavy falls above 100 mm expected in Colombo.",
+          source_snippet: "Colombo Heavy falls above 100 mm",
+          verification_status: "verified",
+        },
+        {
+          id: 2,
+          document_id: 1,
+          source_system: "meteo_advisory",
+          admin_level: "marine_zone",
+          province_pcode: "LK-SEA",
+          province_name: "Sri Lanka Marine",
+          district_pcode: null,
+          district_name: null,
+          ds_pcode: "LK-SEA-EEZ",
+          ds_name: "Sri Lanka Deep Sea",
+          hazard: "strong_wind",
+          severity: "high",
+          native_level: "Very Rough / Strong Winds",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+          reason: "Wind speed may increase up to 65 kmph in deep sea areas.",
+          source_snippet: "Sri Lanka Deep Sea wind up to 65 kmph",
+          verification_status: "verified",
+        },
+      ],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  // Land-only 16:00 forecast arrives (no Sea Areas section)
+  const landOnlyText = [
+    "WEATHER FORECAST FOR NEXT 36 HOURS",
+    "Issued at 04.00 p.m.",
+    "Fairly heavy falls above 75 mm are likely at some places in Badulla district.",
+  ].join("\n");
+  assert.deepEqual(deriveGeneralForecastScopeKeys([], landOnlyText), ["land"]);
+
+  const landRes = await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "general_forecast",
+    sourceUrl: "https://www.meteo.gov.lk/Weather_Report_at_1600.pdf",
+    rawText: landOnlyText,
+    report: {
+      issued_at: utcIsoAt(-2),
+      expires_at: utcIsoAt(22),
+      bulletin_type: "general_forecast",
+      report_category: "routine_forecast",
+      headline_summary: "Land weather forecast issued at 16:00.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Badulla",
+          parent_district: null,
+          admin_level: "district",
+          hazard: "heavy_rain",
+          severity: "low",
+          native_level: "Fairly heavy falls >75mm",
+          reason: "Fairly heavy falls above 75 mm in Badulla.",
+          source_snippet: "Fairly heavy falls above 75 mm are likely at some places in Badulla district.",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+
+  assert.equal(landRes.status, "ingested");
+  const activeAfterLand = await store.queryFilteredAlerts({ include_expired: false });
+  assert.equal(activeAfterLand.length, 2);
+  assert.ok(activeAfterLand.some((a) => a.district_pcode === "LK81"), "New land alert present");
+  assert.ok(
+    activeAfterLand.some((a) => a.admin_level === "marine_zone" && a.ds_pcode === "LK-SEA-EEZ"),
+    "Existing active marine alert preserved when 16:00 land-only forecast arrives"
+  );
+  // No false cleared event emitted for carried-forward marine alert
+  const eventsAfterLand = await store.getAlertEvents();
+  assert.equal(
+    eventsAfterLand.some((e) => e.admin_level === "marine_zone" && e.event_type === "cleared"),
+    false
+  );
+
+  // Subsequent full land + sea forecast with Sea Areas section and no active marine warnings supersedes and clears
+  const seaAndLandText = [
+    "WEATHER FORECAST FOR NEXT 36 HOURS",
+    "Issued at 05.30 a.m.",
+    "Fairly heavy falls above 75 mm in Badulla district.",
+    "WEATHER FORECAST FOR SEA AREAS AROUND THE ISLAND DURING NEXT 24 HOURS",
+    "Winds will be light and seas will be slight around the island.",
+  ].join("\n");
+  assert.deepEqual(deriveGeneralForecastScopeKeys([], seaAndLandText), ["land", "marine"]);
+
+  const seaRes = await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "general_forecast",
+    sourceUrl: "https://www.meteo.gov.lk/Weather_Report_at_0530.pdf",
+    rawText: seaAndLandText,
+    report: {
+      issued_at: utcIsoAt(0),
+      expires_at: utcIsoAt(24),
+      bulletin_type: "general_forecast",
+      report_category: "routine_forecast",
+      headline_summary: "Morning land and sea weather forecast issued at 05:30.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Badulla",
+          parent_district: null,
+          admin_level: "district",
+          hazard: "heavy_rain",
+          severity: "low",
+          native_level: "Fairly heavy falls >75mm",
+          reason: "Fairly heavy falls above 75 mm in Badulla.",
+          source_snippet: "Fairly heavy falls above 75 mm in Badulla district.",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+
+  assert.equal(seaRes.status, "ingested");
+  const activeAfterSea = await store.queryFilteredAlerts({ include_expired: false });
+  assert.equal(activeAfterSea.length, 1);
+  assert.equal(activeAfterSea[0].district_pcode, "LK81");
+  const eventsAfterSea = await store.getAlertEvents();
+  assert.ok(
+    eventsAfterSea.some((e) => e.admin_level === "marine_zone" && e.event_type === "cleared"),
+    "Full sea forecast clears previously active marine warning"
+  );
+});
+
+test("report_category promotes verified SitRep tables cleanly while empty non-table SitRep triggers quality guard", async () => {
+  const places = makeSeedPlaces();
+  const store = await DisasterStore.create(
+    {
+      places,
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  // 1. Misfiled SitRep PDF detected via report_category + deterministic District Total table
+  const misfiledSitrep = [
+    "Disaster Impact Table 2026",
+    "Western Colombo Flood 12 DS Divisions 2026.11.01-19 106 402 0 3 0 0 90 0 0 0 0 0",
+    "District Total 106 402 0 3 0 0 90 0 0 0 0 0",
+  ].join("\n");
+  const promotedRes = await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Summary_Report.pdf",
+    rawText: misfiledSitrep,
+    report: {
+      issued_at: new Date().toISOString().replace("T", " ").slice(0, 19),
+      expires_at: null,
+      bulletin_type: "advisory",
+      report_category: "situation_report",
+      headline_summary: "Cumulative district disaster impact summary.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Colombo",
+          parent_district: null,
+          admin_level: "district",
+          hazard: "flood",
+          severity: "low",
+          native_level: "Flood (12 DS Divisions)",
+          reason: "Flood impact.",
+          source_snippet: "District Total 106 402 0 3 0 0 90 0 0 0 0 0",
+          affected_families: 106,
+          affected_persons: 402,
+          deaths: 0,
+          injured: 3,
+          missing: 0,
+          houses_fully_damaged: 0,
+          houses_partially_damaged: 90,
+          safety_centers: 0,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(promotedRes.status, "ingested");
+  assert.equal(promotedRes.bulletin_type, "sitrep");
+
+  // 2. Non-table partial summary notice posted to dmc_sitrep with 0 alerts must NOT wipe active SitReps
+  await assert.rejects(
+    () =>
+      ingestReport(store, {
+        sourceSystem: "dmc_sitrep",
+        bulletinType: "sitrep",
+        sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Press_Notice.pdf",
+        rawText: "Special Media Notice: DMC coordination center operating 24x7 for ongoing weather relief.",
+        report: {
+          issued_at: new Date().toISOString().replace("T", " ").slice(0, 19),
+          expires_at: null,
+          bulletin_type: "sitrep",
+          report_category: "routine_forecast",
+          headline_summary: "DMC media notice.",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+          alerts: [],
+        },
+      }),
+    /Extraction quality guard/
+  );
+});
+
 
 
 

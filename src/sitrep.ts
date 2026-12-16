@@ -17,8 +17,27 @@ export interface SitrepDistrictMetrics {
   safety_centers: number;
   safe_families: number;
   safe_persons: number;
+  commenced_date: string | null;
+  ds_divisions_count: number | null;
+  ds_divisions_label: string | null;
+  remarks: string | null;
   districtTotalLine: string;
   blockLines: string[];
+}
+
+export interface ParsedSitrepTotals {
+  affected_families: number;
+  affected_persons: number;
+  deaths: number;
+  injured: number;
+  missing: number;
+  houses_fully_damaged: number;
+  houses_partially_damaged: number;
+  other_sme: number;
+  other_critical_infra: number;
+  safety_centers: number;
+  safe_families: number;
+  safe_persons: number;
 }
 
 const SITREP_IGNORED_WORDS = new Set([
@@ -123,6 +142,112 @@ function parseTrailingIntegers(line: string, markerRegex: RegExp): number[] {
     .filter((n) => Number.isFinite(n) && n >= 0);
 }
 
+export function parseSitrepDistrictTotalSnippet(
+  snippet: string | null | undefined
+): ParsedSitrepTotals | null {
+  if (!snippet || !/District Total\b/i.test(snippet)) return null;
+  const nums = parseTrailingIntegers(snippet, /\/?\s*District Total\b/i);
+  if (nums.length !== 12) return null;
+  return {
+    affected_families: nums[0],
+    affected_persons: nums[1],
+    deaths: nums[2],
+    injured: nums[3],
+    missing: nums[4],
+    houses_fully_damaged: nums[5],
+    houses_partially_damaged: nums[6],
+    other_sme: nums[7],
+    other_critical_infra: nums[8],
+    safety_centers: nums[9],
+    safe_families: nums[10],
+    safe_persons: nums[11],
+  };
+}
+
+export function extractCommencedDateFromBlock(blockLines: string[]): string | null {
+  const joined = blockLines.join(" ");
+  const match = joined.match(/\b(20\d{2})[./-](\d{1,2})[./-](\d{1,2})(?:-\d{1,2})?\b/);
+  if (!match) return null;
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${match[1]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+export function extractDsCountFromBlock(blockLines: string[]): {
+  count: number | null;
+  label: string | null;
+} {
+  const match = blockLines.join(" ").match(/\b(\d+)\s+(DS\s+Divisions?)\b/i);
+  if (!match) return { count: null, label: null };
+  const count = Number.parseInt(match[1], 10);
+  return {
+    count: Number.isFinite(count) ? count : null,
+    label: `${match[1]} ${match[2].replace(/\s+/g, " ")}`,
+  };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const REMARKS_BOILERPLATE_RE =
+  /^(?:flood|heavy\s+rain|high\s+wind|strong\s+wind|landslide(?:\s+risk)?|cutting\s+failure|lightning|drought|risk|rain|wind|province|northern|northen|north\s+central|north\s+western|eastern|central|western|southern|uva|sabaragamuwa|ds\s+divisions?|rathnapura|ratnapura)$/i;
+
+export function extractRemarksFromBlock(
+  blockLines: string[],
+  districtName: string
+): string | null {
+  const districtRe = new RegExp(`\\b${escapeRegExp(districtName)}\\b`, "gi");
+  const candidates: string[] = [];
+
+  for (const rawLine of blockLines) {
+    let cleaned = rawLine
+      .replace(/[^\x20-\x7E]+/g, " ")
+      .replace(districtRe, " ")
+      .replace(/\b20\d{2}[./-]\d{1,2}[./-]\d{1,2}(?:-\d{1,2})?\b/g, " ")
+      .replace(/\b\d+\s+DS\s+Divisions?\b/gi, " ")
+      .replace(
+        /\b(?:Flood|Heavy\s+Rain|High\s+Wind|Strong\s+Wind|Landslide\s+Risk|Landslide|Cutting\s+Failure|Lightning|Drought)\b/gi,
+        " "
+      )
+      .replace(
+        /\b(?:North\s+Central|North\s+Western|Sabaragamuwa|Northern|Northen|Western|Southern|Eastern|Central|Uva)\b/gi,
+        " "
+      )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!cleaned) continue;
+
+    // Drop legacy Bamini Tamil tokens and standalone numeric table columns
+    const tokens = cleaned
+      .split(/\s+/)
+      .filter((tok) => {
+        if (!tok) return false;
+        if (/^[/\\|]+$/.test(tok)) return false;
+        if (/^\d[\d,]*$/.test(tok)) return false;
+        if (isLegacyTamilNoiseToken(tok)) return false;
+        return true;
+      });
+
+    cleaned = tokens.join(" ").replace(/^[,/;:\s-]+|[,/;:\s-]+$/g, "").trim();
+    if (!cleaned || cleaned.length < 10) continue;
+    if (REMARKS_BOILERPLATE_RE.test(cleaned)) continue;
+
+    // Require at least 3 genuine lowercase-containing words so stray abbreviations or row labels don't leak
+    const alphaWords = cleaned.match(/[A-Za-z]{2,}/g) || [];
+    const descriptiveWords = alphaWords.filter((w) => /[a-z]/.test(w));
+    if (alphaWords.length >= 3 && descriptiveWords.length >= 2) {
+      candidates.push(cleaned);
+    }
+  }
+
+  if (!candidates.length) return null;
+  const joined = [...new Set(candidates)].join("; ").replace(/\s+/g, " ").trim();
+  return joined.length > 200 ? `${joined.slice(0, 197).trimEnd()}...` : joined;
+}
+
 export function extractSitrepDistrictTotals(
   rawText: string,
   places: PlaceRecord[]
@@ -173,6 +298,7 @@ export function extractSitrepDistrictTotals(
       if (nums.length === 12) {
         const district = findDistrictInBlock(blockLines, places);
         if (district) {
+          const dsInfo = extractDsCountFromBlock(blockLines);
           result.set(district.p_code, {
             districtPcode: district.p_code,
             districtName: district.name_en,
@@ -188,6 +314,10 @@ export function extractSitrepDistrictTotals(
             safety_centers: nums[9],
             safe_families: nums[10],
             safe_persons: nums[11],
+            commenced_date: extractCommencedDateFromBlock(blockLines),
+            ds_divisions_count: dsInfo.count,
+            ds_divisions_label: dsInfo.label,
+            remarks: extractRemarksFromBlock(blockLines, district.name_en),
             districtTotalLine,
             blockLines: [...blockLines],
           });
@@ -212,7 +342,7 @@ export interface ReconcilableStagedAlert {
 function inferSitrepHazardFromBlock(
   blockLines: string[],
   rawText: string
-): { hazard: ExtractedAlertItem["hazard"]; nativeLevel: string; reason: string } {
+): { hazard: ExtractedAlertItem["hazard"]; hazardDesc: string; nativeLevel: string; reason: string } {
   const blockText = blockLines.join(" ");
   const lower = blockText.toLowerCase();
   const dsMatch = blockText.match(/\b(\d+\s+DS\s+Divisions?)\b/i);
@@ -242,11 +372,63 @@ function inferSitrepHazardFromBlock(
 
   return {
     hazard,
+    hazardDesc,
     nativeLevel: dsLabel ? `${hazardDesc} (${dsLabel})` : hazardDesc,
     reason: dsLabel
       ? `${hazardDesc} impacts reported across ${dsLabel} in DMC Situation Report.`
       : `${hazardDesc} impacts reported in DMC Situation Report.`,
   };
+}
+
+export function buildSitrepReason(params: {
+  hazardDesc?: string;
+  dsLabel?: string | null;
+  commencedDate?: string | null;
+  safetyCenters?: number | null;
+  safeFamilies?: number | null;
+  safePersons?: number | null;
+  remarks?: string | null;
+  existingReason?: string | null;
+}): string {
+  const parts: string[] = [];
+  const existing = (params.existingReason || "").trim();
+  const sincePart = params.commencedDate ? `since ${params.commencedDate}` : null;
+  const dsPart = params.dsLabel ? `across ${params.dsLabel}` : null;
+  const headerBits = ["Cumulative DMC Situation Report", sincePart, dsPart].filter(Boolean).join(" ");
+
+  if (existing && /cumulative dmc situation report/i.test(existing)) {
+    return existing;
+  }
+
+  const baseDesc = existing
+    ? existing.replace(/\.$/, "")
+    : `${params.hazardDesc || "Disaster"} impacts reported`;
+
+  const scopeNote = params.dsLabel
+    ? "district-level summary — individual DS divisions not listed by DMC"
+    : "district-level impact summary";
+
+  parts.push(`${headerBits} (${scopeNote}): ${baseDesc}.`);
+
+  const sc = params.safetyCenters ?? 0;
+  const sf = params.safeFamilies ?? 0;
+  const sp = params.safePersons ?? 0;
+  if (sc > 0 && (sf > 0 || sp > 0)) {
+    const alreadyMentionsSafe =
+      existing && new RegExp(`\\b${sf}\\s*famil`, "i").test(existing) && new RegExp(`\\b${sp}\\s*person`, "i").test(existing);
+    if (!alreadyMentionsSafe) {
+      parts.push(`Safety centers: ${sc} (${sf} families, ${sp} persons).`);
+    }
+  }
+
+  if (params.remarks) {
+    const normExisting = existing.toLowerCase();
+    if (!normExisting.includes(params.remarks.toLowerCase().slice(0, 20))) {
+      parts.push(`Remarks: ${params.remarks}.`);
+    }
+  }
+
+  return parts.join(" ");
 }
 
 export function computeSitrepSeverity(metrics: {
@@ -301,6 +483,15 @@ export function reconcileSitrepAlerts(
       // Deterministically create a district alert from the District Total table even if the LLM omitted it
       const place = districtPlaceByPcode.get(districtPcode);
       if (!place) continue;
+      const reason = buildSitrepReason({
+        hazardDesc: inferred.hazardDesc,
+        dsLabel: metrics.ds_divisions_label,
+        commencedDate: metrics.commenced_date,
+        safetyCenters: metrics.safety_centers,
+        safeFamilies: metrics.safe_families,
+        safePersons: metrics.safe_persons,
+        remarks: metrics.remarks,
+      });
       stagedAlerts.push({
         place,
         verificationStatus: "verified",
@@ -311,7 +502,7 @@ export function reconcileSitrepAlerts(
           hazard: inferred.hazard,
           severity: deterministicSeverity,
           native_level: inferred.nativeLevel,
-          reason: inferred.reason,
+          reason,
           source_snippet: metrics.districtTotalLine,
           affected_families: metrics.affected_families,
           affected_persons: metrics.affected_persons,
@@ -330,12 +521,23 @@ export function reconcileSitrepAlerts(
     }
 
     const target = entries[0];
+    const enrichedReason = buildSitrepReason({
+      hazardDesc: inferred.hazardDesc,
+      dsLabel: metrics.ds_divisions_label,
+      commencedDate: metrics.commenced_date,
+      safetyCenters: metrics.safety_centers,
+      safeFamilies: metrics.safe_families,
+      safePersons: metrics.safe_persons,
+      remarks: metrics.remarks,
+      existingReason: target.item.reason,
+    });
     target.item = {
       ...target.item,
       severity: deterministicSeverity,
       native_level: isPlaceholderSitrepNativeLevel(target.item.native_level)
         ? inferred.nativeLevel
         : target.item.native_level,
+      reason: enrichedReason,
       affected_families: metrics.affected_families,
       affected_persons: metrics.affected_persons,
       deaths: metrics.deaths,

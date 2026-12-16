@@ -2580,6 +2580,125 @@ test("/v1/status exposes active unverified alerts, failed URLs backoff diagnosti
   });
 });
 
+test("include_sitrep=false separates live early warnings from DMC SitRep and /v1/situation-report exposes cumulative totals", async () => {
+  const store = await buildTestStore();
+  await store.withWriteLock(async () => {
+    const sitrepDoc = await store.insertDocument({
+      source_system: "dmc_sitrep",
+      bulletin_type: "sitrep",
+      source_url: "https://www.dmc.gov.lk/images/dmcreports/Situation_Report_live.pdf",
+      content_hash: "sitrep-live-hash-1",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(47),
+      is_superseded: 0,
+      headline_summary: "Cumulative DMC situation report across affected districts.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: sitrepDoc.id,
+      source_system: "dmc_sitrep",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "heavy_rain",
+      severity: "high",
+      native_level: "Heavy Rain (10 DS Divisions)",
+      affected_families: 1204,
+      affected_persons: 3771,
+      deaths: 0,
+      injured: 0,
+      missing: 0,
+      houses_fully_damaged: 0,
+      houses_partially_damaged: 60,
+      safety_centers: 6,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Heavy rain and strong winds across 10 DS Divisions.",
+      source_snippet: "District Total 1204 3771 0 0 0 0 60 0 0 6 88 265",
+      verification_status: "verified",
+    });
+  });
+
+  await withServer(store, async (base) => {
+    // 1. Default API preserves backwards compatibility (returns both live warning + sitrep)
+    const defaultAlerts = await fetch(`${base}/v1/alerts`).then((r) => r.json());
+    assert.equal(defaultAlerts.alert_count, 2);
+    const sitrepItem = defaultAlerts.alerts.find((a: { source_system: string }) => a.source_system === "dmc_sitrep");
+    const liveItem = defaultAlerts.alerts.find((a: { source_system: string }) => a.source_system === "nbro_landslide");
+    assert.equal(sitrepItem.alert_kind, "situation_report");
+    assert.equal(liveItem.alert_kind, "early_warning");
+    assert.match(sitrepItem.reason, /^Cumulative DMC Situation Report across 10 DS Divisions/);
+    assert.match(sitrepItem.reason, /individual DS divisions not listed by DMC/);
+    assert.match(sitrepItem.reason, /Safety centers: 6 \(88 families, 265 persons\)/);
+
+    // 2. include_sitrep=false excludes dmc_sitrep across /v1/alerts, /geojson, /point, /place, /province, /cap, /summary
+    const liveOnly = await fetch(`${base}/v1/alerts?include_sitrep=false`).then((r) => r.json());
+    assert.equal(liveOnly.alert_count, 1);
+    assert.equal(liveOnly.query.include_sitrep, false);
+    assert.equal(liveOnly.alerts[0].alert_kind, "early_warning");
+
+    const geoLiveOnly = await fetch(`${base}/v1/alerts/geojson?include_sitrep=false`).then((r) => r.json());
+    assert.equal(geoLiveOnly.features.length, 1);
+    assert.equal(geoLiveOnly.features[0].properties.alert_kind, "early_warning");
+
+    // Point in Colombo DS (no direct DS warning, only district SitRep)
+    const colomboDefaultPoint = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.75`).then((r) => r.json());
+    assert.equal(colomboDefaultPoint.has_active_warning, true);
+    assert.equal(colomboDefaultPoint.has_live_warning, false);
+    assert.equal(colomboDefaultPoint.has_situation_report, true);
+
+    const colomboLivePoint = await fetch(`${base}/v1/alerts/point?lat=6.95&lon=79.75&include_sitrep=false`).then((r) =>
+      r.json()
+    );
+    assert.equal(colomboLivePoint.has_active_warning, false);
+    assert.equal(colomboLivePoint.has_live_warning, false);
+    assert.equal(colomboLivePoint.has_situation_report, false);
+    assert.equal(colomboLivePoint.alert_count, 0);
+
+    const capLive = await fetch(`${base}/v1/alerts/cap?include_sitrep=false`).then((r) => r.text());
+    assert.ok(capLive.includes("lk-alert-1"));
+    assert.equal(capLive.includes("dmc_sitrep"), false);
+
+    // /v1/summary?include_sitrep=false keeps active early warning count while preserving sitrep_totals
+    const summaryLive = await fetch(`${base}/v1/summary?include_sitrep=false`).then((r) => r.json());
+    assert.equal(summaryLive.total_alerts, 1);
+    assert.equal(summaryLive.totals.affected_families, 12);
+    assert.equal(summaryLive.sitrep_totals.district_count, 1);
+    assert.equal(summaryLive.sitrep_totals.affected_families, 1204);
+    assert.equal(summaryLive.sitrep_totals.safe_families, 88);
+    assert.equal(summaryLive.sitrep_totals.safe_persons, 265);
+
+    // 3. Dedicated /v1/situation-report endpoint
+    const sitrepResp = await fetch(`${base}/v1/situation-report?district=Colombo`);
+    assert.equal(sitrepResp.status, 200);
+    const sitrepEtag = sitrepResp.headers.get("etag");
+    assert.ok(sitrepEtag);
+    const sitrepBody = await sitrepResp.json();
+    assert.equal(sitrepBody.district_count, 1);
+    assert.equal(sitrepBody.totals.affected_families, 1204);
+    assert.equal(sitrepBody.totals.safe_families, 88);
+    assert.equal(sitrepBody.totals.safe_persons, 265);
+    assert.equal(sitrepBody.districts[0].district, "Colombo");
+    assert.equal(sitrepBody.districts[0].ds_divisions_count, 10);
+    assert.equal(sitrepBody.districts[0].metrics.safe_families, 88);
+
+    // ETag 304 check
+    const notMod = await fetch(`${base}/v1/situation-report?district=Colombo`, {
+      headers: { "If-None-Match": sitrepEtag! },
+    });
+    assert.equal(notMod.status, 304);
+
+    // Unknown district rejected with 404
+    assert.equal((await fetch(`${base}/v1/situation-report?district=Atlantis`)).status, 404);
+  });
+});
+
+
 
 
 

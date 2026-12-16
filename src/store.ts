@@ -17,8 +17,10 @@ import {
   SEVERITY_LABELS,
   SL_OFFSET_MINUTES,
 } from "./places.js";
+import { buildSitrepReason, parseSitrepDistrictTotalSnippet } from "./sitrep.js";
 import type {
   AlertEventRecord,
+  AlertKind,
   AlertRecord,
   AuditRejectedRecord,
   DocumentRecord,
@@ -87,6 +89,14 @@ export function getDefaultTtlHours(sourceSystem?: string | null, bulletinType?: 
     return DEFAULT_HYDROLOGY_TTL_HOURS;
   }
   return DEFAULT_ALERT_TTL_HOURS;
+}
+
+export function getAlertKind(sourceSystem: string, bulletinType?: string | null): AlertKind {
+  return sourceSystem === "dmc_sitrep" ||
+    bulletinType === "sitrep" ||
+    bulletinType === "drought_sitrep"
+    ? "situation_report"
+    : "early_warning";
 }
 
 const SUBBASIN_DISPLAY_NAMES: Record<string, string> = {
@@ -1504,6 +1514,22 @@ export class DisasterStore {
             ? sanitizeLocalizedHeadline(r.headline_summary_ta, "ta") || r.headline_summary
             : r.headline_summary;
 
+      const alertKind = getAlertKind(r.source_system, r.bulletin_type);
+      let reason = r.reason;
+      if (alertKind === "situation_report" && !/cumulative dmc situation report/i.test(reason)) {
+        const parsedTotals = parseSitrepDistrictTotalSnippet(r.source_snippet);
+        const dsMatch =
+          (r.native_level || "").match(/\b(\d+\s+DS\s+Divisions?)\b/i) ||
+          (r.reason || "").match(/\b(\d+\s+DS\s+Divisions?)\b/i);
+        reason = buildSitrepReason({
+          dsLabel: dsMatch ? dsMatch[1] : null,
+          safetyCenters: r.safety_centers ?? parsedTotals?.safety_centers ?? null,
+          safeFamilies: parsedTotals?.safe_families ?? null,
+          safePersons: parsedTotals?.safe_persons ?? null,
+          existingReason: r.reason,
+        });
+      }
+
       const item: Record<string, unknown> = {
         id: r.id,
         place: placeName,
@@ -1518,10 +1544,11 @@ export class DisasterStore {
         severity: r.severity,
         severity_label: severityMap[r.severity] || r.severity,
         native_level: r.native_level,
-        reason: r.reason,
+        reason,
         metrics,
         source_system: r.source_system,
         bulletin_type: r.bulletin_type || "general",
+        alert_kind: alertKind,
         headline_summary: headlineSummary,
         source_url: r.source_url,
         source_snippet: r.source_snippet,
@@ -1557,6 +1584,7 @@ export class DisasterStore {
     sinceMs?: number;
     include_unverified?: boolean;
     include_expired?: boolean;
+    include_sitrep?: boolean;
     nowMs?: number;
   }): Promise<JoinedAlert[]> {
     const clauses: string[] = ["d.is_superseded = 0"];
@@ -1577,6 +1605,10 @@ export class DisasterStore {
     if (options.bulletin_type) {
       clauses.push("COALESCE(NULLIF(d.bulletin_type, ''), 'general') = ?");
       params.push(options.bulletin_type);
+    }
+    if (options.include_sitrep === false) {
+      clauses.push("a.source_system != 'dmc_sitrep'");
+      clauses.push("COALESCE(NULLIF(d.bulletin_type, ''), 'general') NOT IN ('sitrep', 'drought_sitrep')");
     }
     if (options.admin_level) {
       clauses.push("a.admin_level = ?");
@@ -1762,14 +1794,20 @@ export class DisasterStore {
     return docs[0];
   }
 
-  async supersedeDocuments(
+  async getUnsupersededDocuments(
     sourceSystem: string | string[],
-    bulletinType: string | string[],
-    scopeKeys?: string[] | null
-  ): Promise<void> {
-    const activeDocs = await this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
-    if (!activeDocs.length) return;
-    const docIds = activeDocs.map((d) => d.id);
+    bulletinType: string | string[]
+  ): Promise<DocumentRecord[]> {
+    return this.getActiveDocumentsInScope(sourceSystem, bulletinType, null);
+  }
+
+  async getAlertsForDocument(docId: number): Promise<AlertRecord[]> {
+    const rs = await this.exec("SELECT * FROM alerts WHERE document_id = ? ORDER BY id ASC", [docId]);
+    return rowsToObjects<AlertRecord>(rs);
+  }
+
+  async supersedeDocumentIds(docIds: number[]): Promise<void> {
+    if (!docIds.length) return;
     const placeholders = docIds.map(() => "?").join(", ");
     await this.exec(
       `
@@ -1780,6 +1818,69 @@ export class DisasterStore {
       docIds
     );
     this.clearReadCache();
+  }
+
+  async snapshotAlertsForDocuments(
+    docIds: number[],
+    asOfMs = Date.now(),
+    excludeAdminLevels?: Set<string>
+  ): Promise<Map<string, ActiveAlertSnapshotEntry>> {
+    if (!docIds.length) return new Map();
+    const docPlaceholders = docIds.map(() => "?").join(", ");
+    const docsRs = await this.exec(
+      `SELECT * FROM documents WHERE id IN (${docPlaceholders})`,
+      docIds
+    );
+    const activeDocs = rowsToObjects<DocumentRecord>(docsRs).filter((doc) =>
+      isDocActive(doc, false, asOfMs)
+    );
+    if (!activeDocs.length) return new Map();
+
+    const activeIds = activeDocs.map((d) => d.id);
+    const alertPlaceholders = activeIds.map(() => "?").join(", ");
+    const rs = await this.exec(
+      `
+      SELECT * FROM alerts
+      WHERE document_id IN (${alertPlaceholders})
+      ORDER BY id ASC
+    `,
+      activeIds
+    );
+    const rows = rowsToObjects<AlertRecord>(rs);
+    const snapshot = new Map<string, ActiveAlertSnapshotEntry>();
+    for (const a of rows) {
+      if (excludeAdminLevels?.has(a.admin_level)) continue;
+      const pCode = a.ds_pcode || a.district_pcode || a.province_pcode;
+      const placeName =
+        (a.admin_level === "ds_division" ||
+        a.admin_level === "marine_zone" ||
+        a.admin_level === "river_basin"
+          ? a.ds_name || this.placesByPcode.get(pCode)?.name_en
+          : a.admin_level === "district"
+            ? a.district_name
+            : a.province_name) || pCode;
+      const key = `${pCode}::${a.hazard}`;
+      const existing = snapshot.get(key);
+      if (!existing || a.severity === "high") {
+        snapshot.set(key, {
+          admin_level: a.admin_level,
+          p_code: pCode,
+          place_name: placeName,
+          hazard: a.hazard,
+          severity: a.severity,
+        });
+      }
+    }
+    return snapshot;
+  }
+
+  async supersedeDocuments(
+    sourceSystem: string | string[],
+    bulletinType: string | string[],
+    scopeKeys?: string[] | null
+  ): Promise<void> {
+    const activeDocs = await this.getActiveDocumentsInScope(sourceSystem, bulletinType, scopeKeys);
+    await this.supersedeDocumentIds(activeDocs.map((d) => d.id));
   }
 
   async insertDocument(

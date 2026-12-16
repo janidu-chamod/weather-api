@@ -84,10 +84,35 @@ export const ExtractedAlertItemSchema = z.object({
   water_level_m: z.number().nullable().optional().default(null),
 });
 
+export type AlertKind = "early_warning" | "situation_report";
+export type ReportCategory = "early_warning" | "situation_report" | "routine_forecast";
+
+export const ReportCategorySchema = z.preprocess((v): ReportCategory | null => {
+  if (typeof v !== "string") return null;
+  const norm = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (
+    norm === "situation_report" ||
+    norm === "situation_summary" ||
+    norm === "impact_summary" ||
+    norm === "sitrep" ||
+    norm === "drought_sitrep"
+  ) {
+    return "situation_report";
+  }
+  if (norm === "routine_forecast" || norm === "routine_summary" || norm === "general_forecast") {
+    return "routine_forecast";
+  }
+  if (norm === "early_warning" || norm === "warning" || norm === "live_warning" || norm === "advisory") {
+    return "early_warning";
+  }
+  return null;
+}, z.enum(["early_warning", "situation_report", "routine_forecast"]).nullable());
+
 export const ExtractedReportSchema = z.object({
   issued_at: z.string().min(1),
   expires_at: z.string().nullable().optional().default(null),
   bulletin_type: z.string().nullable().optional().default(null),
+  report_category: ReportCategorySchema.optional().default(null),
   headline_summary: z.string().min(1),
   headline_summary_si: z.string().nullable().optional().default(null),
   headline_summary_ta: z.string().nullable().optional().default(null),
