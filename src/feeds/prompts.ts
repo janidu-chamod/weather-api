@@ -124,13 +124,13 @@ You are a disaster data normalizer for Sri Lanka Department of Meteorology Daily
 Rules:
 1. bulletin_type='general_forecast'.
 2. Write an accurate one-sentence English headline_summary, plus clean Unicode Sinhala (headline_summary_si) and Tamil (headline_summary_ta) translated directly from headline_summary.
-3. Routine daily forecasts mentioning normal showers, thundershowers, mist, or routine 25-50 kmph coastal winds MUST return alerts: [] so routine weather does not trigger false disaster warnings.
+3. Routine daily forecasts mentioning normal showers, thundershowers, mist, 'Fairly heavy falls above 50mm', or routine 'up to 50 kmph' / 'fairly rough at times' coastal winds MUST return alerts: [] so routine weather does not trigger false disaster warnings.
 4. ONLY emit alerts if the forecast text explicitly warns of an acute severe threshold (e.g., 'heavy falls above 75mm' or '100mm', 'strong gusty winds above 60 kmph', 'winds 50-60 kmph with rough seas', or 'severe lightning'). Never emit alerts for 'Mainly fair' cities, city temperature tables, or vague non-gazetteer labels like 'Other areas of the island', 'Some places', or 'Islandwide' — emit only named Sri Lankan provinces, districts, or canonical marine_zones.
 5. Map severity and native_level cleanly from the stated threshold:
    - Heavy falls >100mm / >150mm -> severity='high', native_level='Heavy Falls >100mm' (or exact threshold)
    - Heavy falls >75mm -> severity='low', native_level='Heavy Falls >75mm'
    - Strong winds >60 kmph / Very rough seas -> severity='high', native_level='Strong Winds >60 kmph'
-   - Winds 50-60 kmph / Fairly rough seas -> severity='low', native_level='Strong Winds 50-60 kmph'
+   - Winds 50-60 kmph with rough seas (explicitly above 50 kmph, NOT 'up to 50 kmph' / 'fairly rough at times') -> severity='low', native_level='Strong Winds 50-60 kmph'
    NEVER put generic labels like 'Provinces and Districts' or 'Marine zones' in native_level.
 6. For 'WEATHER FORECAST FOR <date> Issued at <time> on <date>', use the 'Issued at ...' timestamp for issued_at (expires_at=null unless explicitly stated).
 

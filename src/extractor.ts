@@ -971,10 +971,12 @@ export function verifySnippet(
     return "unverified_snippet";
   }
 
-  // For marine advisories, coordinate bounds and sea-area descriptions are
-  // inherently hard to match verbatim in PDF text extraction, so we allow
-  // a co-occurrence-based fallback when exact placement fails.
-  const isMarineBulletin = context?.item?.hazard === "strong_wind";
+  // For marine advisories, coordinate bounds (degree symbols, en-dashes) and sea-area
+  // descriptions can differ slightly in PDF extraction, so allow a scoped fallback
+  // when exact placement fails.
+  const isMarineZone =
+    context?.place?.admin_level === "marine_zone" ||
+    context?.item?.admin_level === "marine_zone";
 
   const verbatimIdx = cleanSnip.length >= 6 ? cleanPdf.indexOf(cleanSnip) : -1;
   let matchedInPdf = verbatimIdx !== -1;
@@ -994,15 +996,35 @@ export function verifySnippet(
     }
   }
 
-  if (!matchedInPdf && isMarineBulletin) {
-    // Marine-coordinate fallback: check that key canonical marine-zone tokens
-    // (e.g. "srilankadeepsea", "bay of bengal", port names) appear in the PDF,
-    // even if the exact LLM snippet isn't verbatim.
-    const marineTokens = ["srilankadeepsea", "bay of bengal", "arabian sea", "laccadive sea"];
-    const pdfHasMarineToken = marineTokens.some((t) => cleanPdf.includes(t));
-    const snippetHasMarineToken = marineTokens.some((t) => cleanSnip.includes(t));
-    if (pdfHasMarineToken && snippetHasMarineToken) {
-      matchedInPdf = true;
+  if (!matchedInPdf && isMarineZone) {
+    // Require the SAME canonical marine region to appear in both PDF and snippet
+    // (supporting spaced/hyphenated forms like "deep-sea" / "deep sea"), plus
+    // substantive context word co-occurrence in the PDF.
+    const marineRegionGroups: string[][] = [
+      ["deep sea", "deep-sea", "sri lanka deep sea", "srilankadeepsea"],
+      ["bay of bengal"],
+      ["arabian sea"],
+      ["laccadive sea"],
+      ["gulf of mannar"],
+      ["palk bay", "palk strait"],
+    ];
+    const sameRegionMatched = marineRegionGroups.some(
+      (group) =>
+        group.some((token) => cleanPdf.includes(token)) &&
+        group.some((token) => cleanSnip.includes(token))
+    );
+    if (sameRegionMatched) {
+      const contextWords = cleanSnip
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter(
+          (w) =>
+            w.length >= 4 &&
+            !["deep", "area", "areas", "bengal", "arabian", "laccadive", "mannar", "palk", "lanka"].includes(w)
+        );
+      if (contextWords.length > 0 && contextWords.some((w) => cleanPdf.includes(w))) {
+        matchedInPdf = true;
+      }
     }
   }
 
@@ -1051,6 +1073,17 @@ export function verifySnippet(
             if (targets.includes(context.place.normalized_name) && aliasKey.length >= 4) {
               anchorNeedles.add(aliasKey);
             }
+          }
+          const marineSurfaceMap: Record<string, string[]> = {
+            srilankadeepsea: ["deep-sea", "deep sea", "sri lanka deep sea"],
+            bayofbengal: ["bay of bengal"],
+            arabiansea: ["arabian sea"],
+            laccadivesea: ["laccadive sea"],
+            mannartoputtalam: ["gulf of mannar"],
+            kankesanthuraitomannar: ["palk bay", "palk strait"],
+          };
+          for (const phrase of marineSurfaceMap[context.place.normalized_name] ?? []) {
+            anchorNeedles.add(phrase);
           }
         }
       }

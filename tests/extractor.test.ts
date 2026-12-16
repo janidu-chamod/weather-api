@@ -4594,6 +4594,34 @@ test("verifySnippet matches MARINE_ZONE_ALIASES (deep-sea, EEZ) without false-ma
     }),
     "unverified_snippet"
   );
+
+  // Degree symbols / en-dashes / phrasing differences in marine coordinate advisories must still verify
+  const deepSeaDegPdf =
+    "Naval and fishing communities are advised not to venture into the deep-sea areas bounded by (02°S – 07°N) and (72°E – 78°E) until further notice.";
+  assert.equal(
+    verifySnippet(deepSeaSnip, deepSeaDegPdf, {
+      item: makeMarineItem(deepSeaSnip),
+      place: deepSea,
+    }),
+    "verified"
+  );
+
+  // Different marine region mentioned in snippet vs PDF must NOT falsely verify
+  const arabianSea: PlaceRecord = {
+    ...deepSea,
+    p_code: "LK-M02",
+    name_en: "Arabian Sea",
+    normalized_name: "arabiansea",
+  };
+  const bayOnlyPdf = "Low pressure area formed over the southeast Bay of Bengal with rough seas.";
+  const arabianHallucinatedSnip = "Strong winds warned over the Arabian Sea for multi-day boats.";
+  assert.equal(
+    verifySnippet(arabianHallucinatedSnip, bayOnlyPdf, {
+      item: { ...makeMarineItem(arabianHallucinatedSnip), location_name: "Arabian Sea" },
+      place: arabianSea,
+    }),
+    "unverified_snippet"
+  );
 });
 
 test("hasStructuredLocationTable allows all-Nil SitReps while preserving quality guard for populated SitReps", () => {
@@ -4726,20 +4754,16 @@ test("verifySnippet verifies DMC/NBRO DS spelling variants against canonical pla
     p_code: pCode,
     admin_level: "ds_division",
     name_en: nameEn,
-    name_si: nameEn,
-    name_ta: nameEn,
     normalized_name: normalizeName(nameEn),
     province_pcode: "LK8",
     province_name: "Uva",
     district_pcode: "LK81",
     district_name: district,
-    centroid_lat: 7.0,
-    centroid_lon: 81.0,
-    bbox_min_lon: 80.9,
-    bbox_min_lat: 6.9,
-    bbox_max_lon: 81.1,
-    bbox_max_lat: 7.1,
-    geometry_json: makePolygon(80.9, 6.9, 81.1, 7.1),
+    min_lon: 80.9,
+    min_lat: 6.9,
+    max_lon: 81.1,
+    max_lat: 7.1,
+    geometry: makePolygon(80.9, 6.9, 81.1, 7.1),
   });
 
   const makeItem = (loc: string, dist: string, snippet: string): ExtractedAlertItem => ({
