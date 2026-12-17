@@ -3,6 +3,7 @@ const PRESETS = {
   high: { path: "/v1/alerts/all", supportsLang: true },
   summary: { path: "/v1/summary", supportsLang: true },
   place: { path: "/v1/alerts/place?name=Badulla", supportsLang: true },
+  sitrep: { path: "/v1/situation-report", supportsLang: true },
   cap: { path: "/v1/alerts/cap", supportsLang: false },
 };
 

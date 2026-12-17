@@ -30,7 +30,7 @@ docs:
       - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=600, stale-while-revalidate=60`
       - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)
       - `/health`, error responses (`4xx` / `5xx`, including `429`): `Cache-Control: no-store`
-    - **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.
+    - **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/situation-report`, `/v1/status`, and `/v1/places/{p_code}/geometry`.
 
     ## Error Codes & Response Format
 
@@ -40,14 +40,20 @@ docs:
     | :--- | :--- | :--- |
     | `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |
     | `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |
-    | `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter, or an undocumented query parameter. |
-    | `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS divisions and marine zones. |
+    | `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter on `/v1/alerts`, or an undocumented query parameter. |
+    | `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province/district name with no match (`/v1/alerts/place`, `/v1/alerts/province`, `/v1/situation-report`), or a coordinate outside all Sri Lanka land DS divisions and marine zones. |
     | `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |
     | `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |
     | `500` | **Internal Server Error** | Unexpected server or database error. |
 
     ## Data Model & Domain Semantics
 
+    - **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert carries `alert_kind` (`"early_warning"` | `"situation_report"`) so clients never confuse cumulative damage reports with active emergency warnings:
+      - `alert_kind: "early_warning"`: Time-bound active forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).
+      - `alert_kind: "situation_report"`: Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries since an event commenced (individual DS divisions are not listed by DMC in SitRep tables).
+      - **`include_sitrep` parameter:** Defaults to `true` on `/v1/alerts*` and `/v1/summary`; pass **`include_sitrep=false`** to exclude cumulative SitRep entries and receive strictly live early warnings.
+      - **`has_live_warning` vs. `has_situation_report`:** On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, check `has_live_warning` for live emergency warnings vs. `has_situation_report` for cumulative SitRep data.
+      - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report metadata, national cumulative `totals` (`safe_families`, `safe_persons`), and per-district `districts` summaries.
     - **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).
     - **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: "river_basin"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.
     - **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.
@@ -61,9 +67,15 @@ docs:
     ```bash
     curl "/v1/alerts/point?lat=6.9271&lon=79.8612&lang=si"
     ```
-    Check `has_active_warning`, inspect `resolved_location` (returns DS Division + overlapping `river_basins` on land, or `admin_level: "marine_zone"` with `covering_zones` offshore), and render `alerts` sorted by severity.
+    Check `has_live_warning` vs. `has_situation_report`, inspect `resolved_location` (returns DS Division + overlapping `river_basins` on land, or `admin_level: "marine_zone"` with `covering_zones` offshore), and render `alerts` sorted by severity.
 
-    ### 2. Poll efficiently with `ETag` and `/v1/events`
+    ### 2. Separate live warnings from cumulative DMC Situation Reports
+    ```bash
+    curl "/v1/alerts/place?name=Anuradhapura&include_sitrep=false"
+    curl "/v1/situation-report?district=Anuradhapura"
+    ```
+
+    ### 3. Poll efficiently with `ETag` and `/v1/events`
     ```bash
     # Save the ETag header from the first request, then revalidate:
     curl -i -H 'If-None-Match: W/"a1b2c3d4e5f60718"' "/v1/alerts?severity=high"
@@ -71,15 +83,15 @@ docs:
     curl "/v1/events?limit=50"
     ```
 
-    ### 3. Render a live hazard map (Leaflet / Mapbox / QGIS)
+    ### 4. Render a live hazard map (Leaflet / Mapbox / QGIS)
     ```bash
-    curl "/v1/alerts/geojson?lang=en"
+    curl "/v1/alerts/geojson?lang=en&include_sitrep=false"
     ```
-    Load directly as a GeoJSON `FeatureCollection`. Style polygons using `feature.properties.severity` and `feature.properties.native_level`, and link popups to `feature.properties.source_url`.
+    Load directly as a GeoJSON `FeatureCollection`. Style polygons using `feature.properties.severity`, `feature.properties.native_level`, and `feature.properties.alert_kind`, and link popups to `feature.properties.source_url`.
 
-    ### 4. Consume OASIS CAP 1.2 XML
+    ### 5. Consume OASIS CAP 1.2 XML
     ```bash
-    curl "/v1/alerts/cap?severity=high"
+    curl "/v1/alerts/cap?severity=high&include_sitrep=false"
     ```
     Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks.
 

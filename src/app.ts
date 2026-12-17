@@ -671,7 +671,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       in: "query",
       schema: { type: "boolean", default: true },
       description:
-        "Include cumulative DMC Situation Report district entries (`alert_kind: situation_report`). Defaults to `true` for API backward compatibility; pass `false` to focus strictly on live early warnings.",
+        "Include cumulative **DMC Situation Report** district impact entries (`alert_kind: \"situation_report\"`, `source_system: \"dmc_sitrep\"`). Defaults to `true` for API backward compatibility. Pass `include_sitrep=false` to receive strictly live early warnings (`alert_kind: \"early_warning\"`); query `GET /v1/situation-report` for dedicated cumulative district impact totals.",
     };
     const hazardEnum = [
       "flood",
@@ -743,7 +743,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "  - `/v1/*` and `/openapi.json`: `Cache-Control: public, max-age=0, s-maxage=600, stale-while-revalidate=60`",
       "  - `/v1/places/{p_code}/geometry`: `Cache-Control: public, max-age=86400` (static boundaries)",
       "  - `/health`, error responses (`4xx` / `5xx`, including `429`): `Cache-Control: no-store`",
-      "- **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/status`, and `/v1/places/{p_code}/geometry`.",
+      "- **Conditional requests (`ETag` / `304`):** Send the previous response's `ETag` header in `If-None-Match` to receive an empty `304 Not Modified` when nothing changed. Supported on `/v1/alerts`, `/v1/alerts/{id}`, `/v1/alerts/all`, `/v1/alerts/geojson`, `/v1/documents`, `/v1/summary`, `/v1/situation-report`, `/v1/status`, and `/v1/places/{p_code}/geometry`.",
       "",
       "## Error Codes & Response Format",
       "",
@@ -753,14 +753,19 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "| :--- | :--- | :--- |",
       "| `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |",
       "| `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |",
-      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter, or an undocumented query parameter. |",
-      "| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province name with no match, or a coordinate outside all Sri Lanka land DS divisions and marine zones. |",
+      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter on `/v1/alerts`, or an undocumented query parameter. |",
+      "| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province/district name with no match (`/v1/alerts/place`, `/v1/alerts/province`, `/v1/situation-report`), or a coordinate outside all Sri Lanka land DS divisions and marine zones. |",
       "| `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |",
       "| `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |",
       "| `500` | **Internal Server Error** | Unexpected server or database error. |",
       "",
       "## Data Model & Domain Semantics",
       "",
+      "- **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert carries `alert_kind` (`\"early_warning\"` | `\"situation_report\"`) so clients never confuse cumulative damage reports with active emergency warnings:",
+      "  - `alert_kind: \"early_warning\"`: Time-bound active forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).",
+      "  - `alert_kind: \"situation_report\"`: Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries (affected families/persons, casualties, damaged houses, safety centers) since an event commenced. DMC SitRep tables aggregate by **district** and do not list individual DS divisions.",
+      "  - **`include_sitrep` parameter:** Defaults to `true` on `/v1/alerts*` and `/v1/summary` for API backward compatibility (the `/map` dashboard defaults SitRep overlays off). Pass **`include_sitrep=false`** to exclude SitRep entries and receive strictly live early warnings. On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, check **`has_live_warning`** (true only when a live early warning is active) vs. **`has_situation_report`** (true when only/also a cumulative SitRep is present); `has_active_warning` is `true` if either is present.",
+      "  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report document(s), national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` array (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`).",
       "- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).",
       "- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: \"river_basin\"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.",
       "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.",
@@ -774,9 +779,17 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "```bash",
       "curl \"/v1/alerts/point?lat=6.9271&lon=79.8612&lang=si\"",
       "```",
-      "Check `has_active_warning`, inspect `resolved_location` (returns DS Division + overlapping `river_basins` on land, or `admin_level: \"marine_zone\"` with `covering_zones` offshore), and render `alerts` sorted by severity.",
+      "Check `has_live_warning` (for live emergency warnings) vs. `has_situation_report` (for cumulative DMC SitRep summaries), inspect `resolved_location` (returns DS Division + overlapping `river_basins` on land, or `admin_level: \"marine_zone\"` with `covering_zones` offshore), and render `alerts` sorted by severity.",
       "",
-      "### 2. Poll efficiently with `ETag` and `/v1/events`",
+      "### 2. Separate live warnings from cumulative DMC Situation Reports",
+      "```bash",
+      "# Strictly live early warnings (exclude cumulative DMC SitRep summaries):",
+      "curl \"/v1/alerts/place?name=Anuradhapura&include_sitrep=false\"",
+      "# Dedicated cumulative DMC Situation Report district totals & safety centers:",
+      "curl \"/v1/situation-report?district=Anuradhapura\"",
+      "```",
+      "",
+      "### 3. Poll efficiently with `ETag` and `/v1/events`",
       "```bash",
       "# Save the ETag header from the first request, then revalidate:",
       "curl -i -H 'If-None-Match: W/\"a1b2c3d4e5f60718\"' \"/v1/alerts?severity=high\"",
@@ -784,15 +797,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "curl \"/v1/events?limit=50\"",
       "```",
       "",
-      "### 3. Render a live hazard map (Leaflet / Mapbox / QGIS)",
+      "### 4. Render a live hazard map (Leaflet / Mapbox / QGIS)",
       "```bash",
-      "curl \"/v1/alerts/geojson?lang=en\"",
+      "curl \"/v1/alerts/geojson?lang=en&include_sitrep=false\"",
       "```",
-      "Load directly as a GeoJSON `FeatureCollection`. Style polygons using `feature.properties.severity` and `feature.properties.native_level`, and link popups to `feature.properties.source_url`.",
+      "Load directly as a GeoJSON `FeatureCollection`. Style polygons using `feature.properties.severity`, `feature.properties.native_level`, and `feature.properties.alert_kind`, and link popups to `feature.properties.source_url`.",
       "",
-      "### 4. Consume OASIS CAP 1.2 XML",
+      "### 5. Consume OASIS CAP 1.2 XML",
       "```bash",
-      "curl \"/v1/alerts/cap?severity=high\"",
+      "curl \"/v1/alerts/cap?severity=high&include_sitrep=false\"",
       "```",
       "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks.",
       "",
@@ -908,7 +921,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 type: "string",
                 enum: ["early_warning", "situation_report"],
                 description:
-                  "`early_warning` for active forecasts/warnings or `situation_report` for cumulative DMC Situation Report impact summaries.",
+                  "Distinguishes live warnings from cumulative situation summaries: `\"early_warning\"` = active forecast/warning/advisory; `\"situation_report\"` = cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summary (not a DS-division emergency evacuation warning). Filter out SitReps with `include_sitrep=false`.",
                 example: "early_warning",
               },
               headline_summary: {
@@ -1081,9 +1094,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   },
                 },
               },
-              has_active_warning: { type: "boolean", example: true },
-              has_live_warning: { type: "boolean", example: true },
-              has_situation_report: { type: "boolean", example: false },
+              has_active_warning: {
+                type: "boolean",
+                description: "True when `alerts` is non-empty (`has_live_warning || has_situation_report`).",
+                example: true,
+              },
+              has_live_warning: {
+                type: "boolean",
+                description: "True only when at least one live early warning (`alert_kind: \"early_warning\"`) is active at this point. Use this (or `include_sitrep=false`) for emergency alert banners.",
+                example: true,
+              },
+              has_situation_report: {
+                type: "boolean",
+                description: "True when cumulative DMC Situation Report (`alert_kind: \"situation_report\"`) district data is present in `alerts`.",
+                example: false,
+              },
               alert_count: { type: "integer", example: 2 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
@@ -1105,9 +1130,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 description: "Included when the query matches multiple places (e.g. a District and DS Division with the same name).",
                 items: { $ref: "#/components/schemas/ResolvedPlaceSummary" },
               },
-              has_active_warning: { type: "boolean", example: true },
-              has_live_warning: { type: "boolean", example: true },
-              has_situation_report: { type: "boolean", example: false },
+              has_active_warning: {
+                type: "boolean",
+                description: "True when `alerts` is non-empty (`has_live_warning || has_situation_report`).",
+                example: true,
+              },
+              has_live_warning: {
+                type: "boolean",
+                description: "True only when at least one live early warning (`alert_kind: \"early_warning\"`) is active for the matched place.",
+                example: true,
+              },
+              has_situation_report: {
+                type: "boolean",
+                description: "True when cumulative DMC Situation Report (`alert_kind: \"situation_report\"`) district data is present in `alerts`.",
+                example: false,
+              },
               alert_count: { type: "integer", example: 3 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
@@ -1130,9 +1167,21 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   p_code: { type: "string", example: "LK8" },
                 },
               },
-              has_active_warning: { type: "boolean", example: true },
-              has_live_warning: { type: "boolean", example: true },
-              has_situation_report: { type: "boolean", example: false },
+              has_active_warning: {
+                type: "boolean",
+                description: "True when `alerts` is non-empty (`has_live_warning || has_situation_report`).",
+                example: true,
+              },
+              has_live_warning: {
+                type: "boolean",
+                description: "True only when at least one live early warning (`alert_kind: \"early_warning\"`) is active inside the province.",
+                example: true,
+              },
+              has_situation_report: {
+                type: "boolean",
+                description: "True when cumulative DMC Situation Report (`alert_kind: \"situation_report\"`) district data is present in `alerts`.",
+                example: false,
+              },
               alert_count: { type: "integer", example: 8 },
               alerts: { type: "array", items: { $ref: "#/components/schemas/AlertItem" } },
               meta: { $ref: "#/components/schemas/DatasetMeta" },
@@ -1297,32 +1346,38 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           },
           SituationReportResponse: {
             type: "object",
+            description: "Dedicated cumulative DMC Situation Report response with national impact totals and per-district summaries.",
             properties: {
               query: {
                 type: "object",
                 properties: {
-                  district: { type: "string", nullable: true },
-                  province: { type: "string", nullable: true },
+                  district: { type: "string", nullable: true, example: "Anuradhapura" },
+                  province: { type: "string", nullable: true, example: null },
                   include_expired: { type: "boolean", example: false },
                   lang: { type: "string", enum: ["en", "si", "ta"], example: "en" },
                 },
               },
-              document: { $ref: "#/components/schemas/DocumentItem", nullable: true },
+              document: {
+                allOf: [{ $ref: "#/components/schemas/DocumentItem" }],
+                nullable: true,
+                description: "Most recent active (or historical if `include_expired=true`) DMC Situation Report PDF metadata.",
+              },
               documents: { type: "array", items: { $ref: "#/components/schemas/DocumentItem" } },
               district_count: { type: "integer", example: 23 },
               totals: {
                 type: "object",
+                description: "National cumulative sums across matching districts (including safety center shelter occupancy `safe_families` and `safe_persons`).",
                 properties: {
-                  affected_families: { type: "integer" },
-                  affected_persons: { type: "integer" },
-                  deaths: { type: "integer" },
-                  injured: { type: "integer" },
-                  missing: { type: "integer" },
-                  houses_fully_damaged: { type: "integer" },
-                  houses_partially_damaged: { type: "integer" },
-                  safety_centers: { type: "integer" },
-                  safe_families: { type: "integer" },
-                  safe_persons: { type: "integer" },
+                  affected_families: { type: "integer", example: 29868 },
+                  affected_persons: { type: "integer", example: 96743 },
+                  deaths: { type: "integer", example: 1 },
+                  injured: { type: "integer", example: 11 },
+                  missing: { type: "integer", example: 0 },
+                  houses_fully_damaged: { type: "integer", example: 12 },
+                  houses_partially_damaged: { type: "integer", example: 1397 },
+                  safety_centers: { type: "integer", example: 76 },
+                  safe_families: { type: "integer", example: 2667 },
+                  safe_persons: { type: "integer", example: 8770 },
                 },
               },
               districts: {
@@ -1330,19 +1385,19 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 items: {
                   type: "object",
                   properties: {
-                    id: { type: "integer" },
-                    district: { type: "string", nullable: true },
-                    district_pcode: { type: "string", nullable: true },
-                    province: { type: "string" },
-                    hazard: { type: "string", enum: hazardEnum },
-                    hazard_label: { type: "string" },
-                    severity: { type: "string", enum: ["high", "low"] },
-                    severity_label: { type: "string" },
-                    native_level: { type: "string", nullable: true },
-                    ds_divisions_count: { type: "integer", nullable: true },
-                    commenced_at: { type: "string", nullable: true },
-                    reason: { type: "string" },
-                    remarks: { type: "string", nullable: true },
+                    id: { type: "integer", example: 1113 },
+                    district: { type: "string", nullable: true, example: "Anuradhapura" },
+                    district_pcode: { type: "string", nullable: true, example: "LK71" },
+                    province: { type: "string", example: "North Central" },
+                    hazard: { type: "string", enum: hazardEnum, example: "heavy_rain" },
+                    hazard_label: { type: "string", example: "Heavy Rain" },
+                    severity: { type: "string", enum: ["high", "low"], example: "high" },
+                    severity_label: { type: "string", example: "High" },
+                    native_level: { type: "string", nullable: true, example: "16 DS Divisions" },
+                    ds_divisions_count: { type: "integer", nullable: true, description: "Count of affected DS divisions reported in the SitRep district row.", example: 16 },
+                    commenced_at: { type: "string", nullable: true, description: "Event commenced date reported by DMC (when present).", example: "2026-12-10" },
+                    reason: { type: "string", example: "Cumulative DMC Situation Report across 16 DS Divisions (district-level summary — individual DS divisions not listed by DMC): Heavy rain and strong winds across 16 DS Divisions. Safety centers: 6 (50 families, 185 persons)." },
+                    remarks: { type: "string", nullable: true, description: "Optional district remarks extracted from the DMC Situation Report table." },
                     metrics: { type: "object", additionalProperties: { type: "number" } },
                     source_url: { type: "string", nullable: true },
                     issued_at: { type: "string", format: "date-time" },
@@ -1551,7 +1606,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "Filter active or historical disaster alerts with optional pagination",
             description:
-              "Returns active, verified alerts matching any combination of hazard, severity, source, bulletin type, administrative level, location (`district`, `province`, `p_code`), or `since` timestamp. Supports `ETag` / `If-None-Match` (`304`).",
+              "Returns active, verified alerts matching any combination of hazard, severity, source, bulletin type, administrative level, location (`district`, `province`, `p_code`), or `since` timestamp. Every item includes `alert_kind` (`\"early_warning\"` | `\"situation_report\"`); pass `include_sitrep=false` to exclude cumulative DMC Situation Report entries. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               {
@@ -1663,7 +1718,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "List all active high-severity warnings",
-            description: "Convenience endpoint returning all active alerts where `severity = \"high\"`. Supports `ETag` / `If-None-Match` (`304`).",
+            description:
+              "Convenience endpoint returning all active alerts where `severity = \"high\"`. Includes cumulative SitRep entries by default (`include_sitrep=true`); pass `include_sitrep=false` for strictly live high-severity warnings. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [includeGeoParam, includeSitrepParam, includeUnverifiedParam, langParam],
             responses: {
               "200": {
@@ -1682,7 +1738,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "Query active alerts at lat/lon coordinates",
             description:
-              "Performs point-in-polygon resolution across Sri Lanka DS Divisions, overlapping River Basins, and coastal/offshore Marine Zones (with tight shoreline GPS snapping for coastal points) and returns all active warnings covering that coordinate.",
+              "Performs point-in-polygon resolution across Sri Lanka DS Divisions, overlapping River Basins, and coastal/offshore Marine Zones (with tight shoreline GPS snapping for coastal points) and returns matching alerts. Check `has_live_warning` vs. `has_situation_report` (or pass `include_sitrep=false`) to distinguish live early warnings from district-level cumulative DMC Situation Reports.",
             parameters: [
               {
                 name: "lat",
@@ -1725,7 +1781,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "Query active alerts by District, DS Division, River Basin, Gauging Station, or Marine Zone name",
             description:
-              "Fuzzy lookup with Sri Lankan spelling aliases. Querying a **river basin** (e.g. `Kala Oya`, `Deduru Oya`, `Daduru Oya`, `Kelani Ganga`) returns basin-level alerts plus all active downstream DS-division river flood warnings and gauging-station water-level alerts in that basin and its sub-basins. Querying common **gauging stations or reservoirs** (e.g. `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolves to their host DS Division.",
+              "Fuzzy lookup with Sri Lankan spelling aliases. Querying a **river basin** (e.g. `Kala Oya`, `Deduru Oya`, `Daduru Oya`, `Kelani Ganga`) returns basin-level alerts plus all active downstream DS-division river flood warnings and gauging-station water-level alerts in that basin and its sub-basins. Querying common **gauging stations or reservoirs** (e.g. `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolves to their host DS Division. Check `has_live_warning` vs. `has_situation_report` (or pass `include_sitrep=false`) to separate live warnings from cumulative DMC Situation Reports.",
             parameters: [
               {
                 name: "name",
@@ -1760,7 +1816,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Query active alerts by Province name",
-            description: "Returns all active alerts inside the matched Sri Lankan Province, including overlapping river basin warnings.",
+            description:
+              "Returns all active alerts inside the matched Sri Lankan Province, including overlapping river basin warnings. Check `has_live_warning` vs. `has_situation_report` (or pass `include_sitrep=false`) to separate live early warnings from cumulative DMC Situation Report summaries.",
             parameters: [
               {
                 name: "name",
@@ -1792,7 +1849,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "GeoJSON FeatureCollection of matching alerts",
             description:
-              "Returns an RFC 7946 `FeatureCollection` of active alert polygons with alert fields in `properties` and dataset `meta` at the root. Ready for Leaflet, Mapbox GL, or QGIS. Supports `ETag` / `If-None-Match` (`304`).",
+              "Returns an RFC 7946 `FeatureCollection` of active alert polygons with alert fields (including `alert_kind`) in `properties` and dataset `meta` at the root. Pass `include_sitrep=false` to exclude cumulative DMC Situation Report polygons. Ready for Leaflet, Mapbox GL, or QGIS. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
@@ -1829,7 +1886,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "Unofficial OASIS CAP 1.2 XML alert document of active alerts",
             description:
-              "Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert. Marked `<status>Draft</status>` with an unofficial extraction `<note>`.",
+              "Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert. Marked `<status>Draft</status>` with an unofficial extraction `<note>`. Pass `include_sitrep=false` to emit strictly live early warnings.",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
@@ -1898,7 +1955,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Summary & Events"],
             summary: "Aggregate national KPIs, hazard counts, and district breakdown",
             description:
-              "Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, plus active document metadata and `sitrep_totals`. Supports `ETag` / `If-None-Match` (`304`).",
+              "Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, plus active document metadata and `sitrep_totals`. Pass `include_sitrep=false` to scope `total_alerts`, `by_hazard`, `by_source`, `by_district`, and `active_documents` strictly to live early warnings while still receiving national `sitrep_totals`. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [includeSitrepParam, includeUnverifiedParam, langParam],
             responses: {
               "200": {
@@ -1917,7 +1974,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Summary & Events"],
             summary: "Cumulative DMC Situation Report district impact breakdown and national totals",
             description:
-              "Dedicated endpoint for cumulative DMC Situation Reports (`dmc_sitrep`), returning district-level disaster impact counts, DS division counts, commenced dates, safety center totals, and PDF remarks separated from live early warnings.",
+              "Dedicated endpoint for cumulative DMC Situation Reports (`dmc_sitrep`), returning district-level disaster impact counts, DS division counts (`ds_divisions_count`), commenced dates (`commenced_at`), safety center occupancy (`safe_families`, `safe_persons`), and PDF `remarks` cleanly separated from live early warnings. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               {
                 name: "district",

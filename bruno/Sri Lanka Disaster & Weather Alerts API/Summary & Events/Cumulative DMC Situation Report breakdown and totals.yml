@@ -1,0 +1,50 @@
+info:
+  name: Cumulative DMC Situation Report breakdown and totals
+  type: http
+  seq: 3
+  tags:
+    - Summary & Events
+
+http:
+  method: GET
+  url: "{{baseUrl}}/v1/situation-report"
+  params:
+    - name: district
+      value: Anuradhapura
+      type: query
+      description: Filter SitRep entries by Sri Lankan District name or `p_code`.
+      disabled: true
+    - name: province
+      value: North Central
+      type: query
+      description: Filter SitRep entries by Sri Lankan Province name or `p_code`.
+      disabled: true
+    - name: include_expired
+      value: "false"
+      type: query
+      description: Include expired Situation Reports alongside active reports.
+      disabled: true
+    - name: lang
+      value: en
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+    - expression: res.body.district_count
+      operator: isNumber
+    - expression: res.body.totals.affected_families
+      operator: isNumber
+    - expression: res.body.districts
+      operator: isArray
