@@ -222,10 +222,12 @@ test("REST, spatial, GeoJSON, and CAP XML endpoints", async () => {
     const geomResp = await fetch(`${base}/v1/places/LK1127/geometry`);
     assert.equal(geomResp.status, 200);
     const etag = geomResp.headers.get("etag")!;
-    const notMod = await fetch(`${base}/v1/places/LK1127/geometry`, {
-      headers: { "If-None-Match": etag },
-    });
-    assert.equal(notMod.status, 304);
+    for (const ifNoneMatch of [etag, `W/${etag}`, `"nope", ${etag}`, "*"]) {
+      const notMod = await fetch(`${base}/v1/places/LK1127/geometry`, {
+        headers: { "If-None-Match": ifNoneMatch },
+      });
+      assert.equal(notMod.status, 304, `If-None-Match: ${ifNoneMatch} should revalidate`);
+    }
 
     // CAP 1.2 XML
     const capResp = await fetch(`${base}/v1/alerts/cap`);
@@ -2701,6 +2703,198 @@ test("include_sitrep=false separates live early warnings from DMC SitRep and /v1
 
     // Unknown district rejected with 404
     assert.equal((await fetch(`${base}/v1/situation-report?district=Atlantis`)).status, 404);
+  });
+});
+
+test("GET /v1/alerts/:id does not expose unverified alerts by default", async () => {
+  const store = await buildTestStore();
+  let unverifiedId = 0;
+  await store.withWriteLock(async () => {
+    const doc = await store.insertDocument({
+      source_system: "nbro_landslide",
+      bulletin_type: "landslide_ew",
+      source_url: "https://www.dmc.gov.lk/unverified-sample.pdf",
+      content_hash: "unverified-alert-hash-1",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(47),
+      is_superseded: 0,
+      headline_summary: "Unverified landslide bulletin",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    const alert = await store.insertAlert({
+      document_id: doc.id,
+      source_system: "nbro_landslide",
+      admin_level: "ds_division",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: "LK1127",
+      ds_name: "Thimbirigasyaya",
+      hazard: "landslide",
+      severity: "high",
+      native_level: "Level 3 (Red)",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Unverified fabricated warning",
+      source_snippet: "Unverified source snippet for enumeration test",
+      verification_status: "unverified_snippet",
+    });
+    unverifiedId = alert.id;
+  });
+
+  await withServer(store, async (base) => {
+    // Sanity check: the row exists and is reachable through the explicit opt-in list.
+    const withUnverified = await fetch(`${base}/v1/alerts?include_unverified=true`).then((r) => r.json());
+    assert.ok(withUnverified.alerts.some((a: { id: number }) => a.id === unverifiedId));
+
+    const byId = await fetch(`${base}/v1/alerts/${unverifiedId}`);
+    assert.equal(byId.status, 404, "Unverified alert must not be exposed by direct ID enumeration");
+    const body = await byId.json();
+    assert.equal("alert" in body, false);
+    assert.equal(JSON.stringify(body).includes("fabricated"), false);
+  });
+});
+
+test("active sitrep and drought_sitrep are not merged or double-counted by /v1/situation-report and /v1/summary", async () => {
+  const store = await buildTestStore();
+  await store.withWriteLock(async () => {
+    const sitrepDoc = await store.insertDocument({
+      source_system: "dmc_sitrep",
+      bulletin_type: "sitrep",
+      source_url: "https://www.dmc.gov.lk/images/dmcreports/Situation_Report_live.pdf",
+      content_hash: "sitrep-family-hash-1",
+      issued_at: sqlUtcOffset(-2),
+      expires_at: sqlUtcOffset(46),
+      is_superseded: 0,
+      headline_summary: "Cumulative DMC situation report across affected districts.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: sitrepDoc.id,
+      source_system: "dmc_sitrep",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "heavy_rain",
+      severity: "high",
+      native_level: "Heavy Rain (10 DS Divisions)",
+      affected_families: 1204,
+      affected_persons: 3771,
+      deaths: 0,
+      injured: 0,
+      missing: 0,
+      houses_fully_damaged: 0,
+      houses_partially_damaged: 60,
+      safety_centers: 6,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Heavy rain and strong winds across 10 DS Divisions.",
+      source_snippet: "District Total 1204 3771 0 0 0 0 60 0 0 6 88 265",
+      verification_status: "verified",
+    });
+
+    const droughtDoc = await store.insertDocument({
+      source_system: "dmc_sitrep",
+      bulletin_type: "drought_sitrep",
+      source_url: "https://www.dmc.gov.lk/images/dmcreports/Drought_Situation_Report_live.pdf",
+      content_hash: "drought-sitrep-family-hash-1",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(47),
+      is_superseded: 0,
+      headline_summary: "Cumulative DMC drought situation report across affected districts.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: droughtDoc.id,
+      source_system: "dmc_sitrep",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "general_disaster",
+      severity: "low",
+      native_level: "Drought (10 DS Divisions)",
+      affected_families: 500,
+      affected_persons: 1500,
+      deaths: 0,
+      injured: 0,
+      missing: 0,
+      houses_fully_damaged: 0,
+      houses_partially_damaged: 10,
+      safety_centers: 2,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Drought impacts across 10 DS Divisions.",
+      source_snippet: "District Total 500 1500 0 0 0 0 10 0 0 2 10 30",
+      verification_status: "verified",
+    });
+  });
+
+  await withServer(store, async (base) => {
+    const sitrepResp = await fetch(`${base}/v1/situation-report?district=Colombo`);
+    assert.equal(sitrepResp.status, 200);
+    const sitrep = await sitrepResp.json();
+
+    const colomboRows = sitrep.districts.filter((d: { district: string | null }) => d.district === "Colombo");
+    assert.equal(
+      colomboRows.length,
+      1,
+      "SitRep and drought SitRep rows for the same district must not both be returned as duplicate district entries"
+    );
+    assert.equal(sitrep.district_count, sitrep.districts.length);
+
+    const summedFamilies = sitrep.districts.reduce(
+      (sum: number, d: { metrics?: Record<string, number> }) =>
+        sum + (d.metrics?.affected_families ?? 0),
+      0
+    );
+    assert.equal(sitrep.totals.affected_families, summedFamilies);
+    assert.notEqual(
+      sitrep.totals.affected_families,
+      1704,
+      "Must not sum sitrep and drought_sitrep totals into one national figure"
+    );
+
+    const droughtResp = await fetch(
+      `${base}/v1/situation-report?district=Colombo&bulletin_type=drought_sitrep`
+    );
+    assert.equal(droughtResp.status, 200);
+    const drought = await droughtResp.json();
+    assert.equal(drought.query.bulletin_type, "drought_sitrep");
+    assert.equal(drought.district_count, 1);
+    assert.equal(drought.totals.affected_families, 500);
+    assert.equal(
+      (await fetch(`${base}/v1/situation-report?bulletin_type=general`)).status,
+      400
+    );
+
+    const summary = await fetch(`${base}/v1/summary?include_sitrep=false`).then((r) => r.json());
+    assert.equal(summary.sitrep_totals.district_count, sitrep.district_count);
+    assert.equal(summary.sitrep_totals.affected_families, sitrep.totals.affected_families);
+    assert.notEqual(
+      summary.sitrep_totals.affected_families,
+      1704,
+      "Summary sitrep_totals must not double-count both SitRep families"
+    );
   });
 });
 

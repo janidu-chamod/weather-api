@@ -53,6 +53,7 @@ const VALID_ADMIN_LEVELS = new Set([
   "river_basin",
 ]);
 const VALID_VERIFICATION_STATUSES = new Set(["verified", "unverified_snippet"]);
+const VALID_SITREP_BULLETIN_TYPES = new Set(["sitrep", "drought_sitrep"]);
 const VALID_LANGS = new Set<Lang>(["en", "si", "ta"]);
 
 function parseOptionalEnum<T extends string>(
@@ -441,7 +442,7 @@ export const ROUTE_QUERY_PARAMS: Record<string, readonly string[]> = {
   "/v1/events": ["limit"],
   "/v1/places/search": ["level", "limit", "q"],
   "/v1/places/{p_code}/geometry": [],
-  "/v1/situation-report": ["district", "include_expired", "lang", "province"],
+  "/v1/situation-report": ["bulletin_type", "district", "include_expired", "lang", "province"],
   "/v1/status": ["lang"],
   "/v1/summary": ["include_sitrep", "include_unverified", "lang"],
 };
@@ -765,7 +766,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "  - `alert_kind: \"early_warning\"`: Time-bound active forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).",
       "  - `alert_kind: \"situation_report\"`: Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries (affected families/persons, casualties, damaged houses, safety centers) since an event commenced. DMC SitRep tables aggregate by **district** and do not list individual DS divisions.",
       "  - **`include_sitrep` parameter:** Defaults to `true` on `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard so web and API defaults match. Uncheck `SitRep` on `/map` or pass **`include_sitrep=false`** to exclude SitRep entries and receive strictly live early warnings. On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, check **`has_live_warning`** (true only when a live early warning is active) vs. **`has_situation_report`** (true when only/also a cumulative SitRep is present); `has_active_warning` is `true` if either is present.",
-      "  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report document(s), national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` array (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`).",
+      "  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report document(s), national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` array (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`). Regular `sitrep` (default) and `drought_sitrep` are independent cumulative families selected via `bulletin_type` and are never summed together; `/v1/summary` `sitrep_totals` reports the regular `sitrep` family.",
       "- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).",
       "- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: \"river_basin\"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.",
       "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.",
@@ -1309,7 +1310,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
               sitrep_totals: {
                 type: "object",
-                description: "Active DMC Situation Report cumulative impact totals (always reported regardless of `include_sitrep`).",
+                description: "Active regular DMC Situation Report (`bulletin_type = \"sitrep\"`) cumulative impact totals (always reported regardless of `include_sitrep`). `drought_sitrep` is a separate cumulative family and is not summed into these totals.",
                 properties: {
                   district_count: { type: "integer", example: 23 },
                   affected_families: { type: "integer", example: 37371 },
@@ -1351,6 +1352,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               query: {
                 type: "object",
                 properties: {
+                  bulletin_type: { type: "string", enum: ["sitrep", "drought_sitrep"], example: "sitrep" },
                   district: { type: "string", nullable: true, example: "Anuradhapura" },
                   province: { type: "string", nullable: true, example: null },
                   include_expired: { type: "boolean", example: false },
@@ -1690,7 +1692,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Retrieve a single alert by numeric ID",
-            description: "Returns `{ alert, meta }` for a single alert ID (including historical/expired rows if still stored). Supports `ETag` / `If-None-Match` (`304`).",
+            description: "Returns `{ alert, meta }` for a single active, verified alert ID. Unverified, superseded, and expired rows are hidden by default. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               {
                 name: "id",
@@ -1974,8 +1976,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Summary & Events"],
             summary: "Cumulative DMC Situation Report district impact breakdown and national totals",
             description:
-              "Dedicated endpoint for cumulative DMC Situation Reports (`dmc_sitrep`), returning district-level disaster impact counts, DS division counts (`ds_divisions_count`), commenced dates (`commenced_at`), safety center occupancy (`safe_families`, `safe_persons`), and PDF `remarks` cleanly separated from live early warnings. Supports `ETag` / `If-None-Match` (`304`).",
+              "Dedicated endpoint for cumulative DMC Situation Reports (`dmc_sitrep`), returning district-level disaster impact counts, DS division counts (`ds_divisions_count`), commenced dates (`commenced_at`), safety center occupancy (`safe_families`, `safe_persons`), and PDF `remarks` cleanly separated from live early warnings. Regular `sitrep` and `drought_sitrep` are separate cumulative families; select one with `bulletin_type` (defaults to `sitrep`) so families are never summed together. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
+              {
+                name: "bulletin_type",
+                in: "query",
+                schema: { type: "string", enum: ["sitrep", "drought_sitrep"], default: "sitrep" },
+                description:
+                  "Cumulative DMC Situation Report family to return. Defaults to `sitrep`; pass `drought_sitrep` for drought reports. Families are aggregated independently and never merged.",
+              },
               {
                 name: "district",
                 in: "query",
@@ -1998,7 +2007,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 content: { "application/json": { schema: { $ref: "#/components/schemas/SituationReportResponse" } } },
               },
               "304": notModifiedResponse,
-              "400": errorRef("Invalid `lang` or parameter length.", "Unsupported language 'fr'. Supported values: en, si, ta."),
+              "400": errorRef(
+                "Invalid `bulletin_type`, `lang`, or parameter length.",
+                "Invalid 'bulletin_type' value 'general'. Allowed values: sitrep, drought_sitrep."
+              ),
               "404": errorRef("Unknown district or province filter.", "Could not match district 'Atlantis' to a Sri Lankan District."),
               "500": internalErrorResponse,
             },
@@ -3255,6 +3267,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const sitrepDistrictSet = new Set<string>();
     for (const a of allActiveAlerts) {
       if (getAlertKind(a.source_system, a.bulletin_type) !== "situation_report") continue;
+      // Regular `sitrep` and `drought_sitrep` are independent cumulative families.
+      // Keep summary totals aligned with /v1/situation-report's default (`sitrep`).
+      if (a.bulletin_type === "drought_sitrep") continue;
       if (a.district_pcode) sitrepDistrictSet.add(a.district_pcode);
       sitrepTotals.affected_families += a.affected_families ?? 0;
       sitrepTotals.affected_persons += a.affected_persons ?? 0;
@@ -3383,6 +3398,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (langRes.error) return res.status(400).json({ detail: langRes.error });
     const lang = langRes.value;
     const includeExpired = parseBool(req.query.include_expired);
+    const bulletinTypeRes = parseOptionalEnum(
+      req.query.bulletin_type,
+      VALID_SITREP_BULLETIN_TYPES,
+      "bulletin_type"
+    );
+    if (bulletinTypeRes.error) return res.status(400).json({ detail: bulletinTypeRes.error });
+    const sitrepBulletinType = bulletinTypeRes.value ?? "sitrep";
 
     const districtRaw =
       typeof req.query.district === "string" && req.query.district.trim()
@@ -3439,11 +3461,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     const [rawDocs, rawRows, meta] = await Promise.all([
       store.queryDocuments({
         source_system: "dmc_sitrep",
+        bulletin_type: sitrepBulletinType,
         include_expired: includeExpired,
         limit: 20,
       }),
       store.queryFilteredAlerts({
         source_system: "dmc_sitrep",
+        bulletin_type: sitrepBulletinType,
         district_pcode: districtPcode,
         province_pcode: provincePcode,
         include_expired: includeExpired,
@@ -3549,6 +3573,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     return sendJsonWithEtag(req, res, {
       query: {
+        bulletin_type: sitrepBulletinType,
         district: districtRaw ?? null,
         province: provinceRaw ?? null,
         include_expired: includeExpired,
@@ -3661,7 +3686,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
 
     const geomStr = JSON.stringify(place.geometry);
     const etag = `"${crypto.createHash("sha256").update(geomStr, "utf-8").digest("hex").slice(0, 16)}"`;
-    if (req.header("if-none-match") === etag) {
+    if (etagMatches(req.header("if-none-match"), etag)) {
       res.setHeader("ETag", etag);
       res.setHeader("Cache-Control", "public, max-age=86400");
       return res.sendStatus(304);

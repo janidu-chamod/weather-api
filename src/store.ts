@@ -1100,13 +1100,29 @@ export class DisasterStore {
     });
   }
 
-  async getAlertById(alertId: number): Promise<JoinedAlert | null> {
+  async getAlertById(
+    alertId: number,
+    options: {
+      include_unverified?: boolean;
+      include_expired?: boolean;
+      include_superseded?: boolean;
+    } = {}
+  ): Promise<JoinedAlert | null> {
+    const clauses: string[] = ["a.id = ?"];
+    const params: Array<string | number> = [alertId];
+    if (!options.include_unverified) {
+      clauses.push("a.verification_status = 'verified'");
+    }
+    if (!options.include_superseded) {
+      clauses.push("d.is_superseded = 0");
+    }
     const rs = await this.exec(
       `
       SELECT
         a.*,
         d.issued_at AS issued_at,
         d.expires_at AS expires_at,
+        d.is_superseded AS doc_is_superseded,
         COALESCE(NULLIF(d.bulletin_type, ''), 'general') AS bulletin_type,
         d.headline_summary AS headline_summary,
         d.headline_summary_si AS headline_summary_si,
@@ -1114,12 +1130,29 @@ export class DisasterStore {
         d.source_url AS source_url
       FROM alerts a
       INNER JOIN documents d ON d.id = a.document_id
-      WHERE a.id = ?
+      WHERE ${clauses.join(" AND ")}
       LIMIT 1
     `,
-      [alertId]
+      params
     );
-    return rowsToObjects<JoinedAlert>(rs)[0] ?? null;
+    const row = rowsToObjects<JoinedAlert & { doc_is_superseded: number }>(rs)[0];
+    if (!row) return null;
+    const { doc_is_superseded, ...alert } = row;
+    if (
+      !isDocActive(
+        {
+          is_superseded: doc_is_superseded,
+          issued_at: alert.issued_at,
+          expires_at: alert.expires_at,
+          source_system: alert.source_system,
+          bulletin_type: alert.bulletin_type,
+        },
+        Boolean(options.include_expired)
+      )
+    ) {
+      return null;
+    }
+    return alert;
   }
 
   async queryDocuments(
