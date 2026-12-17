@@ -7,7 +7,7 @@ This is a direction document, not a schedule. Items move between sections when a
 trigger fires or a decision changes; nothing here is a commitment until it has a
 concrete acceptance criterion.
 
-- **Last reviewed:** 2026-12-17
+- **Last reviewed:** 2026-12-18
 - **Production today:** Vercel (static dashboard + read-only function) with Turso,
   ingestion by a GitHub Actions workflow triggered every 30 minutes.
 - **Status legend:** `now` = actively being worked · `next` = agreed, waiting on a
@@ -130,6 +130,10 @@ with no image work and no deployment.
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-18 | Enriched `GET /v1/alerts/cap` to match `/v1/alerts/geojson` filters with `lang` localization, CAP metadata parameters, `<certainty>` (`Observed` for SitReps / `Likely` for live warnings), urgency mapping, and WGS84 `<polygon>` areas | Makes the CAP 1.2 Draft feed useful to aggregators while preserving `<status>Draft</status>` and unofficial-extraction semantics |
+| 2026-12-18 | Hardened alert lookup/filtering and split cumulative SitRep families: `/v1/alerts/:id` hides unverified, superseded, and expired rows; `/v1/summary` reports `sitrep_totals` and `drought_sitrep_totals` separately and excludes drought impacts from `totals`/`by_district`; `/v1/situation-report` selects one family via `bulletin_type` | Keeps cumulative drought summaries from mixing with weather alerts or regular SitReps while keeping public responses strict and predictable |
+| 2026-12-18 | Added deterministic DMC SitRep parsing/reconciliation, drought-specific family detection, and synced OpenAPI/website/Bruno/tests (110 tests) | Reduces LLM dependency and locks regular-vs-drought SitRep and CAP filter behavior against regressions |
+| 2026-12-18 | Moved Vercel staging into `scripts/stage-vercel.mjs` and extended `npm run security:check` to verify `vercel.json` page-header parity, static-asset rules, command length limits, and Dockerfile hardening | Keeps the deploy command within Vercel's 256-character limit and fails builds when header or staging configuration drifts |
 | 2026-12-17 | Added `alert_kind`, `include_sitrep` (`default=true`), and `GET /v1/situation-report`; aligned `/map` and `/` defaults with the API | Keeps cumulative DMC Situation Reports distinct from live early warnings (`has_live_warning` vs. `has_situation_report`) without breaking existing API consumers; `/map` checks SitRep on by default with real severity colors underneath live warnings |
 | 2026-12-10 | Vercel remains the production host; Docker is the last track, started only after v1 is complete | The static dashboard is CDN-served at zero invocation cost, the API is read-only, and Turso removes database operations. Self-hosting adds TLS, backups, monitoring and scheduling work with no current user-facing benefit; finish v1 first. |
 | 2026-12-09 | Dashboard pages and assets are served from the CDN; only `/v1/*`, `/health`, `/openapi.json` and `/docs` reach the function | A catch-all rewrite started a function for every asset request |
