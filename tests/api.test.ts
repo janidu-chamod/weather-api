@@ -2706,11 +2706,14 @@ test("include_sitrep=false separates live early warnings from DMC SitRep and /v1
   });
 });
 
-test("GET /v1/alerts/:id does not expose unverified alerts by default", async () => {
+test("GET /v1/alerts/:id enforces verified, non-superseded, and active checks", async () => {
   const store = await buildTestStore();
   let unverifiedId = 0;
+  let supersededId = 0;
+  let expiredId = 0;
+  let activeId = 0;
   await store.withWriteLock(async () => {
-    const doc = await store.insertDocument({
+    const unverifiedDoc = await store.insertDocument({
       source_system: "nbro_landslide",
       bulletin_type: "landslide_ew",
       source_url: "https://www.dmc.gov.lk/unverified-sample.pdf",
@@ -2722,8 +2725,8 @@ test("GET /v1/alerts/:id does not expose unverified alerts by default", async ()
       headline_summary_si: null,
       headline_summary_ta: null,
     });
-    const alert = await store.insertAlert({
-      document_id: doc.id,
+    const unverifiedAlert = await store.insertAlert({
+      document_id: unverifiedDoc.id,
       source_system: "nbro_landslide",
       admin_level: "ds_division",
       province_pcode: "LK1",
@@ -2749,25 +2752,209 @@ test("GET /v1/alerts/:id does not expose unverified alerts by default", async ()
       source_snippet: "Unverified source snippet for enumeration test",
       verification_status: "unverified_snippet",
     });
-    unverifiedId = alert.id;
+    unverifiedId = unverifiedAlert.id;
+
+    const supersededDoc = await store.insertDocument({
+      source_system: "nbro_landslide",
+      bulletin_type: "landslide_ew",
+      source_url: "https://www.dmc.gov.lk/superseded-sample.pdf",
+      content_hash: "superseded-alert-hash-1",
+      issued_at: sqlUtcOffset(-6),
+      expires_at: sqlUtcOffset(42),
+      is_superseded: 1,
+      headline_summary: "Superseded landslide bulletin",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    const supersededAlert = await store.insertAlert({
+      document_id: supersededDoc.id,
+      source_system: "nbro_landslide",
+      admin_level: "ds_division",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: "LK1103",
+      ds_name: "Colombo",
+      hazard: "landslide",
+      severity: "high",
+      native_level: "Level 3 (Red)",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Superseded bulletin row",
+      source_snippet: "Superseded snippet",
+      verification_status: "verified",
+    });
+    supersededId = supersededAlert.id;
+
+    const expiredDoc = await store.insertDocument({
+      source_system: "meteo_advisory",
+      bulletin_type: "heavy_rain_advisory",
+      source_url: "https://www.dmc.gov.lk/expired-sample.pdf",
+      content_hash: "expired-alert-hash-1",
+      issued_at: sqlUtcOffset(-72),
+      expires_at: sqlUtcOffset(-12),
+      is_superseded: 0,
+      headline_summary: "Expired rain advisory",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    const expiredAlert = await store.insertAlert({
+      document_id: expiredDoc.id,
+      source_system: "meteo_advisory",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "heavy_rain",
+      severity: "low",
+      native_level: "Advisory",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Expired advisory row",
+      source_snippet: "Expired snippet",
+      verification_status: "verified",
+    });
+    expiredId = expiredAlert.id;
+
+    const activeDoc = await store.insertDocument({
+      source_system: "meteo_advisory",
+      bulletin_type: "heavy_rain_advisory",
+      source_url: "https://www.dmc.gov.lk/active-sample.pdf",
+      content_hash: "active-alert-hash-1",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(23),
+      is_superseded: 0,
+      headline_summary: "Active rain advisory",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    const activeAlert = await store.insertAlert({
+      document_id: activeDoc.id,
+      source_system: "meteo_advisory",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "heavy_rain",
+      severity: "high",
+      native_level: "Amber",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Active verified warning",
+      source_snippet: "Active snippet",
+      verification_status: "verified",
+    });
+    activeId = activeAlert.id;
   });
 
   await withServer(store, async (base) => {
-    // Sanity check: the row exists and is reachable through the explicit opt-in list.
+    // Sanity check: the unverified row exists and is reachable through the explicit opt-in list.
     const withUnverified = await fetch(`${base}/v1/alerts?include_unverified=true`).then((r) => r.json());
     assert.ok(withUnverified.alerts.some((a: { id: number }) => a.id === unverifiedId));
 
-    const byId = await fetch(`${base}/v1/alerts/${unverifiedId}`);
-    assert.equal(byId.status, 404, "Unverified alert must not be exposed by direct ID enumeration");
-    const body = await byId.json();
-    assert.equal("alert" in body, false);
-    assert.equal(JSON.stringify(body).includes("fabricated"), false);
+    const byUnverified = await fetch(`${base}/v1/alerts/${unverifiedId}`);
+    assert.equal(byUnverified.status, 404, "Unverified alert must not be exposed by direct ID enumeration");
+    const unverifiedBody = await byUnverified.json();
+    assert.equal("alert" in unverifiedBody, false);
+    assert.equal(JSON.stringify(unverifiedBody).includes("fabricated"), false);
+
+    assert.equal(
+      (await fetch(`${base}/v1/alerts/${supersededId}`)).status,
+      404,
+      "Superseded alert must not be exposed by direct ID lookup"
+    );
+    assert.equal(
+      (await fetch(`${base}/v1/alerts/${expiredId}`)).status,
+      404,
+      "Expired alert must not be exposed by direct ID lookup"
+    );
+    assert.equal(
+      (await fetch(`${base}/v1/alerts/${activeId}?include_unverified=true`)).status,
+      400,
+      "Undocumented include_unverified query parameter on /v1/alerts/:id must return 400"
+    );
+
+    const byActive = await fetch(`${base}/v1/alerts/${activeId}`);
+    assert.equal(byActive.status, 200);
+    const activeBody = await byActive.json();
+    assert.equal(activeBody.alert.id, activeId);
   });
 });
 
 test("active sitrep and drought_sitrep are not merged or double-counted by /v1/situation-report and /v1/summary", async () => {
   const store = await buildTestStore();
   await store.withWriteLock(async () => {
+    const olderExpiredSitrepDoc = await store.insertDocument({
+      source_system: "dmc_sitrep",
+      bulletin_type: "sitrep",
+      source_url: "https://www.dmc.gov.lk/images/dmcreports/Situation_Report_older_expired.pdf",
+      content_hash: "sitrep-family-hash-older-expired",
+      issued_at: sqlUtcOffset(-96),
+      expires_at: sqlUtcOffset(-48),
+      is_superseded: 0,
+      headline_summary: "Older expired un-superseded DMC situation report.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: olderExpiredSitrepDoc.id,
+      source_system: "dmc_sitrep",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "heavy_rain",
+      severity: "high",
+      native_level: "Heavy Rain (8 DS Divisions)",
+      affected_families: 900,
+      affected_persons: 2700,
+      deaths: 0,
+      injured: 0,
+      missing: 0,
+      houses_fully_damaged: 0,
+      houses_partially_damaged: 30,
+      safety_centers: 4,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Older cumulative report for Colombo.",
+      source_snippet: "District Total 900 2700 0 0 0 0 30 0 0 4 50 150",
+      verification_status: "verified",
+    });
+
     const sitrepDoc = await store.insertDocument({
       source_system: "dmc_sitrep",
       bulletin_type: "sitrep",
@@ -2874,6 +3061,20 @@ test("active sitrep and drought_sitrep are not merged or double-counted by /v1/s
       "Must not sum sitrep and drought_sitrep totals into one national figure"
     );
 
+    const sitrepWithExpired = await fetch(
+      `${base}/v1/situation-report?district=Colombo&include_expired=true`
+    ).then((r) => r.json());
+    assert.equal(
+      sitrepWithExpired.district_count,
+      1,
+      "Multiple un-superseded SitRep docs with include_expired=true must deduplicate by district"
+    );
+    assert.equal(
+      sitrepWithExpired.totals.affected_families,
+      1204,
+      "Deduplication must retain only the newest report's district row (1204, not 1204 + 900)"
+    );
+
     const droughtResp = await fetch(
       `${base}/v1/situation-report?district=Colombo&bulletin_type=drought_sitrep`
     );
@@ -2885,6 +3086,22 @@ test("active sitrep and drought_sitrep are not merged or double-counted by /v1/s
     assert.equal(
       (await fetch(`${base}/v1/situation-report?bulletin_type=general`)).status,
       400
+    );
+
+    const summaryDefault = await fetch(`${base}/v1/summary`).then((r) => r.json());
+    assert.equal(summaryDefault.sitrep_totals.affected_families, 1204);
+    assert.equal(
+      summaryDefault.totals.affected_families,
+      1216,
+      "Default /v1/summary totals must equal live warning (12) + regular sitrep (1204) without summing drought_sitrep (500)"
+    );
+    const colomboSummary = summaryDefault.by_district.find(
+      (d: { district: string }) => d.district === "Colombo"
+    );
+    assert.equal(
+      colomboSummary?.affected_families,
+      1216,
+      "Default /v1/summary by_district must not merge drought_sitrep impact counts into regular sitrep"
     );
 
     const summary = await fetch(`${base}/v1/summary?include_sitrep=false`).then((r) => r.json());

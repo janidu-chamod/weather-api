@@ -1692,7 +1692,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           get: {
             tags: ["Alerts"],
             summary: "Retrieve a single alert by numeric ID",
-            description: "Returns `{ alert, meta }` for a single active, verified alert ID. Unverified, superseded, and expired rows are hidden by default. Supports `ETag` / `If-None-Match` (`304`).",
+            description: "Returns `{ alert, meta }` for a single active, verified alert ID. Unverified, superseded, and expired rows are not returned. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
               {
                 name: "id",
@@ -3251,6 +3251,34 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       ? allActiveAlerts
       : allActiveAlerts.filter((a) => getAlertKind(a.source_system, a.bulletin_type) === "early_warning");
 
+    const alertIssuedMs = (issuedAt: string): number => {
+      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(issuedAt)
+        ? `${issuedAt.replace(" ", "T")}Z`
+        : issuedAt;
+      const ms = Date.parse(normalized);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+
+    const sitrepDistrictRows = new Map<string, (typeof allActiveAlerts)[number]>();
+    for (const a of allActiveAlerts) {
+      if (getAlertKind(a.source_system, a.bulletin_type) !== "situation_report") continue;
+      // Regular `sitrep` and `drought_sitrep` are independent cumulative families.
+      // Keep summary totals aligned with /v1/situation-report's default (`sitrep`).
+      if (a.bulletin_type === "drought_sitrep") continue;
+      const dKey = a.district_pcode || a.district_name || String(a.id);
+      const prev = sitrepDistrictRows.get(dKey);
+      if (
+        !prev ||
+        alertIssuedMs(a.issued_at) > alertIssuedMs(prev.issued_at) ||
+        (alertIssuedMs(a.issued_at) === alertIssuedMs(prev.issued_at) &&
+          (a.document_id > prev.document_id || (a.document_id === prev.document_id && a.id > prev.id)))
+      ) {
+        sitrepDistrictRows.set(dKey, a);
+      }
+    }
+    const canonicalSitrepIds = new Set([...sitrepDistrictRows.values()].map((a) => a.id));
+    const hasRegularSitrep = sitrepDistrictRows.size > 0;
+
     const sitrepTotals = {
       district_count: 0,
       affected_families: 0,
@@ -3265,11 +3293,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       safe_persons: 0,
     };
     const sitrepDistrictSet = new Set<string>();
-    for (const a of allActiveAlerts) {
-      if (getAlertKind(a.source_system, a.bulletin_type) !== "situation_report") continue;
-      // Regular `sitrep` and `drought_sitrep` are independent cumulative families.
-      // Keep summary totals aligned with /v1/situation-report's default (`sitrep`).
-      if (a.bulletin_type === "drought_sitrep") continue;
+    for (const a of sitrepDistrictRows.values()) {
       if (a.district_pcode) sitrepDistrictSet.add(a.district_pcode);
       sitrepTotals.affected_families += a.affected_families ?? 0;
       sitrepTotals.affected_persons += a.affected_persons ?? 0;
@@ -3313,6 +3337,16 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       }
     >();
 
+    const shouldSkipImpactMetrics = (alert: (typeof activeAlerts)[number]) => {
+      if (getAlertKind(alert.source_system, alert.bulletin_type) !== "situation_report") {
+        return false;
+      }
+      if (alert.bulletin_type === "drought_sitrep") {
+        return hasRegularSitrep;
+      }
+      return !canonicalSitrepIds.has(alert.id);
+    };
+
     const districtPlaces = store.allPlaces.filter((p) => p.admin_level === "district");
     const addDistrictAlert = (
       districtName: string,
@@ -3330,21 +3364,25 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       };
       dEntry.alert_count += 1;
       if (alert.severity === "high") dEntry.high_count += 1;
-      dEntry.affected_families += alert.affected_families ?? 0;
-      dEntry.deaths += alert.deaths ?? 0;
+      if (!shouldSkipImpactMetrics(alert)) {
+        dEntry.affected_families += alert.affected_families ?? 0;
+        dEntry.deaths += alert.deaths ?? 0;
+      }
       districtMap.set(dKey, dEntry);
     };
 
     for (const a of activeAlerts) {
       if (a.severity === "high") highSeverityCount += 1;
-      totals.affected_families += a.affected_families ?? 0;
-      totals.affected_persons += a.affected_persons ?? 0;
-      totals.deaths += a.deaths ?? 0;
-      totals.injured += a.injured ?? 0;
-      totals.missing += a.missing ?? 0;
-      totals.houses_fully_damaged += a.houses_fully_damaged ?? 0;
-      totals.houses_partially_damaged += a.houses_partially_damaged ?? 0;
-      totals.safety_centers += a.safety_centers ?? 0;
+      if (!shouldSkipImpactMetrics(a)) {
+        totals.affected_families += a.affected_families ?? 0;
+        totals.affected_persons += a.affected_persons ?? 0;
+        totals.deaths += a.deaths ?? 0;
+        totals.injured += a.injured ?? 0;
+        totals.missing += a.missing ?? 0;
+        totals.houses_fully_damaged += a.houses_fully_damaged ?? 0;
+        totals.houses_partially_damaged += a.houses_partially_damaged ?? 0;
+        totals.safety_centers += a.safety_centers ?? 0;
+      }
 
       const hBucket = (hazardCounts[a.hazard] ??= { high: 0, low: 0, total: 0 });
       hBucket[a.severity] += 1;
@@ -3494,8 +3532,31 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       };
     });
 
-    const formatted = store.formatAlerts(rawRows, false, lang);
-    const rawById = new Map(rawRows.map((r) => [r.id, r]));
+    // Keep at most one row per district (from the newest matching report) so multiple
+    // un-superseded reports (e.g. include_expired=true) never double-count cumulative totals.
+    const alertIssuedMs = (issuedAt: string): number => {
+      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(issuedAt)
+        ? `${issuedAt.replace(" ", "T")}Z`
+        : issuedAt;
+      const ms = Date.parse(normalized);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    const sortedSitrepRows = [...rawRows].sort((a, b) => {
+      const msDiff = alertIssuedMs(b.issued_at) - alertIssuedMs(a.issued_at);
+      if (msDiff !== 0) return msDiff;
+      return b.document_id - a.document_id || b.id - a.id;
+    });
+    const dedupedSitrepRows: typeof rawRows = [];
+    const seenSitrepDistricts = new Set<string>();
+    for (const row of sortedSitrepRows) {
+      const dKey = row.district_pcode || row.district_name || String(row.id);
+      if (seenSitrepDistricts.has(dKey)) continue;
+      seenSitrepDistricts.add(dKey);
+      dedupedSitrepRows.push(row);
+    }
+
+    const formatted = store.formatAlerts(dedupedSitrepRows, false, lang);
+    const rawById = new Map(dedupedSitrepRows.map((r) => [r.id, r]));
 
     const totals = {
       affected_families: 0,
