@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "npm ci --no-audit --no-fund --ignore-scripts",
-  "buildCommand": "npm run security:check && npm run lint && npm run build && npm test && rm -rf public_vercel && mkdir -p public_vercel/static && cp -r frontend/images public_vercel/static/ && cp frontend/styles.css frontend/landing.js frontend/map.js public_vercel/static/ && cp frontend/index.html public_vercel/index.html && cp frontend/map.html public_vercel/map.html",
+  "buildCommand": "npm run security:check && npm run lint && npm run build && npm test && node scripts/stage-vercel.mjs",
   "outputDirectory": "public_vercel",
   "functions": {
     "api/index.ts": {

@@ -289,9 +289,15 @@ if (fs.existsSync(vercelConfigPath) && fs.existsSync(appSourcePath)) {
     if (!/\bnpm\s+ci\b/.test(installCmd) || !installCmd.includes("--ignore-scripts")) {
       fail('vercel.json: installCommand must use "npm ci" with "--ignore-scripts"');
     }
+    if (installCmd.length > 256) {
+      fail(`vercel.json: installCommand exceeds Vercel's 256-character limit (${installCmd.length})`);
+    }
     const buildCmd = String(vercelConfig.buildCommand || "");
     if (!buildCmd.includes("npm run security:check")) {
       fail('vercel.json: buildCommand must run "npm run security:check"');
+    }
+    if (buildCmd.length > 256) {
+      fail(`vercel.json: buildCommand exceeds Vercel's 256-character limit (${buildCmd.length})`);
     }
     if (/\bcp\s+-r\s+frontend\s+public_vercel\/static\b/.test(buildCmd)) {
       fail(
