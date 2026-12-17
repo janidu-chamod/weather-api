@@ -3090,6 +3090,9 @@ test("active sitrep and drought_sitrep are not merged or double-counted by /v1/s
 
     const summaryDefault = await fetch(`${base}/v1/summary`).then((r) => r.json());
     assert.equal(summaryDefault.sitrep_totals.affected_families, 1204);
+    assert.equal(summaryDefault.drought_sitrep_totals.district_count, 1);
+    assert.equal(summaryDefault.drought_sitrep_totals.affected_families, 500);
+    assert.equal(summaryDefault.drought_sitrep_totals.safe_families, 10);
     assert.equal(
       summaryDefault.totals.affected_families,
       1216,
@@ -3107,11 +3110,90 @@ test("active sitrep and drought_sitrep are not merged or double-counted by /v1/s
     const summary = await fetch(`${base}/v1/summary?include_sitrep=false`).then((r) => r.json());
     assert.equal(summary.sitrep_totals.district_count, sitrep.district_count);
     assert.equal(summary.sitrep_totals.affected_families, sitrep.totals.affected_families);
+    assert.equal(summary.drought_sitrep_totals.affected_families, 500);
     assert.notEqual(
       summary.sitrep_totals.affected_families,
       1704,
       "Summary sitrep_totals must not double-count both SitRep families"
     );
+  });
+});
+
+test("/v1/summary consistently isolates drought_sitrep impact counts even when no regular sitrep is active", async () => {
+  const store = await buildTestStore();
+  await store.withWriteLock(async () => {
+    const droughtDoc = await store.insertDocument({
+      source_system: "dmc_sitrep",
+      bulletin_type: "drought_sitrep",
+      source_url: "https://www.dmc.gov.lk/images/dmcreports/Drought_Only_SitRep.pdf",
+      content_hash: "drought-only-sitrep-hash-1",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(47),
+      is_superseded: 0,
+      headline_summary: "Cumulative DMC drought situation report.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+    });
+    await store.insertAlert({
+      document_id: droughtDoc.id,
+      source_system: "dmc_sitrep",
+      admin_level: "district",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: null,
+      ds_name: null,
+      hazard: "general_disaster",
+      severity: "low",
+      native_level: "Drought (10 DS Divisions)",
+      affected_families: 500,
+      affected_persons: 1500,
+      deaths: 0,
+      injured: 0,
+      missing: 0,
+      houses_fully_damaged: 0,
+      houses_partially_damaged: 10,
+      safety_centers: 2,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "Drought impacts across 10 DS Divisions.",
+      source_snippet: "District Total 500 1500 0 0 0 0 10 0 0 2 10 30",
+      verification_status: "verified",
+    });
+  });
+
+  await withServer(store, async (base) => {
+    const summaryDefault = await fetch(`${base}/v1/summary`).then((r) => r.json());
+    assert.equal(summaryDefault.total_alerts, 2, "Alert count includes active drought SitRep alert when include_sitrep=true");
+    assert.ok(
+      summaryDefault.by_source.some(
+        (s: { source_system: string; bulletin_type: string; cnt: number }) =>
+          s.source_system === "dmc_sitrep" && s.bulletin_type === "drought_sitrep" && s.cnt === 1
+      )
+    );
+    assert.equal(
+      summaryDefault.totals.affected_families,
+      12,
+      "totals.affected_families must not absorb drought_sitrep counts when no regular sitrep is active"
+    );
+    const colomboSummary = summaryDefault.by_district.find(
+      (d: { district: string }) => d.district === "Colombo"
+    );
+    assert.equal(colomboSummary?.alert_count, 2);
+    assert.equal(
+      colomboSummary?.affected_families,
+      12,
+      "by_district impact metrics must consistently exclude drought_sitrep"
+    );
+    assert.equal(summaryDefault.sitrep_totals.affected_families, 0);
+    assert.equal(summaryDefault.drought_sitrep_totals.district_count, 1);
+    assert.equal(summaryDefault.drought_sitrep_totals.affected_families, 500);
+    assert.equal(summaryDefault.drought_sitrep_totals.safe_families, 10);
+
+    const summaryLive = await fetch(`${base}/v1/summary?include_sitrep=false`).then((r) => r.json());
+    assert.equal(summaryLive.total_alerts, 1);
+    assert.equal(summaryLive.drought_sitrep_totals.affected_families, 500);
   });
 });
 

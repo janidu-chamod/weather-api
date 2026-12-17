@@ -766,7 +766,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "  - `alert_kind: \"early_warning\"`: Time-bound active forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).",
       "  - `alert_kind: \"situation_report\"`: Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries (affected families/persons, casualties, damaged houses, safety centers) since an event commenced. DMC SitRep tables aggregate by **district** and do not list individual DS divisions.",
       "  - **`include_sitrep` parameter:** Defaults to `true` on `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard so web and API defaults match. Uncheck `SitRep` on `/map` or pass **`include_sitrep=false`** to exclude SitRep entries and receive strictly live early warnings. On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, check **`has_live_warning`** (true only when a live early warning is active) vs. **`has_situation_report`** (true when only/also a cumulative SitRep is present); `has_active_warning` is `true` if either is present.",
-      "  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report document(s), national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` array (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`). Regular `sitrep` (default) and `drought_sitrep` are independent cumulative families selected via `bulletin_type` and are never summed together; `/v1/summary` `sitrep_totals` reports the regular `sitrep` family.",
+      "  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report document(s), national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` array (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`). Regular `sitrep` (default) and `drought_sitrep` are independent cumulative families selected via `bulletin_type` and are never summed together; `/v1/summary` reports them separately in `sitrep_totals` and `drought_sitrep_totals`.",
       "- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).",
       "- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: \"river_basin\"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.",
       "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.",
@@ -1297,6 +1297,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
               totals: {
                 type: "object",
+                description: "Aggregate national impact metrics across `active_alerts` excluding `drought_sitrep` cumulative rows (use `drought_sitrep_totals` or `/v1/situation-report?bulletin_type=drought_sitrep` for drought impact counts).",
                 properties: {
                   affected_families: { type: "integer", example: 117 },
                   affected_persons: { type: "integer", example: 334 },
@@ -1310,7 +1311,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               },
               sitrep_totals: {
                 type: "object",
-                description: "Active regular DMC Situation Report (`bulletin_type = \"sitrep\"`) cumulative impact totals (always reported regardless of `include_sitrep`). `drought_sitrep` is a separate cumulative family and is not summed into these totals.",
+                description: "Active regular DMC Situation Report (`bulletin_type = \"sitrep\"`) cumulative impact totals (always reported regardless of `include_sitrep`). `drought_sitrep` is reported separately in `drought_sitrep_totals`.",
                 properties: {
                   district_count: { type: "integer", example: 23 },
                   affected_families: { type: "integer", example: 37371 },
@@ -1323,6 +1324,23 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                   safety_centers: { type: "integer", example: 12 },
                   safe_families: { type: "integer", example: 184 },
                   safe_persons: { type: "integer", example: 602 },
+                },
+              },
+              drought_sitrep_totals: {
+                type: "object",
+                description: "Active DMC Drought Situation Report (`bulletin_type = \"drought_sitrep\"`) cumulative impact totals (always reported independently regardless of `include_sitrep` and never summed into `totals`, `by_district` impact metrics, or `sitrep_totals`).",
+                properties: {
+                  district_count: { type: "integer", example: 0 },
+                  affected_families: { type: "integer", example: 0 },
+                  affected_persons: { type: "integer", example: 0 },
+                  deaths: { type: "integer", example: 0 },
+                  injured: { type: "integer", example: 0 },
+                  missing: { type: "integer", example: 0 },
+                  houses_fully_damaged: { type: "integer", example: 0 },
+                  houses_partially_damaged: { type: "integer", example: 0 },
+                  safety_centers: { type: "integer", example: 0 },
+                  safe_families: { type: "integer", example: 0 },
+                  safe_persons: { type: "integer", example: 0 },
                 },
               },
               active_documents: {
@@ -1957,7 +1975,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Summary & Events"],
             summary: "Aggregate national KPIs, hazard counts, and district breakdown",
             description:
-              "Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, plus active document metadata and `sitrep_totals`. Pass `include_sitrep=false` to scope `total_alerts`, `by_hazard`, `by_source`, `by_district`, and `active_documents` strictly to live early warnings while still receiving national `sitrep_totals`. Supports `ETag` / `If-None-Match` (`304`).",
+              "Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, active document metadata, and separate cumulative `sitrep_totals` (`sitrep`) and `drought_sitrep_totals` (`drought_sitrep`). Alert count fields (`total_alerts`, `high_severity_count`, `by_hazard`, `by_source`, `by_district.alert_count`, `active_documents`) reflect all active alerts controlled by `include_sitrep`, while `totals` and `by_district` impact metrics exclude `drought_sitrep` so cumulative drought totals are never mixed with weather SitRep counts. Pass `include_sitrep=false` to scope alert counts and `totals` strictly to live early warnings while still receiving `sitrep_totals` and `drought_sitrep_totals`. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [includeSitrepParam, includeUnverifiedParam, langParam],
             responses: {
               "200": {
@@ -3260,56 +3278,74 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     };
 
     const sitrepDistrictRows = new Map<string, (typeof allActiveAlerts)[number]>();
-    for (const a of allActiveAlerts) {
-      if (getAlertKind(a.source_system, a.bulletin_type) !== "situation_report") continue;
-      // Regular `sitrep` and `drought_sitrep` are independent cumulative families.
-      // Keep summary totals aligned with /v1/situation-report's default (`sitrep`).
-      if (a.bulletin_type === "drought_sitrep") continue;
+    const droughtDistrictRows = new Map<string, (typeof allActiveAlerts)[number]>();
+    const putNewestDistrictRow = (
+      targetMap: Map<string, (typeof allActiveAlerts)[number]>,
+      a: (typeof allActiveAlerts)[number]
+    ) => {
       const dKey = a.district_pcode || a.district_name || String(a.id);
-      const prev = sitrepDistrictRows.get(dKey);
+      const prev = targetMap.get(dKey);
       if (
         !prev ||
         alertIssuedMs(a.issued_at) > alertIssuedMs(prev.issued_at) ||
         (alertIssuedMs(a.issued_at) === alertIssuedMs(prev.issued_at) &&
           (a.document_id > prev.document_id || (a.document_id === prev.document_id && a.id > prev.id)))
       ) {
-        sitrepDistrictRows.set(dKey, a);
+        targetMap.set(dKey, a);
+      }
+    };
+
+    for (const a of allActiveAlerts) {
+      if (getAlertKind(a.source_system, a.bulletin_type) !== "situation_report") continue;
+      // Regular `sitrep` and `drought_sitrep` are independent cumulative families.
+      // Aggregate each family separately so they never mix or double-count.
+      if (a.bulletin_type === "drought_sitrep") {
+        putNewestDistrictRow(droughtDistrictRows, a);
+      } else {
+        putNewestDistrictRow(sitrepDistrictRows, a);
       }
     }
     const canonicalSitrepIds = new Set([...sitrepDistrictRows.values()].map((a) => a.id));
-    const hasRegularSitrep = sitrepDistrictRows.size > 0;
 
-    const sitrepTotals = {
-      district_count: 0,
-      affected_families: 0,
-      affected_persons: 0,
-      deaths: 0,
-      injured: 0,
-      missing: 0,
-      houses_fully_damaged: 0,
-      houses_partially_damaged: 0,
-      safety_centers: 0,
-      safe_families: 0,
-      safe_persons: 0,
-    };
-    const sitrepDistrictSet = new Set<string>();
-    for (const a of sitrepDistrictRows.values()) {
-      if (a.district_pcode) sitrepDistrictSet.add(a.district_pcode);
-      sitrepTotals.affected_families += a.affected_families ?? 0;
-      sitrepTotals.affected_persons += a.affected_persons ?? 0;
-      sitrepTotals.deaths += a.deaths ?? 0;
-      sitrepTotals.injured += a.injured ?? 0;
-      sitrepTotals.missing += a.missing ?? 0;
-      sitrepTotals.houses_fully_damaged += a.houses_fully_damaged ?? 0;
-      sitrepTotals.houses_partially_damaged += a.houses_partially_damaged ?? 0;
-      sitrepTotals.safety_centers += a.safety_centers ?? 0;
-      const parsedSafe = parseSitrepDistrictTotalSnippet(a.source_snippet);
-      if (parsedSafe && (a.affected_families !== null || a.safety_centers !== null)) {
-        sitrepTotals.safe_families += parsedSafe.safe_families;
-        sitrepTotals.safe_persons += parsedSafe.safe_persons;
+    const aggregateSitrepFamilyTotals = (
+      rows: Iterable<(typeof allActiveAlerts)[number]>
+    ) => {
+      const familyTotals = {
+        district_count: 0,
+        affected_families: 0,
+        affected_persons: 0,
+        deaths: 0,
+        injured: 0,
+        missing: 0,
+        houses_fully_damaged: 0,
+        houses_partially_damaged: 0,
+        safety_centers: 0,
+        safe_families: 0,
+        safe_persons: 0,
+      };
+      const districtSet = new Set<string>();
+      for (const a of rows) {
+        if (a.district_pcode) districtSet.add(a.district_pcode);
+        familyTotals.affected_families += a.affected_families ?? 0;
+        familyTotals.affected_persons += a.affected_persons ?? 0;
+        familyTotals.deaths += a.deaths ?? 0;
+        familyTotals.injured += a.injured ?? 0;
+        familyTotals.missing += a.missing ?? 0;
+        familyTotals.houses_fully_damaged += a.houses_fully_damaged ?? 0;
+        familyTotals.houses_partially_damaged += a.houses_partially_damaged ?? 0;
+        familyTotals.safety_centers += a.safety_centers ?? 0;
+        const parsedSafe = parseSitrepDistrictTotalSnippet(a.source_snippet);
+        if (parsedSafe && (a.affected_families !== null || a.safety_centers !== null)) {
+          familyTotals.safe_families += parsedSafe.safe_families;
+          familyTotals.safe_persons += parsedSafe.safe_persons;
+        }
       }
-    }
-    sitrepTotals.district_count = sitrepDistrictSet.size;
+      familyTotals.district_count = districtSet.size;
+      return familyTotals;
+    };
+
+    const sitrepTotals = aggregateSitrepFamilyTotals(sitrepDistrictRows.values());
+    const droughtSitrepTotals = aggregateSitrepFamilyTotals(droughtDistrictRows.values());
 
     const totals = {
       affected_families: 0,
@@ -3337,12 +3373,15 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       }
     >();
 
+    // Always exclude `drought_sitrep` from `totals` and `by_district` impact metrics
+    // (regardless of whether a regular `sitrep` is active) while keeping alert counts aligned
+    // with `include_sitrep`. Drought totals live in `drought_sitrep_totals` / `/v1/situation-report`.
     const shouldSkipImpactMetrics = (alert: (typeof activeAlerts)[number]) => {
       if (getAlertKind(alert.source_system, alert.bulletin_type) !== "situation_report") {
         return false;
       }
       if (alert.bulletin_type === "drought_sitrep") {
-        return hasRegularSitrep;
+        return true;
       }
       return !canonicalSitrepIds.has(alert.id);
     };
@@ -3423,6 +3462,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       high_severity_count: highSeverityCount,
       totals,
       sitrep_totals: sitrepTotals,
+      drought_sitrep_totals: droughtSitrepTotals,
       by_hazard: hazardCounts,
       by_source: [...sourceMap.values()],
       by_district: byDistrict,
