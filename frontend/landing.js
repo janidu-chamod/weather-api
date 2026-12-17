@@ -223,7 +223,7 @@ function updateLangButtons(activeLang) {
 
 async function hydrateLiveTelemetry() {
   try {
-    const summary = await fetch("/v1/summary?include_sitrep=false").then((r) => r.json());
+    const summary = await fetch("/v1/summary").then((r) => r.json());
 
     const sources = summary.meta?.sources || {};
     const sourceEntries = Object.entries(sources);
@@ -246,7 +246,7 @@ async function hydrateLiveTelemetry() {
     statusLine.innerHTML =
       `<span class="${statusColor}">${escHtml(liveFeeds)}/${escHtml(totalFeeds)} official feeds live</span>` +
       `<span class="mx-2 text-zinc-600">·</span>` +
-      `<span>${escHtml(totalAlerts)} active warnings</span>` +
+      `<span>${escHtml(totalAlerts)} active alerts</span>` +
       `<span class="mx-2 text-zinc-600">·</span>` +
       `<span>${escHtml(highAlerts)} high severity</span>` +
       sitrepNote;

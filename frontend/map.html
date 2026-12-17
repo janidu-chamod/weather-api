@@ -142,9 +142,9 @@
 
           <label
             class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/[0.08] bg-[#111114] px-1.5 text-[11px] text-zinc-300 select-none sm:gap-1.5 sm:px-2 sm:text-xs"
-            title="Include cumulative DMC Situation Report district summaries"
+            title="Include cumulative DMC Situation Report district summaries (uncheck for live early warnings only)"
           >
-            <input id="includeSitrepToggle" type="checkbox" class="accent-indigo-400" />
+            <input id="includeSitrepToggle" type="checkbox" class="accent-sky-400" checked />
             <span>SitRep</span>
           </label>
 
@@ -205,10 +205,6 @@
             <span class="h-2 w-2 rounded-full bg-yellow-400"></span>
             <span>Yellow / Advisory</span>
           </span>
-          <span id="sitrepLegendItem" class="hidden items-center gap-1.5">
-            <span class="h-2 w-2 rounded-full bg-indigo-500"></span>
-            <span>SitRep / Impact</span>
-          </span>
         </div>
 
         <!-- Map Status Hint Bar -->
@@ -254,7 +250,7 @@
         <!-- Live API Inspector Strip -->
         <div class="flex shrink-0 items-center gap-2 border-b border-white/[0.08] bg-[#0e0e11] px-3 py-2">
           <span class="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-400">GET</span>
-          <code id="apiInspectorUrl" class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">/v1/alerts?lang=en&amp;include_sitrep=false</code>
+          <code id="apiInspectorUrl" class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">/v1/alerts?lang=en&amp;include_sitrep=true</code>
           <button
             id="copyCurlBtn"
             type="button"
@@ -262,7 +258,7 @@
           >Copy curl</button>
           <a
             id="openRawApiLink"
-            href="/v1/alerts?lang=en&include_sitrep=false"
+            href="/v1/alerts?lang=en&include_sitrep=true"
             target="_blank"
             rel="noopener noreferrer"
             class="shrink-0 font-mono text-[11px] text-sky-400 hover:text-sky-300"

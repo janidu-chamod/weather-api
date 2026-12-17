@@ -1,7 +1,7 @@
 const state = {
   lang: "en",
   includeExpired: false,
-  includeSitrep: false,
+  includeSitrep: true,
   hazard: "",
   severity: "",
   viewMode: "cards",
@@ -9,7 +9,7 @@ const state = {
   selectedLocationLabel: null,
   selectedQuery: null,
   selectionRequestSeq: 0,
-  currentApiPath: "/v1/alerts?lang=en&include_sitrep=false",
+  currentApiPath: "/v1/alerts?lang=en&include_sitrep=true",
   lastPayload: null,
   map: null,
   geoLayer: null,
@@ -77,16 +77,6 @@ function isSitrepAlert(alert) {
 }
 
 function classifyAlertTier(alert) {
-  if (isSitrepAlert(alert)) {
-    return {
-      rank: 3,
-      label: "SitRep",
-      textClass: "text-indigo-400",
-      stroke: "#6366f1",
-      fillOpacity: 0.22,
-    };
-  }
-
   const native = String(alert?.native_level || "").toLowerCase();
   const sev = String(alert?.severity || "").toLowerCase();
 
@@ -106,7 +96,7 @@ function classifyAlertTier(alert) {
     };
   }
 
-  // All other high-severity alerts (NBRO Level 3 Red, Marine Warning, Heavy Falls >100mm, Flood Warnings) render Red
+  // All other high-severity alerts (NBRO Level 3 Red, Marine Warning, Heavy Falls >100mm, Flood Warnings, High-impact SitRep) render Red
   if (
     sev === "high" ||
     native.includes("level 3") ||
@@ -160,6 +150,8 @@ function filterAlertsByActiveControls(alerts) {
 
 function sortAlertsByPriority(alerts) {
   return [...alerts].sort((a, b) => {
+    const sitrepDiff = (isSitrepAlert(a) ? 1 : 0) - (isSitrepAlert(b) ? 1 : 0);
+    if (sitrepDiff !== 0) return sitrepDiff;
     const tierDiff = classifyAlertTier(a).rank - classifyAlertTier(b).rank;
     if (tierDiff !== 0) return tierDiff;
     const tA = Date.parse(a.issued_at || "") || 0;
@@ -295,16 +287,22 @@ function initMap() {
       const props = feature.properties || {};
       const tier = classifyAlertTier(props);
       const isProvince = props.admin_level === "province";
+      const isSitrep = isSitrepAlert(props);
       return {
         color: tier.stroke,
-        weight: isProvince ? 1.5 : tier.rank === 0 ? 2 : 1.5,
-        dashArray: isProvince || tier.rank === 3 ? "5 4" : undefined,
-        fillOpacity: isProvince ? 0.12 : tier.fillOpacity,
+        weight: isProvince || isSitrep ? 1.5 : tier.rank === 0 ? 2 : 1.5,
+        dashArray: isProvince || isSitrep ? "5 4" : undefined,
+        fillOpacity: isProvince
+          ? 0.12
+          : isSitrep
+            ? Number((tier.fillOpacity * 0.68).toFixed(2))
+            : tier.fillOpacity,
       };
     },
     onEachFeature: (feature, layer) => {
       const p = feature.properties || {};
       const tier = classifyAlertTier(p);
+      const sitrepTag = isSitrepAlert(p) ? " · SitRep" : "";
       // Leaflet's bindPopup stops click propagation to the map, so trigger point selection directly.
       layer.on("click", (ev) => {
         if (!ev?.latlng) return;
@@ -316,7 +314,7 @@ function initMap() {
       });
       layer.bindPopup(
         `<div style="font-weight:600;color:#fafafa;margin-bottom:2px;">${esc(p.place)} <span style="font-weight:400;color:#71717a;">(${esc(String(p.admin_level || "").replace(/_/g, " "))})</span></div>` +
-          `<div style="color:${tier.stroke};font-size:11.5px;font-weight:600;margin-bottom:4px;">${esc(p.hazard_label || p.hazard)} · ${esc(tier.label)} (${esc(p.native_level || p.severity_label)})</div>` +
+          `<div style="color:${tier.stroke};font-size:11.5px;font-weight:600;margin-bottom:4px;">${esc(p.hazard_label || p.hazard)} · ${esc(tier.label)}${sitrepTag} (${esc(p.native_level || p.severity_label)})</div>` +
           `<div style="color:#a1a1aa;">${esc(p.reason)}</div>`
       );
     },
@@ -400,7 +398,7 @@ function renderAlerts(alerts, selectionLabel = null, hiddenByFilterCount = 0) {
 
   if (!sorted.length) {
     const sitrepHintHtml = !state.includeSitrep
-      ? `<button type="button" data-action="enable-sitrep" class="mt-2 inline-block font-mono text-[11px] font-semibold text-indigo-400 underline underline-offset-2 hover:text-indigo-300">Show cumulative DMC Situation Reports</button>`
+      ? `<button type="button" data-action="enable-sitrep" class="mt-2 inline-block font-mono text-[11px] font-semibold text-sky-400 underline underline-offset-2 hover:text-sky-300">Show cumulative DMC Situation Reports</button>`
       : "";
     listEl.innerHTML =
       filterHintHtml +
@@ -416,6 +414,9 @@ function renderAlerts(alerts, selectionLabel = null, hiddenByFilterCount = 0) {
     sorted
     .map((a) => {
       const tier = classifyAlertTier(a);
+      const sitrepPrefix = isSitrepAlert(a)
+        ? `<span class="text-zinc-300">SitRep</span> · `
+        : "";
       const adminLabel = String(a.admin_level || "").replace(/_/g, " ");
       const sourceLink =
         a.source_url && /^https?:\/\//i.test(a.source_url)
@@ -438,7 +439,7 @@ function renderAlerts(alerts, selectionLabel = null, hiddenByFilterCount = 0) {
 
           <div class="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-500">
             <span class="min-w-0 truncate">
-              ${esc(a.native_level || a.severity_label)} · ${esc(formatLocalTime(a.issued_at, !a.expires_at))}${a.expires_at ? ` → ${esc(formatLocalTime(a.expires_at, true))}` : ""}
+              ${sitrepPrefix}${esc(a.native_level || a.severity_label)} · ${esc(formatLocalTime(a.issued_at, !a.expires_at))}${a.expires_at ? ` → ${esc(formatLocalTime(a.expires_at, true))}` : ""}
             </span>
             ${sourceLink}
           </div>
@@ -781,13 +782,6 @@ function bindEvents() {
     resetSelectionAndRefreshAlerts();
   });
 
-  const syncSitrepLegend = () => {
-    const legendItem = document.getElementById("sitrepLegendItem");
-    if (!legendItem) return;
-    legendItem.classList.toggle("hidden", !state.includeSitrep);
-    legendItem.classList.toggle("inline-flex", state.includeSitrep);
-  };
-
   document.getElementById("includeExpiredToggle").addEventListener("change", (e) => {
     state.includeExpired = e.target.checked;
     resetSelectionAndRefreshAlerts();
@@ -795,7 +789,6 @@ function bindEvents() {
 
   document.getElementById("includeSitrepToggle").addEventListener("change", async (e) => {
     state.includeSitrep = e.target.checked;
-    syncSitrepLegend();
     try {
       await Promise.all([
         loadSummaryAndStatus(),
@@ -811,12 +804,11 @@ function bindEvents() {
     state.hazard = "";
     state.severity = "";
     state.includeExpired = false;
-    state.includeSitrep = false;
+    state.includeSitrep = true;
     updateHazardButtons("");
     document.getElementById("severityFilter").value = "";
     document.getElementById("includeExpiredToggle").checked = false;
-    document.getElementById("includeSitrepToggle").checked = false;
-    syncSitrepLegend();
+    document.getElementById("includeSitrepToggle").checked = true;
     loadSummaryAndStatus().catch(() => {});
     clearSelectionAndReset(true);
   });
@@ -830,7 +822,6 @@ function bindEvents() {
     if (sitrepBtn) {
       state.includeSitrep = true;
       document.getElementById("includeSitrepToggle").checked = true;
-      syncSitrepLegend();
       try {
         await Promise.all([
           loadSummaryAndStatus(),
