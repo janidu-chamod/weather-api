@@ -89,6 +89,95 @@ http:
       type: query
       description: Filter by originating agency feed.
       disabled: true
+    - name: bulletin_type
+      value: sitrep
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: drought_sitrep
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: landslide_ew
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: general_forecast
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: heavy_rain_advisory
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: thunderstorm_advisory
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: marine_advisory
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: water_level_report
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: river_flood_warning
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: river_flood_withdrawal
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: tsunami_advisory
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: advisory
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: admin_level
+      value: province
+      type: query
+      description: Filter by administrative or spatial level.
+      disabled: true
+    - name: admin_level
+      value: district
+      type: query
+      description: Filter by administrative or spatial level.
+      disabled: true
+    - name: admin_level
+      value: ds_division
+      type: query
+      description: Filter by administrative or spatial level.
+      disabled: true
+    - name: admin_level
+      value: marine_zone
+      type: query
+      description: Filter by administrative or spatial level.
+      disabled: true
+    - name: admin_level
+      value: river_basin
+      type: query
+      description: Filter by administrative or spatial level.
+      disabled: true
+    - name: include_expired
+      value: "false"
+      type: query
+      description: Include alerts from expired bulletins (hidden by default).
     - name: include_unverified
       value: "false"
       type: query
@@ -97,6 +186,20 @@ http:
       value: "true"
       type: query
       description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
+    - name: lang
+      value: en
+      type: query
+      description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+    - name: lang
+      value: si
+      type: query
+      description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+      disabled: true
   auth: inherit
 
 settings:
@@ -117,10 +220,13 @@ runtime:
     - expression: res.body
       operator: contains
       value: urn:oasis:names:tc:emergency:cap:1.2
+    - expression: res.body
+      operator: contains
+      value: <status>Draft</status>
 
 examples:
   - name: 200 Response
-    description: OASIS CAP 1.2 XML `<alert>` document
+    description: OASIS CAP 1.2 XML `<alert>` document with `<parameter>` metadata and WGS84 `<polygon>` areas
     request:
       url: "{{baseUrl}}/v1/alerts/cap"
       method: GET
@@ -205,6 +311,95 @@ examples:
           type: query
           description: Filter by originating agency feed.
           disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: admin_level
+          value: province
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: district
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: ds_division
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: marine_zone
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: river_basin
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
         - name: include_unverified
           value: "false"
           type: query
@@ -213,6 +408,20 @@ examples:
           value: "true"
           type: query
           description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
     response:
       status: 200
       statusText: OK
@@ -223,7 +432,7 @@ examples:
         type: xml
         data: ""
   - name: 400 Response
-    description: Invalid query parameter value.
+    description: Invalid filter or `lang` query parameter.
     request:
       url: "{{baseUrl}}/v1/alerts/cap"
       method: GET
@@ -308,6 +517,95 @@ examples:
           type: query
           description: Filter by originating agency feed.
           disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: admin_level
+          value: province
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: district
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: ds_division
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: marine_zone
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: river_basin
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
         - name: include_unverified
           value: "false"
           type: query
@@ -316,6 +614,20 @@ examples:
           value: "true"
           type: query
           description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
     response:
       status: 400
       statusText: Bad Request
@@ -414,6 +726,95 @@ examples:
           type: query
           description: Filter by originating agency feed.
           disabled: true
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: drought_sitrep
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: landslide_ew
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: general_forecast
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: heavy_rain_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: thunderstorm_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: marine_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: water_level_report
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_warning
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: river_flood_withdrawal
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: admin_level
+          value: province
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: district
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: ds_division
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: marine_zone
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: admin_level
+          value: river_basin
+          type: query
+          description: Filter by administrative or spatial level.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include alerts from expired bulletins (hidden by default).
         - name: include_unverified
           value: "false"
           type: query
@@ -422,6 +823,20 @@ examples:
           value: "true"
           type: query
           description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
+        - name: lang
+          value: en
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+        - name: lang
+          value: si
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for CAP `<language>`, `<event>`, and localized headline labels (`en` English, `si` Sinhala, `ta` Tamil). Canonical place names, `reason`, and `native_level` stay in English.
+          disabled: true
     response:
       status: 500
       statusText: Internal Server Error
@@ -435,4 +850,5 @@ examples:
             "detail": "Internal server error."
           }
 
-docs: Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert, including `<parameter><valueName>alert_kind</valueName>` (`early_warning` | `situation_report`). Pass `include_sitrep=false` to emit strictly live early warnings. Marked `<status>Draft</status>` with an unofficial extraction `<note>`.
+docs: >-
+  Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per matching alert (live early warnings ordered first), marked `<status>Draft</status>` with an unofficial extraction `<note>` and `<parameter>` metadata including `alert_kind` (`early_warning` | `situation_report`), `bulletin_type` (including `sitrep` / `drought_sitrep`), `hazard`, `admin_level`, optional `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction=true`. `<language>`, `<event>`, and headline labels are localized via `lang`; `<area>` carries `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when geometry is available. Supports the same filters as `/v1/alerts/geojson`: pass `include_sitrep=false` for strictly live early warnings, or `bulletin_type=sitrep` / `bulletin_type=drought_sitrep` to isolate one cumulative DMC Situation Report family.

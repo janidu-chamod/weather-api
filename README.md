@@ -33,7 +33,7 @@ Most alert and document endpoints support `?lang=en|si|ta` for localized `hazard
 | `GET /v1/alerts/place` | Fuzzy lookup by District, DS Division, River Basin (`Kala Oya`, `Deduru Oya` / `Daduru Oya`, `Kelani Ganga`), Gauging Station/Reservoir (`Kala Wewa`, `Moragaswewa`), or Marine Zone `name` (`include_sitrep`, `include_unverified`, `lang`) |
 | `GET /v1/alerts/province` | Query active warnings by Province `name` including overlapping river basins (`include_geo`, `include_sitrep`, `include_unverified`, `lang`) |
 | `GET /v1/alerts/geojson` | RFC 7946 GeoJSON `FeatureCollection` of matching alert polygons + root `meta` (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `include_expired`, `include_sitrep`, `include_unverified`, `lang`) with `ETag` support |
-| `GET /v1/alerts/cap` | Unofficial OASIS CAP 1.2 XML `<alert>` document (`<status>Draft</status>`) of active alerts with `<valueName>alert_kind</valueName>` (`hazard`, `severity`, `source_system`, `include_sitrep`, `include_unverified`) |
+| `GET /v1/alerts/cap` | Unofficial OASIS CAP 1.2 XML `<alert>` document (`<status>Draft</status>`) with localized `<language>`/`event`/headline (`lang`), `<parameter>` metadata (`alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, per-alert metrics), and WGS84 `<polygon>` areas in CAP `latitude,longitude` order (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `include_expired`, `include_sitrep`, `include_unverified`, `lang`) |
 | `GET /v1/documents` | List active or historical ingested PDF bulletins with per-document alert counts (`source_system`, `bulletin_type`, `include_expired`, `include_superseded`, `limit`, `lang`) with `ETag` support |
 | `GET /v1/summary` | National impact totals (`affected_families`, `affected_persons`, `deaths`, `injured`, `missing`, `houses_fully_damaged`, `houses_partially_damaged`, `safety_centers`), separate `sitrep_totals` (`sitrep`) and `drought_sitrep_totals` (`drought_sitrep`), alert counts by hazard/source/district (`total_alerts`, `by_hazard`, `by_source`, `by_district`, `active_documents`), (`include_sitrep`, `include_unverified`, `lang`) with `ETag` support |
 | `GET /v1/situation-report` | Dedicated cumulative **DMC Situation Report** endpoint returning national cumulative `totals` (including `safe_families` / `safe_persons`) and per-district `districts` impact breakdown (`bulletin_type` = `sitrep` (default) or `drought_sitrep`, `district`, `province`, `include_expired`, `lang`) with `ETag` support |
@@ -62,7 +62,7 @@ All error responses return JSON in a uniform envelope:
 
 ## Data Model & Domain Semantics
 
-- **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert includes `alert_kind` (`"early_warning"` | `"situation_report"`) so callers never mistake cumulative damage reports for live emergency warnings:
+- **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert includes `alert_kind` (`"early_warning"` | `"situation_report"`) — in JSON/GeoJSON, CAP XML `<parameter>alert_kind</parameter>`, and `/map` — so callers never mistake cumulative damage reports for live emergency warnings:
   - `alert_kind: "early_warning"` — Time-bound forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).
   - `alert_kind: "situation_report"` — Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries (affected families/persons, casualties, damaged houses, safety centers) since an event commenced. DMC SitRep tables summarize by **district** and do not list individual DS divisions.
   - **`include_sitrep` parameter:** Defaults to `true` across `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard so web and API defaults match. Uncheck **SitRep** on `/map` or pass **`include_sitrep=false`** to exclude regular and drought cumulative SitRep entries and receive strictly live early warnings.
@@ -120,10 +120,20 @@ Feed the GeoJSON `FeatureCollection` directly into your map layer, style polygon
 ### 5. Consume OASIS CAP 1.2 XML
 
 ```bash
-curl "http://localhost:3000/v1/alerts/cap?severity=high&include_sitrep=false"
+# Live high-severity warnings in Sinhala:
+curl "http://localhost:3000/v1/alerts/cap?severity=high&include_sitrep=false&lang=si"
+
+# Drought-specific cumulative DMC Situation Report family:
+curl "http://localhost:3000/v1/alerts/cap?source_system=dmc_sitrep&bulletin_type=drought_sitrep"
 ```
 
-Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per active alert, including `<parameter><valueName>alert_kind</valueName>` (`early_warning` | `situation_report`).
+Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per matching alert (live early warnings ordered before cumulative SitReps). Each block includes:
+
+- `<language>` from `lang` (`en` / `si` / `ta`) with localized `event` and `headline` labels.
+- `<parameter>` metadata: `alert_id`, `source_system`, `alert_kind` (`early_warning` | `situation_report`), `bulletin_type` (including `sitrep` / `drought_sitrep`), `hazard`, `admin_level`, optional `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction=true`.
+- `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when boundary geometry is available.
+
+Supports the same filters as `/v1/alerts/geojson`; pass `include_sitrep=false` for strictly live early warnings, or `bulletin_type=sitrep` / `bulletin_type=drought_sitrep` to isolate one cumulative DMC report family.
 
 ---
 

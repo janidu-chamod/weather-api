@@ -239,6 +239,42 @@ test("REST, spatial, GeoJSON, and CAP XML endpoints", async () => {
     assert.match(capText, /<note>Unofficial automated extraction/);
     assert.equal(capText.includes("dmc.lk.local"), false);
     assert.match(capText, /lk-alert-1/);
+    assert.match(capText, /<language>en<\/language>/);
+    assert.match(capText, /<description>Heavy rainfall &amp; slope instability\.<\/description>/);
+    assert.match(capText, /<areaDesc>Thimbirigasyaya, Colombo, Western<\/areaDesc>/);
+    assert.match(
+      capText,
+      /<polygon>6\.90000,79\.80000 6\.90000,79\.90000 7\.00000,79\.90000 7\.00000,79\.80000 6\.90000,79\.80000<\/polygon>/
+    );
+    for (const [name, value] of [
+      ["alert_kind", "early_warning"],
+      ["bulletin_type", "landslide_ew"],
+      ["hazard", "landslide"],
+      ["admin_level", "ds_division"],
+      ["native_level", "Level 3 \\(Red\\)"],
+      ["verification_status", "verified"],
+      ["affected_families", "12"],
+      ["affected_persons", "45"],
+      ["injured", "1"],
+      ["safety_centers", "1"],
+      ["unofficial_extraction", "true"],
+    ]) {
+      assert.match(
+        capText,
+        new RegExp(`<valueName>${name}</valueName>\\s*<value>${value}</value>`),
+        `CAP parameter ${name} missing`
+      );
+    }
+    const capLocalized = await fetch(`${base}/v1/alerts/cap?lang=si`).then((r) => r.text());
+    assert.match(capLocalized, /<language>si<\/language>/);
+    assert.match(capLocalized, /<event>නායයෑම්<\/event>/);
+
+    const capBulletinFiltered = await fetch(`${base}/v1/alerts/cap?bulletin_type=landslide_ew`).then((r) =>
+      r.text()
+    );
+    assert.equal(capBulletinFiltered.includes("lk-alert-1"), true);
+    const capAdminFiltered = await fetch(`${base}/v1/alerts/cap?admin_level=district`).then((r) => r.text());
+    assert.equal(capAdminFiltered.includes("<info>"), false);
 
     // Removed HTTP ingest routes return 404
     assert.equal((await fetch(`${base}/v1/ingest/report`, { method: "POST" })).status, 404);
@@ -1550,6 +1586,9 @@ test("API validates query enums, supports pagination/district/since filters, /v1
       "/v1/alerts/geojson?hazard=invalid",
       "/v1/alerts/geojson?bulletin_type=whatever",
       "/v1/alerts/cap?source_system=invalid",
+      "/v1/alerts/cap?bulletin_type=whatever",
+      "/v1/alerts/cap?admin_level=village",
+      "/v1/alerts/cap?lang=fr",
       "/v1/places/search?q=Colombo&level=invalid",
       "/v1/documents?source_system=invalid",
       "/v1/documents?bulletin_type=whatever",
@@ -2643,6 +2682,10 @@ test("include_sitrep=false separates live early warnings from DMC SitRep and /v1
     const capDefault = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
     assert.match(capDefault, /<valueName>alert_kind<\/valueName>\s*<value>early_warning<\/value>/);
     assert.match(capDefault, /<valueName>alert_kind<\/valueName>\s*<value>situation_report<\/value>/);
+    assert.match(capDefault, /<urgency>Immediate<\/urgency>\s*<severity>Severe<\/severity>\s*<certainty>Likely<\/certainty>/);
+    assert.match(capDefault, /<urgency>Immediate<\/urgency>\s*<severity>Severe<\/severity>\s*<certainty>Observed<\/certainty>/);
+    assert.match(capDefault, /<valueName>bulletin_type<\/valueName>\s*<value>sitrep<\/value>/);
+    assert.match(capDefault, /<valueName>affected_families<\/valueName>\s*<value>1204<\/value>/);
 
     // 2. include_sitrep=false excludes dmc_sitrep across /v1/alerts, /geojson, /point, /place, /province, /cap, /summary
     const liveOnly = await fetch(`${base}/v1/alerts?include_sitrep=false`).then((r) => r.json());
@@ -2909,6 +2952,12 @@ test("GET /v1/alerts/:id enforces verified, non-superseded, and active checks", 
     assert.equal(byActive.status, 200);
     const activeBody = await byActive.json();
     assert.equal(activeBody.alert.id, activeId);
+
+    const capDefault = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+    assert.equal(capDefault.includes("Expired advisory row"), false);
+    assert.equal(capDefault.includes("Active verified warning"), true);
+    const capWithExpired = await fetch(`${base}/v1/alerts/cap?include_expired=true`).then((r) => r.text());
+    assert.equal(capWithExpired.includes("Expired advisory row"), true);
   });
 });
 
@@ -3087,6 +3136,15 @@ test("active sitrep and drought_sitrep are not merged or double-counted by /v1/s
       (await fetch(`${base}/v1/situation-report?bulletin_type=general`)).status,
       400
     );
+
+    const capDrought = await fetch(
+      `${base}/v1/alerts/cap?source_system=dmc_sitrep&bulletin_type=drought_sitrep`
+    ).then((r) => r.text());
+    assert.equal((capDrought.match(/<info>/g) || []).length, 1);
+    assert.match(capDrought, /<valueName>bulletin_type<\/valueName>\s*<value>drought_sitrep<\/value>/);
+    assert.match(capDrought, /<valueName>affected_families<\/valueName>\s*<value>500<\/value>/);
+    assert.equal(/<value>sitrep<\/value>/.test(capDrought), false);
+    assert.match(capDrought, /<certainty>Observed<\/certainty>/);
 
     const summaryDefault = await fetch(`${base}/v1/summary`).then((r) => r.json());
     assert.equal(summaryDefault.sitrep_totals.affected_families, 1204);

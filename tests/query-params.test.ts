@@ -64,7 +64,7 @@ test("documented query parameters are still accepted", async () => {
       "/v1/alerts/place?name=Colombo&include_sitrep=false",
       "/v1/alerts/province?name=Western&include_geo=true&include_sitrep=false",
       "/v1/alerts/geojson?hazard=landslide&severity=high&include_sitrep=false",
-      "/v1/alerts/cap?source_system=nbro_landslide&include_sitrep=false",
+      "/v1/alerts/cap?source_system=nbro_landslide&include_sitrep=false&bulletin_type=landslide_ew&admin_level=ds_division&include_expired=true&lang=si",
       "/v1/documents?limit=5&include_superseded=true",
       "/v1/events?limit=5",
       "/v1/places/search?q=col&level=district&limit=5",

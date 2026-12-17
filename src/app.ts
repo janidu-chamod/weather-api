@@ -207,6 +207,43 @@ function toCapIsoTimestamp(ts: unknown): string {
   return toIsoSlst(raw) ?? raw;
 }
 
+function capParameter(name: string, value: unknown): string {
+  return `    <parameter>
+      <valueName>${xmlEscape(name)}</valueName>
+      <value>${xmlEscape(value)}</value>
+    </parameter>`;
+}
+
+function capPolygonsFromGeometry(geometry: unknown): string[] {
+  if (!geometry || typeof geometry !== "object") return [];
+  const geom = geometry as { type?: unknown; coordinates?: unknown };
+  const rings: unknown[] = [];
+  if (geom.type === "Polygon" && Array.isArray(geom.coordinates)) {
+    rings.push((geom.coordinates as unknown[])[0]);
+  } else if (geom.type === "MultiPolygon" && Array.isArray(geom.coordinates)) {
+    for (const poly of geom.coordinates as unknown[]) {
+      if (Array.isArray(poly)) rings.push(poly[0]);
+    }
+  }
+  const polygons: string[] = [];
+  for (const ring of rings) {
+    if (!Array.isArray(ring)) continue;
+    const pairs: string[] = [];
+    for (const point of ring) {
+      if (!Array.isArray(point)) continue;
+      const lon = Number(point[0]);
+      const lat = Number(point[1]);
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+      pairs.push(`${lat.toFixed(5)},${lon.toFixed(5)}`);
+    }
+    if (pairs.length < 3) continue;
+    // CAP 1.2 requires at least 4 coordinate pairs and a closed ring (first === last).
+    if (pairs[0] !== pairs[pairs.length - 1]) pairs.push(pairs[0]);
+    if (pairs.length >= 4) polygons.push(pairs.join(" "));
+  }
+  return polygons;
+}
+
 function getExteriorRings(place: PlaceRecord): number[][][] {
   if (place.geometry.type === "Polygon") {
     const coords = place.geometry.coordinates as number[][][];
@@ -415,7 +452,17 @@ export const ROUTE_QUERY_PARAMS: Record<string, readonly string[]> = {
     "verification_status",
   ],
   "/v1/alerts/all": ["include_geo", "include_sitrep", "include_unverified", "lang"],
-  "/v1/alerts/cap": ["hazard", "include_sitrep", "include_unverified", "severity", "source_system"],
+  "/v1/alerts/cap": [
+    "admin_level",
+    "bulletin_type",
+    "hazard",
+    "include_expired",
+    "include_sitrep",
+    "include_unverified",
+    "lang",
+    "severity",
+    "source_system",
+  ],
   "/v1/alerts/geojson": [
     "admin_level",
     "bulletin_type",
@@ -808,9 +855,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "",
       "### 5. Consume OASIS CAP 1.2 XML",
       "```bash",
-      "curl \"/v1/alerts/cap?severity=high&include_sitrep=false\"",
+      "curl \"/v1/alerts/cap?severity=high&include_sitrep=false&lang=en\"",
+      "# Drought-specific cumulative DMC Situation Report family:",
+      "curl \"/v1/alerts/cap?source_system=dmc_sitrep&bulletin_type=drought_sitrep\"",
       "```",
-      "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks including `<parameter><valueName>alert_kind</valueName></parameter>` (`early_warning` | `situation_report`).",
+      "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per matching alert (live early warnings ordered first). Each `<info>` carries `<language>` from `lang`, localized `hazard_label`/headline, `<parameter>` metadata (`alert_id`, `source_system`, `alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction`), and `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when boundary geometry is available. Supports the same filter parameters as `/v1/alerts/geojson`; pass `include_sitrep=false` for strictly live early warnings or `bulletin_type=sitrep|drought_sitrep` for one cumulative DMC family.",
       "",
       "## Security",
       "",
@@ -1910,21 +1959,32 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "Unofficial OASIS CAP 1.2 XML alert document of active alerts",
             description:
-              "Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert. Marked `<status>Draft</status>` with an unofficial extraction `<note>`. Pass `include_sitrep=false` to emit strictly live early warnings.",
+              "Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per matching alert, ordered with live early warnings before cumulative SitReps. Each block includes `<language>` from `lang`, localized `event`/`headline`, `<parameter>` metadata (`alert_id`, `source_system`, `alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, and per-alert metrics), and an `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when geometry is available. Marked `<status>Draft</status>` with an unofficial extraction `<note>`. Supports the same filters as `/v1/alerts/geojson`; pass `include_sitrep=false` to emit strictly live early warnings or `bulletin_type=sitrep|drought_sitrep` for a single cumulative DMC Situation Report family.",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
               { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
+              {
+                name: "bulletin_type",
+                in: "query",
+                schema: { type: "string", enum: bulletinTypeEnum },
+                description:
+                  "Filter by bulletin classification. Regular DMC Situation Reports (`sitrep`) and drought reports (`drought_sitrep`) are independent cumulative families.",
+              },
+              { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
+              includeExpiredParam,
               includeSitrepParam,
               includeUnverifiedParam,
+              langParam,
             ],
             responses: {
               "200": {
-                description: "OASIS CAP 1.2 XML `<alert>` document",
+                description:
+                  "OASIS CAP 1.2 XML `<alert>` document with `<info>` blocks, `<parameter>` metadata, and `<polygon>` area geometry",
                 content: { "application/xml": { schema: { type: "string" } } },
               },
               "400": errorRef(
-                "Invalid query parameter value.",
+                "Invalid filter or `lang` query parameter.",
                 "Invalid 'severity' value 'critical'. Allowed values: high, low."
               ),
               "500": internalErrorResponse,
@@ -2900,17 +2960,27 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     if (severityRes.error) return res.status(400).json({ detail: severityRes.error });
     const sourceRes = parseOptionalEnum(req.query.source_system, VALID_SOURCES, "source_system");
     if (sourceRes.error) return res.status(400).json({ detail: sourceRes.error });
+    const adminRes = parseOptionalEnum(req.query.admin_level, VALID_ADMIN_LEVELS, "admin_level");
+    if (adminRes.error) return res.status(400).json({ detail: adminRes.error });
+    const bulletinTypeRes = parseOptionalBulletinType(req.query.bulletin_type);
+    if (bulletinTypeRes.error) return res.status(400).json({ detail: bulletinTypeRes.error });
+    const langRes = parseLangStrict(req.query.lang);
+    if (langRes.error) return res.status(400).json({ detail: langRes.error });
+    const includeExpired = parseBool(req.query.include_expired);
     const includeUnverified = parseBool(req.query.include_unverified);
     const includeSitrep = parseBoolDefaultTrue(req.query.include_sitrep);
     const rows = await store.queryFilteredAlerts({
       hazard: hazardRes.value,
       severity: severityRes.value,
       source_system: sourceRes.value,
-      include_expired: false,
+      bulletin_type: bulletinTypeRes.value,
+      admin_level: adminRes.value,
+      include_expired: includeExpired,
       include_unverified: includeUnverified,
       include_sitrep: includeSitrep,
     });
-    const alerts = store.formatAlerts(rows, false, "en");
+    const lang = langRes.value;
+    const alerts = store.formatAlerts(rows, true, lang);
     const sent = toIsoSlst(new Date())!;
     const ns = "urn:oasis:names:tc:emergency:cap:1.2";
     const capSender = (process.env.CAP_SENDER || "unofficial@weather-api.local").trim();
@@ -2924,29 +2994,54 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
           item.hazard === "flood"
             ? "Met"
             : "Geo";
+        const isSituationReport = item.alert_kind === "situation_report";
         const urgency = item.severity === "high" ? "Immediate" : "Expected";
         const sev = item.severity === "high" ? "Severe" : "Moderate";
-        const certainty = item.source_system === "dmc_sitrep" ? "Observed" : "Likely";
+        const certainty = isSituationReport || item.source_system === "dmc_sitrep" ? "Observed" : "Likely";
         const effectiveIso = toCapIsoTimestamp(item.issued_at);
         const effectiveTag = effectiveIso ? `<effective>${xmlEscape(effectiveIso)}</effective>` : "";
         const expiresTag = item.expires_at
           ? `<expires>${xmlEscape(toCapIsoTimestamp(item.expires_at))}</expires>`
           : "";
         const webTag = item.source_url ? `<web>${xmlEscape(item.source_url)}</web>` : "";
-        const areaDesc = [
+        const areaDescParts = [
           item.ds_division || item.river_basin || item.marine_zone,
           item.ds_division && item.river_basin ? `${item.river_basin} Basin` : null,
           item.district,
           item.province,
-        ]
-          .filter(Boolean)
-          .join(", ");
+        ].filter(Boolean);
+        const areaDesc = areaDescParts.join(", ") || String(item.place || "Sri Lanka");
+        const polygonTags = capPolygonsFromGeometry(item.geometry)
+          .map((polygon) => `\n      <polygon>${xmlEscape(polygon)}</polygon>`)
+          .join("");
         const headline = item.native_level
           ? `${item.place}: ${item.hazard_label} (${item.native_level})`
           : `${item.place}: ${item.hazard_label}`;
+        const metrics =
+          item.metrics && typeof item.metrics === "object"
+            ? (item.metrics as Record<string, unknown>)
+            : {};
+        const metricParameters = Object.entries(metrics)
+          .filter(([, value]) => value !== null && value !== undefined)
+          .map(([name, value]) => capParameter(name, value));
+        const metadataParameters = [
+          capParameter("alert_id", `lk-alert-${item.id}`),
+          capParameter("source_system", item.source_system),
+          capParameter("alert_kind", item.alert_kind),
+          capParameter("bulletin_type", item.bulletin_type),
+          capParameter("hazard", item.hazard),
+          capParameter("admin_level", item.admin_level),
+          ...(item.native_level ? [capParameter("native_level", item.native_level)] : []),
+          ...(item.verification_status
+            ? [capParameter("verification_status", item.verification_status)]
+            : []),
+          ...metricParameters,
+          capParameter("unofficial_extraction", "true"),
+        ].join("\n");
+
         return `
   <info>
-    <language>en</language>
+    <language>${xmlEscape(lang)}</language>
     <category>${category}</category>
     <event>${xmlEscape(item.hazard_label)}</event>
     <urgency>${urgency}</urgency>
@@ -2956,26 +3051,11 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     ${expiresTag}
     <senderName>${xmlEscape(`Unofficial Weather API (extracted from ${item.source_system})`)}</senderName>
     <headline>${xmlEscape(headline)}</headline>
-    <description>${xmlEscape(item.reason)}</description>
+    <description>${xmlEscape(item.reason || item.headline_summary || "")}</description>
     ${webTag}
-    <parameter>
-      <valueName>alert_id</valueName>
-      <value>lk-alert-${xmlEscape(item.id)}</value>
-    </parameter>
-    <parameter>
-      <valueName>source_system</valueName>
-      <value>${xmlEscape(item.source_system)}</value>
-    </parameter>
-    <parameter>
-      <valueName>alert_kind</valueName>
-      <value>${xmlEscape(item.alert_kind)}</value>
-    </parameter>
-    <parameter>
-      <valueName>unofficial_extraction</valueName>
-      <value>true</value>
-    </parameter>
+${metadataParameters}
     <area>
-      <areaDesc>${xmlEscape(areaDesc)}</areaDesc>
+      <areaDesc>${xmlEscape(areaDesc)}</areaDesc>${polygonTags}
     </area>
   </info>`;
       })

@@ -4,7 +4,7 @@ const PRESETS = {
   summary: { path: "/v1/summary", supportsLang: true },
   place: { path: "/v1/alerts/place?name=Badulla", supportsLang: true },
   sitrep: { path: "/v1/situation-report", supportsLang: true },
-  cap: { path: "/v1/alerts/cap", supportsLang: false },
+  cap: { path: "/v1/alerts/cap", supportsLang: true },
 };
 
 const FEED_CATALOG = [
@@ -347,8 +347,8 @@ function bindPlaygroundEvents() {
       pgState.lang = btn.dataset.lang;
       updateLangButtons(pgState.lang);
       const currentInput = document.getElementById("playgroundUrlInput").value.trim() || PRESETS.point.path;
-      const isCap = currentInput.startsWith("/v1/alerts/cap") || currentInput.startsWith("/v1/places/search");
-      const nextPath = buildPathWithLang(currentInput, pgState.lang, !isCap);
+      const supportsLang = !currentInput.startsWith("/v1/places/search");
+      const nextPath = buildPathWithLang(currentInput, pgState.lang, supportsLang);
       runPlayground(nextPath);
     });
   });
@@ -386,8 +386,8 @@ function bindPlaygroundEvents() {
       const path = btn.dataset.try;
       if (!path) return;
       updatePresetButtons("");
-      const isCap = path.startsWith("/v1/alerts/cap") || path.startsWith("/v1/places/search");
-      const nextPath = buildPathWithLang(path, pgState.lang, !isCap);
+      const supportsLang = !path.startsWith("/v1/places/search");
+      const nextPath = buildPathWithLang(path, pgState.lang, supportsLang);
       runPlayground(nextPath);
       document.getElementById("playground").scrollIntoView({ behavior: "smooth", block: "center" });
     });

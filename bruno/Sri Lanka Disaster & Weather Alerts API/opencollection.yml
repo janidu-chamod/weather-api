@@ -92,9 +92,11 @@ docs:
 
     ### 5. Consume OASIS CAP 1.2 XML
     ```bash
-    curl "/v1/alerts/cap?severity=high&include_sitrep=false"
+    curl "/v1/alerts/cap?severity=high&include_sitrep=false&lang=en"
+    # Drought-specific cumulative DMC Situation Report family:
+    curl "/v1/alerts/cap?source_system=dmc_sitrep&bulletin_type=drought_sitrep"
     ```
-    Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks including `<parameter><valueName>alert_kind</valueName></parameter>`.
+    Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per matching alert (live early warnings ordered first). Each `<info>` carries `<language>` from `lang`, localized `hazard_label`/headline, `<parameter>` metadata (`alert_id`, `source_system`, `alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction`), and `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when boundary geometry is available. Supports the same filter parameters as `/v1/alerts/geojson`; pass `include_sitrep=false` for strictly live early warnings or `bulletin_type=sitrep|drought_sitrep` for one cumulative DMC family.
 
     ## Security
 
