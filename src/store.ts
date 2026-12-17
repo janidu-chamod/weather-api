@@ -1459,6 +1459,9 @@ export class DisasterStore {
 
   formatAlerts(rows: JoinedAlert[], includeGeo = false, lang: Lang = "en") {
     const sorted = [...rows].sort((a, b) => {
+      const kindA = getAlertKind(a.source_system, a.bulletin_type) === "situation_report" ? 1 : 0;
+      const kindB = getAlertKind(b.source_system, b.bulletin_type) === "situation_report" ? 1 : 0;
+      if (kindA !== kindB) return kindA - kindB;
       const sevDiff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
       if (sevDiff !== 0) return sevDiff;
       return (LEVEL_RANK[a.admin_level] ?? 9) - (LEVEL_RANK[b.admin_level] ?? 9);

@@ -138,6 +138,10 @@ function sortGeoFeaturesForMap(features) {
   return [...(features || [])].sort((a, b) => {
     const pA = a.properties || {};
     const pB = b.properties || {};
+    // Cumulative SitRep summaries always render beneath live early warnings (even province-level warnings)
+    const sitrepA = isSitrepAlert(pA) ? 0 : 1;
+    const sitrepB = isSitrepAlert(pB) ? 0 : 1;
+    if (sitrepA !== sitrepB) return sitrepA - sitrepB;
     const zA = ADMIN_Z_ORDER[pA.admin_level] ?? 2;
     const zB = ADMIN_Z_ORDER[pB.admin_level] ?? 2;
     if (zA !== zB) return zA - zB;
@@ -482,20 +486,25 @@ async function loadSummaryAndStatus() {
       : "font-mono text-sm font-semibold text-amber-400";
 
   const sourcesEl = document.getElementById("sourcesList");
-  const bulletinHtml = (status.active_documents || []).map(
-    (doc) => `
+  const bulletinHtml = (status.active_documents || []).map((doc) => {
+    const pdfLink =
+      doc.source_url && /^https?:\/\//i.test(doc.source_url)
+        ? `<a href="${esc(doc.source_url)}" target="_blank" rel="noopener noreferrer" class="shrink-0 font-mono text-[11px] text-sky-400 hover:text-sky-300">PDF ↗</a>`
+        : "";
+    return `
       <div class="rounded-lg border border-white/[0.08] bg-[#0d0d10] p-3">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs font-semibold text-white">${esc(doc.bulletin_type)}</span>
           <span class="font-mono text-[11px] text-zinc-400">${esc(doc.source_system)}</span>
         </div>
-        <div class="mt-1 font-mono text-[11px] text-zinc-500">
-          ${esc(formatLocalTime(doc.issued_at))}${doc.expires_at ? ` → ${esc(formatLocalTime(doc.expires_at))}` : ""}
+        <div class="mt-1 flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-500">
+          <span class="truncate">${esc(formatLocalTime(doc.issued_at))}${doc.expires_at ? ` → ${esc(formatLocalTime(doc.expires_at))}` : ""}</span>
+          ${pdfLink}
         </div>
         ${doc.headline_summary ? `<p class="mt-1.5 text-xs text-zinc-300">${esc(doc.headline_summary)}</p>` : ""}
       </div>
-    `
-  );
+    `;
+  });
   const feedHtml = entries.map(([name, info]) => {
     const isLive = info.status === "live";
     return `
@@ -745,6 +754,15 @@ function bindEvents() {
     state.selectionRequestSeq += 1;
     state.selectedLocationLabel = null;
     state.selectedQuery = null;
+    document.getElementById("placeSearchInput").value = "";
+    document.getElementById("searchResults").classList.add("hidden");
+    if (state.highlightLayer) state.highlightLayer.clearLayers();
+    if (state.marker && state.map) {
+      state.map.removeLayer(state.marker);
+      state.marker = null;
+    }
+    document.getElementById("mapBanner").textContent =
+      "Tap or click anywhere on Sri Lanka land or coastal waters to run a live /v1/alerts/point query.";
     refreshMapAndAlerts().catch((err) => {
       document.getElementById("mapBanner").textContent = `Failed to load alerts: ${err.message}`;
     });

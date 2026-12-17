@@ -223,7 +223,7 @@ function updateLangButtons(activeLang) {
 
 async function hydrateLiveTelemetry() {
   try {
-    const summary = await fetch("/v1/summary").then((r) => r.json());
+    const summary = await fetch("/v1/summary?include_sitrep=false").then((r) => r.json());
 
     const sources = summary.meta?.sources || {};
     const sourceEntries = Object.entries(sources);
@@ -231,6 +231,7 @@ async function hydrateLiveTelemetry() {
     const liveFeeds = sourceEntries.filter(([, info]) => info.status === "live").length;
     const totalAlerts = summary.total_alerts ?? 0;
     const highAlerts = summary.high_severity_count ?? 0;
+    const sitrepDistricts = summary.sitrep_totals?.district_count ?? 0;
 
     document.getElementById("heroActiveAlerts").textContent = String(totalAlerts);
     document.getElementById("heroHighSeverity").textContent = String(highAlerts);
@@ -238,12 +239,17 @@ async function hydrateLiveTelemetry() {
 
     const statusLine = document.getElementById("liveStatusLine");
     const statusColor = liveFeeds === totalFeeds ? "text-emerald-400" : "text-amber-400";
+    const sitrepNote =
+      sitrepDistricts > 0
+        ? `<span class="mx-2 text-zinc-600">·</span><span>${escHtml(sitrepDistricts)} districts in SitRep</span>`
+        : "";
     statusLine.innerHTML =
       `<span class="${statusColor}">${escHtml(liveFeeds)}/${escHtml(totalFeeds)} official feeds live</span>` +
       `<span class="mx-2 text-zinc-600">·</span>` +
-      `<span>${escHtml(totalAlerts)} active alerts</span>` +
+      `<span>${escHtml(totalAlerts)} active warnings</span>` +
       `<span class="mx-2 text-zinc-600">·</span>` +
-      `<span>${escHtml(highAlerts)} high severity</span>`;
+      `<span>${escHtml(highAlerts)} high severity</span>` +
+      sitrepNote;
 
     const countsBySource = {};
     if (Array.isArray(summary.by_source)) {
@@ -267,8 +273,11 @@ async function hydrateLiveTelemetry() {
       const info = sources[feed.key];
       const feedStatus = info?.status || "unknown";
       const isLive = feedStatus === "live";
-      const count = countsBySource[feed.key] ?? 0;
-      const alertLabel = count === 1 ? "1 alert" : `${count} alerts`;
+      const isSitrepFeed = feed.key === "dmc_sitrep";
+      const count = isSitrepFeed ? sitrepDistricts : (countsBySource[feed.key] ?? 0);
+      const alertLabel = isSitrepFeed
+        ? (count === 1 ? "1 district" : `${count} districts`)
+        : (count === 1 ? "1 alert" : `${count} alerts`);
       const statusText = isLive ? "Live" : feedStatus === "degraded" ? "Degraded" : "Pending";
       const statusTone = isLive ? "text-emerald-400" : feedStatus === "degraded" ? "text-amber-400" : "text-zinc-500";
       const lastChecked = info?.last_checked_at ? formatSlst(info.last_checked_at) : "Awaiting check";

@@ -2926,6 +2926,10 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       <value>${xmlEscape(item.source_system)}</value>
     </parameter>
     <parameter>
+      <valueName>alert_kind</valueName>
+      <value>${xmlEscape(item.alert_kind)}</value>
+    </parameter>
+    <parameter>
       <valueName>unofficial_extraction</valueName>
       <value>true</value>
     </parameter>

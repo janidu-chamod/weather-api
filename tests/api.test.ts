@@ -2625,16 +2625,22 @@ test("include_sitrep=false separates live early warnings from DMC SitRep and /v1
   });
 
   await withServer(store, async (base) => {
-    // 1. Default API preserves backwards compatibility (returns both live warning + sitrep)
+    // 1. Default API preserves backwards compatibility (returns both live warning + sitrep) and orders early_warning first
     const defaultAlerts = await fetch(`${base}/v1/alerts`).then((r) => r.json());
     assert.equal(defaultAlerts.alert_count, 2);
-    const sitrepItem = defaultAlerts.alerts.find((a: { source_system: string }) => a.source_system === "dmc_sitrep");
-    const liveItem = defaultAlerts.alerts.find((a: { source_system: string }) => a.source_system === "nbro_landslide");
-    assert.equal(sitrepItem.alert_kind, "situation_report");
-    assert.equal(liveItem.alert_kind, "early_warning");
+    assert.equal(defaultAlerts.alerts[0].alert_kind, "early_warning");
+    assert.equal(defaultAlerts.alerts[1].alert_kind, "situation_report");
+    const sitrepItem = defaultAlerts.alerts[1];
+    const liveItem = defaultAlerts.alerts[0];
+    assert.equal(sitrepItem.source_system, "dmc_sitrep");
+    assert.equal(liveItem.source_system, "nbro_landslide");
     assert.match(sitrepItem.reason, /^Cumulative DMC Situation Report across 10 DS Divisions/);
     assert.match(sitrepItem.reason, /individual DS divisions not listed by DMC/);
     assert.match(sitrepItem.reason, /Safety centers: 6 \(88 families, 265 persons\)/);
+
+    const capDefault = await fetch(`${base}/v1/alerts/cap`).then((r) => r.text());
+    assert.match(capDefault, /<valueName>alert_kind<\/valueName>\s*<value>early_warning<\/value>/);
+    assert.match(capDefault, /<valueName>alert_kind<\/valueName>\s*<value>situation_report<\/value>/);
 
     // 2. include_sitrep=false excludes dmc_sitrep across /v1/alerts, /geojson, /point, /place, /province, /cap, /summary
     const liveOnly = await fetch(`${base}/v1/alerts?include_sitrep=false`).then((r) => r.json());
