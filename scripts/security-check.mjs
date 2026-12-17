@@ -284,6 +284,20 @@ if (fs.existsSync(vercelConfigPath) && fs.existsSync(appSourcePath)) {
         fail('vercel.json: "/static/(.*)" must be edge-cached for at least one hour (s-maxage >= 3600)');
       }
     }
+
+    const installCmd = String(vercelConfig.installCommand || "");
+    if (!/\bnpm\s+ci\b/.test(installCmd) || !installCmd.includes("--ignore-scripts")) {
+      fail('vercel.json: installCommand must use "npm ci" with "--ignore-scripts"');
+    }
+    const buildCmd = String(vercelConfig.buildCommand || "");
+    if (!buildCmd.includes("npm run security:check")) {
+      fail('vercel.json: buildCommand must run "npm run security:check"');
+    }
+    if (/\bcp\s+-r\s+frontend\s+public_vercel\/static\b/.test(buildCmd)) {
+      fail(
+        "vercel.json: buildCommand must copy only runtime static assets to public_vercel/static (never HTML files or dotfiles)"
+      );
+    }
   }
 }
 

@@ -7,7 +7,7 @@ This is a direction document, not a schedule. Items move between sections when a
 trigger fires or a decision changes; nothing here is a commitment until it has a
 concrete acceptance criterion.
 
-- **Last reviewed:** 2026-12-10
+- **Last reviewed:** 2026-12-17
 - **Production today:** Vercel (static dashboard + read-only function) with Turso,
   ingestion by a GitHub Actions workflow triggered every 30 minutes.
 - **Status legend:** `now` = actively being worked · `next` = agreed, waiting on a
@@ -78,8 +78,7 @@ with no image work and no deployment.
 
 ### What already exists
 
-- `Dockerfile`: Node.js 22 slim, `npm ci`, TypeScript build, production prune,
-  `HEALTHCHECK` against `/health`, port 3000.
+- `Dockerfile`: Digest-pinned `node:22-slim`, copies `.npmrc`, runs `npm ci --no-audit --no-fund --ignore-scripts`, builds TypeScript + Tailwind CSS, prunes dev dependencies, drops privileges via `USER node`, exposes port 3000, and defines a `HEALTHCHECK` against `/health`.
 - `docker-compose.yml`: `api` plus a `scraper` container running `--loop`, sharing
   a `./data` volume and environment variables.
 - Neither is built in CI, deployed anywhere, or covered by tests today.
@@ -88,11 +87,11 @@ with no image work and no deployment.
 
 | Area | Gap | Done when |
 |---|---|---|
-| Image hygiene | Single stage, runs as root, base image tag not digest-pinned, `.npmrc` is not copied so `ignore-scripts=true` does not apply during `docker build` | Multi-stage build, non-root `USER`, digest-pinned base, `.npmrc` copied before `npm ci`, image scan clean |
+| Image hygiene | Single-stage image (`build` + `prune` in one stage); no CI image vulnerability scan | Multi-stage build (builder + runtime), image scan clean in CI |
 | Least privilege | The `api` container receives LLM keys, and both containers get the same Turso token | API receives only a read-only Turso token and no LLM keys; scraper secrets are separate |
 | TLS and edge | No reverse proxy, certificate handling, or request-size/rate limits in front of the API | Caddy or Traefik with automatic certificates; HSTS, body limits and rate limits verified with `curl`; header parity with the current Vercel responses |
 | Persistence | The compose volume is unused in Turso mode; SQLite backup/restore and WAL behavior are untested | Backend choice recorded; backup and restore drill documented; SQLite WAL checkpointing and single-writer access verified |
-| Scheduling | `--loop` hardcodes 20 minutes (the compose `SCRAPE_INTERVAL_MINUTES` variable is never read) while production ingestion runs every 30; no overlap protection between hosts | Exactly one scheduler of record; interval read from configuration; overlap lock; repeated-failure alerting |
+| Scheduling | `cli-scrape.ts --loop` hardcodes 20 minutes while production ingestion runs every 30 (only `server.ts` reads `SCRAPE_INTERVAL_MINUTES`); no overlap protection between hosts | Exactly one scheduler of record; interval read from configuration; overlap lock; repeated-failure alerting |
 | Delivery | No image registry, digests, or rollback path | GHCR publish on tag, deploy by digest, documented rollback to the previous digest |
 | Observability | Only `/health` and GitHub Actions logs | Uptime check, retained logs, disk and database-size alerts |
 | Migration | No cutover or rollback plan | Parallel run of at least one week with matching counts; DNS cutover checklist; Vercel kept warm as rollback |
@@ -131,6 +130,7 @@ with no image work and no deployment.
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-17 | Added `alert_kind`, `include_sitrep` (`default=true`), and `GET /v1/situation-report`; aligned `/map` and `/` defaults with the API | Keeps cumulative DMC Situation Reports distinct from live early warnings (`has_live_warning` vs. `has_situation_report`) without breaking existing API consumers; `/map` checks SitRep on by default with real severity colors underneath live warnings |
 | 2026-12-10 | Vercel remains the production host; Docker is the last track, started only after v1 is complete | The static dashboard is CDN-served at zero invocation cost, the API is read-only, and Turso removes database operations. Self-hosting adds TLS, backups, monitoring and scheduling work with no current user-facing benefit; finish v1 first. |
 | 2026-12-09 | Dashboard pages and assets are served from the CDN; only `/v1/*`, `/health`, `/openapi.json` and `/docs` reach the function | A catch-all rewrite started a function for every asset request |
 | 2026-12-09 | No shared cache (Redis/KV) and no embedded replicas | No measured need; adds a dependency and a failure mode |

@@ -33,7 +33,7 @@ Most alert and document endpoints support `?lang=en|si|ta` for localized `hazard
 | `GET /v1/alerts/place` | Fuzzy lookup by District, DS Division, River Basin (`Kala Oya`, `Deduru Oya` / `Daduru Oya`, `Kelani Ganga`), Gauging Station/Reservoir (`Kala Wewa`, `Moragaswewa`), or Marine Zone `name` (`include_sitrep`, `include_unverified`, `lang`) |
 | `GET /v1/alerts/province` | Query active warnings by Province `name` including overlapping river basins (`include_geo`, `include_sitrep`, `include_unverified`, `lang`) |
 | `GET /v1/alerts/geojson` | RFC 7946 GeoJSON `FeatureCollection` of matching alert polygons + root `meta` (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `include_expired`, `include_sitrep`, `include_unverified`, `lang`) with `ETag` support |
-| `GET /v1/alerts/cap` | Unofficial OASIS CAP 1.2 XML `<alert>` document (`<status>Draft</status>`) of active alerts (`hazard`, `severity`, `source_system`, `include_sitrep`, `include_unverified`) |
+| `GET /v1/alerts/cap` | Unofficial OASIS CAP 1.2 XML `<alert>` document (`<status>Draft</status>`) of active alerts with `<valueName>alert_kind</valueName>` (`hazard`, `severity`, `source_system`, `include_sitrep`, `include_unverified`) |
 | `GET /v1/documents` | List active or historical ingested PDF bulletins with per-document alert counts (`source_system`, `bulletin_type`, `include_expired`, `include_superseded`, `limit`, `lang`) with `ETag` support |
 | `GET /v1/summary` | National impact totals (`affected_families`, `affected_persons`, `deaths`, `injured`, `missing`, `houses_fully_damaged`, `houses_partially_damaged`, `safety_centers`), separate `sitrep_totals`, hazard/source counts, and district breakdown (`include_sitrep`, `include_unverified`, `lang`) with `ETag` support |
 | `GET /v1/situation-report` | Dedicated cumulative **DMC Situation Report** endpoint returning national cumulative `totals` (including `safe_families` / `safe_persons`) and per-district `districts` impact breakdown (`district`, `province`, `include_expired`, `lang`) with `ETag` support |
@@ -65,7 +65,7 @@ All error responses return JSON in a uniform envelope:
 - **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert includes `alert_kind` (`"early_warning"` | `"situation_report"`) so callers never mistake cumulative damage reports for live emergency warnings:
   - `alert_kind: "early_warning"` — Time-bound forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).
   - `alert_kind: "situation_report"` — Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries (affected families/persons, casualties, damaged houses, safety centers) since an event commenced. DMC SitRep tables summarize by **district** and do not list individual DS divisions.
-  - **`include_sitrep` parameter:** Defaults to `true` across `/v1/alerts*` and `/v1/summary` for API backward compatibility (the `/map` dashboard keeps the **SitRep** toggle off by default). Pass **`include_sitrep=false`** to exclude cumulative SitRep entries and receive strictly live early warnings.
+  - **`include_sitrep` parameter:** Defaults to `true` across `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard so web and API defaults match. Uncheck **SitRep** on `/map` or pass **`include_sitrep=false`** to exclude cumulative SitRep entries and receive strictly live early warnings.
   - **`has_live_warning` vs. `has_situation_report`:** On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, `has_live_warning` is `true` only when a live early warning is active, `has_situation_report` indicates cumulative SitRep coverage, and `has_active_warning` is `true` if either is present. Use **`has_live_warning`** or **`?include_sitrep=false`** for emergency warning banners/notifications.
   - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report PDF metadata, national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` breakdown (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`).
 - **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (e.g. `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).
@@ -120,7 +120,7 @@ Feed the GeoJSON `FeatureCollection` directly into your map layer, style polygon
 curl "http://localhost:3000/v1/alerts/cap?severity=high&include_sitrep=false"
 ```
 
-Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per active alert.
+Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per active alert, including `<parameter><valueName>alert_kind</valueName>` (`early_warning` | `situation_report`).
 
 ---
 
@@ -151,11 +151,12 @@ npm run build
 npm start
 ```
 
-Tests, CSS build & typecheck:
+Tests, CSS build, typecheck & supply-chain/header parity verification:
 
 ```bash
-npm test
+npm run security:check
 npm run lint
+npm test
 npm run build:css
 ```
 
@@ -215,6 +216,7 @@ For live PDF extraction with full failover, set your provider keys (`GEMINI_API_
 | `GEMINI_API_KEY` | – | Google Gemini API key (also accepts `GOOGLE_AI_API_KEY`, `GOOGLE_API_KEY`, or `GEMINI_FREE_KEY`) |
 | `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Primary Gemini model (automatically falls back to `gemini-2.5-flash-lite` on quota/overload; also handles scanned PDFs) |
 | `GEMINI_REQUEST_TIMEOUT_MS` | `75000` (`25000` on Vercel) | Per-request timeout for Gemini API calls in milliseconds |
+| `LLM_REQUEST_TIMEOUT_MS` | `90000` (`25000` on Vercel) | Per-request timeout for Groq and OpenRouter HTTP API calls in milliseconds |
 | `GROQ_API_KEY` | – | Groq API key (`openai/gpt-oss-120b` → `openai/gpt-oss-20b` → `qwen/qwen3-32b`; auto-skipped for prompts > 20k chars when another provider is configured) |
 | `OPENROUTER_API_KEY` | – | OpenRouter API key |
 | `OPENROUTER_MODEL` | `openrouter/free` | OpenRouter model alias (`google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free` → `openrouter/free` → dynamic `:free`) |
@@ -224,6 +226,10 @@ For live PDF extraction with full failover, set your provider keys (`GEMINI_API_
 | `DATA_RETENTION_DAYS` | `30` | Retention window in days for pruning old superseded documents, alerts, events, and extraction cache |
 | `DMC_INSECURE_TLS` | unset | Set to `1` only if you must bypass TLS verification for `dmc.gov.lk` |
 | `SCRAPE_INTERVAL_MINUTES` | `20` (if any LLM key set, else `0`) | Background DMC poll cadence in `server.ts` (`0` disables background polling) |
+| `RATE_LIMIT_MAX` | `300` | Per-IP requests allowed per minute (`express-rate-limit`) |
+| `TRUST_PROXY` | `false` (`1` on Vercel) | Express `trust proxy` setting for resolving client IP behind reverse proxies |
+| `PUBLIC_BASE_URL` | unset | Canonical public origin emitted in `/openapi.json` `servers` (defaults to relative `/` when unset) |
+| `CAP_SENDER` | `unofficial@weather-api.local` | OASIS CAP 1.2 `<sender>` identifier emitted by `/v1/alerts/cap` |
 
 ## Scraper & Database Commands
 
@@ -255,16 +261,16 @@ curl http://localhost:3000/v1/status
 - `data/places.json` holds the static 414 Sri Lanka boundary polygons (Provinces, Districts, DS Divisions, River Basins, Marine Zones) and is loaded into RAM at startup—never written by bots and never stored in Turso.
 - Live operational tables (`documents`, `alerts`, `audit_rejected`, `system_status`, `alert_events`, `seen_urls`, `failed_urls`) are stored in **Turso** (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`). In remote mode, `DisasterStore` uses a short 30-second in-memory read cache (invalidated immediately on writes) combined with Vercel CDN `s-maxage=600` caching to minimize Turso row reads and bandwidth.
 - `data/disaster.sqlite` (`-wal`, `-shm`) and `data/cache/` are local-only runtime artifacts ignored by `.gitignore`.
-- `.github/workflows/ci.yml` runs `npm ci --no-audit --no-fund`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
-- `.github/workflows/scrape-and-sync.yml` runs `npx tsx src/cli-scrape.ts` via `workflow_dispatch` (triggered every 30 minutes by an external cron / Cloudflare Worker) writing directly to Turso using `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `GEMINI_API_KEY` (or `GOOGLE_AI_API_KEY`), `GROQ_API_KEY`, and `OPENROUTER_API_KEY`—with **zero Git bot commits** and **zero unnecessary Vercel rebuilds**.
+- `.github/workflows/ci.yml` runs `npm run security:check`, `npm ci --no-audit --no-fund --ignore-scripts`, `npm run lint`, `npm run build`, and `npm test` on Node.js 22 for every push and pull request.
+- `.github/workflows/scrape-and-sync.yml` runs `./node_modules/.bin/tsx src/cli-scrape.ts` via `workflow_dispatch` (triggered every 30 minutes by an external cron / Cloudflare Worker) writing directly to Turso using `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `GEMINI_API_KEY` (or `GOOGLE_AI_API_KEY`), `GROQ_API_KEY`, and `OPENROUTER_API_KEY`—with **zero Git bot commits** and **zero unnecessary Vercel rebuilds**.
 - `Dockerfile` and `docker-compose.yml` package the Node.js 22 API (`port 3000`) and `--loop` scraper. **Docker is a work-in-progress; see ROADMAP.md "Later: self-hosting on Docker" for gaps, acceptance criteria, and why it is not yet production-ready.**
 
 ## Vercel Deployment
 
 The repository includes `api/index.ts`, `vercel.json`, and `.vercelignore` for serverless Node.js 22 deployment on Vercel:
 
-- `vercel.json` sets `"framework": null`, runs `npm run build` (Tailwind CSS + TypeScript), then publishes `public_vercel/`: `frontend/` is copied to `public_vercel/static`, while `index.html` and `map.html` are also copied to the output root so `/`, `/map`, `/favicon.ico` and everything under `/static/` are served straight from the CDN with **zero function invocations**. `maxDuration: 60` is set for `api/index.ts`, which bundles `data/places.json` and `frontend/**`; `rewrites` map only `/v1/*`, `/health`, `/openapi.json`, `/docs` and `/api/*` to the function, so no request for a static asset ever starts a serverless instance.
-- `headers` in `vercel.json` re-apply the page CSP / `Referrer-Policy` / `X-Frame-Options` / `Permissions-Policy` / `COOP` headers to the now-static `/` and `/map` responses, and give that HTML `s-maxage=3600` (a deploy purges the edge cache). The same file adds `nosniff` and a 24-hour edge TTL to `/static/*`; `npm run security:check` fails if either the page CSP or the static-asset headers drift.
+- `vercel.json` sets `"framework": null`, installs with `npm ci --no-audit --no-fund --ignore-scripts`, runs `npm run security:check && npm run lint && npm run build && npm test`, then publishes `public_vercel/`: only runtime static assets (`styles.css`, `landing.js`, `map.js`, `images/`) are copied into `public_vercel/static` (matching Express's `STATIC_ASSET_PATH_RE` allowlist), while `index.html` and `map.html` are published at the output root so `/`, `/map`, `/favicon.ico` and `/static/*` are served straight from the CDN with **zero function invocations**. `maxDuration: 60` is set for `api/index.ts`, which bundles `data/places.json` and `frontend/**`; `rewrites` map only `/v1/*`, `/health`, `/openapi.json`, `/docs` and `/api/*` to the function, so no request for a static asset ever starts a serverless instance.
+- `headers` in `vercel.json` re-apply the page CSP / `Referrer-Policy` / `X-Content-Type-Options` / `X-Frame-Options` / `Permissions-Policy` / `COOP` headers to the static `/` and `/map` responses, and give that HTML `s-maxage=3600` (a deploy purges the edge cache). The same file adds `nosniff` and a 24-hour edge TTL to `/static/*` and `/favicon.ico`; `npm run security:check` fails if the page CSP, static-asset headers, or `public_vercel/static` hygiene drifts.
 - Add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel Project Settings → Environment Variables so every serverless instance reads live alerts directly from Turso without redeploying.
 - Set Vercel Project Settings **Node.js Version** to `22.x` (declared in `package.json` `engines`) and **Framework Preset** to `Other`. The Vercel deployment is read-only and only needs `TURSO_DATABASE_URL` and a read-only `TURSO_AUTH_TOKEN`.
 

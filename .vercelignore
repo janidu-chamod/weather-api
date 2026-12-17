@@ -19,3 +19,6 @@ Dockerfile
 docker-compose.yml
 .dockerignore
 README.md
+ROADMAP.md
+SECURITY.md
+
