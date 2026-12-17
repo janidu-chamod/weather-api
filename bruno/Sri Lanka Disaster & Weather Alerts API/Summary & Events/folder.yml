@@ -6,5 +6,5 @@ request:
   auth: inherit
 
 docs:
-  content: National impact KPIs, hazard breakdowns, and alert state transitions
+  content: National impact KPIs, separate regular and drought DMC Situation Report totals, hazard breakdowns, and alert state transitions
   type: text/markdown

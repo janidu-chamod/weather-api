@@ -11,7 +11,7 @@ const FEED_CATALOG = [
   {
     key: "dmc_sitrep",
     name: "DMC Situation Reports",
-    desc: "District and DS Division casualties, affected families, damaged houses, and safety center counts.",
+    desc: "District-level casualties, affected families, damaged houses, and safety center counts from regular and drought DMC Situation Reports.",
   },
   {
     key: "nbro_landslide",
@@ -232,6 +232,7 @@ async function hydrateLiveTelemetry() {
     const totalAlerts = summary.total_alerts ?? 0;
     const highAlerts = summary.high_severity_count ?? 0;
     const sitrepDistricts = summary.sitrep_totals?.district_count ?? 0;
+    const droughtSitrepDistricts = summary.drought_sitrep_totals?.district_count ?? 0;
 
     document.getElementById("heroActiveAlerts").textContent = String(totalAlerts);
     document.getElementById("heroHighSeverity").textContent = String(highAlerts);
@@ -239,10 +240,17 @@ async function hydrateLiveTelemetry() {
 
     const statusLine = document.getElementById("liveStatusLine");
     const statusColor = liveFeeds === totalFeeds ? "text-emerald-400" : "text-amber-400";
-    const sitrepNote =
+    const sitrepParts = [
       sitrepDistricts > 0
-        ? `<span class="mx-2 text-zinc-600">·</span><span>${escHtml(sitrepDistricts)} districts in SitRep</span>`
-        : "";
+        ? `${escHtml(sitrepDistricts)} regular district${sitrepDistricts === 1 ? "" : "s"}`
+        : "",
+      droughtSitrepDistricts > 0
+        ? `${escHtml(droughtSitrepDistricts)} drought district${droughtSitrepDistricts === 1 ? "" : "s"}`
+        : "",
+    ].filter(Boolean);
+    const sitrepNote = sitrepParts.length
+      ? `<span class="mx-2 text-zinc-600">·</span><span>${sitrepParts.join(" · ")} in SitRep</span>`
+      : "";
     statusLine.innerHTML =
       `<span class="${statusColor}">${escHtml(liveFeeds)}/${escHtml(totalFeeds)} official feeds live</span>` +
       `<span class="mx-2 text-zinc-600">·</span>` +
@@ -275,8 +283,16 @@ async function hydrateLiveTelemetry() {
       const isLive = feedStatus === "live";
       const isSitrepFeed = feed.key === "dmc_sitrep";
       const count = isSitrepFeed ? sitrepDistricts : (countsBySource[feed.key] ?? 0);
+      const sitrepFamilies = [
+        sitrepDistricts > 0
+          ? `${sitrepDistricts} regular district${sitrepDistricts === 1 ? "" : "s"}`
+          : "",
+        droughtSitrepDistricts > 0
+          ? `${droughtSitrepDistricts} drought district${droughtSitrepDistricts === 1 ? "" : "s"}`
+          : "",
+      ].filter(Boolean);
       const alertLabel = isSitrepFeed
-        ? (count === 1 ? "1 district" : `${count} districts`)
+        ? (sitrepFamilies.length ? sitrepFamilies.join(" + ") : "0 districts")
         : (count === 1 ? "1 alert" : `${count} alerts`);
       const statusText = isLive ? "Live" : feedStatus === "degraded" ? "Degraded" : "Pending";
       const statusTone = isLive ? "text-emerald-400" : feedStatus === "degraded" ? "text-amber-400" : "text-zinc-500";

@@ -12,6 +12,7 @@ http:
     - name: id
       value: "1"
       type: path
+      description: Positive numeric alert ID.
     - name: include_geo
       value: "false"
       type: query
@@ -57,6 +58,7 @@ examples:
         - name: id
           value: "1"
           type: path
+          description: Positive numeric alert ID.
         - name: include_geo
           value: "false"
           type: query
@@ -114,6 +116,7 @@ examples:
               },
               "source_system": "nbro_landslide",
               "bulletin_type": "landslide_ew",
+              "alert_kind": "early_warning",
               "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
               "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
               "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
@@ -136,6 +139,7 @@ examples:
         - name: id
           value: "1"
           type: path
+          description: Positive numeric alert ID.
         - name: include_geo
           value: "false"
           type: query
@@ -169,6 +173,7 @@ examples:
         - name: id
           value: "1"
           type: path
+          description: Positive numeric alert ID.
         - name: include_geo
           value: "false"
           type: query
@@ -200,7 +205,7 @@ examples:
             "detail": "Alert id must be a positive integer."
           }
   - name: 404 Response
-    description: Alert ID not found.
+    description: Alert ID not found (unknown, expired, superseded, or unverified).
     request:
       url: "{{baseUrl}}/v1/alerts/:id"
       method: GET
@@ -208,6 +213,7 @@ examples:
         - name: id
           value: "1"
           type: path
+          description: Positive numeric alert ID.
         - name: include_geo
           value: "false"
           type: query
@@ -247,6 +253,7 @@ examples:
         - name: id
           value: "1"
           type: path
+          description: Positive numeric alert ID.
         - name: include_geo
           value: "false"
           type: query
@@ -278,4 +285,4 @@ examples:
             "detail": "Internal server error."
           }
 
-docs: Returns `{ alert, meta }` for a single alert ID (including historical/expired rows if still stored). Supports `ETag` / `If-None-Match` (`304`).
+docs: Returns `{ alert, meta }` for a single active, verified, non-superseded alert ID. Unverified, superseded, and expired rows are not returned (use list/summary filters for historical data). Supports `ETag` / `If-None-Match` (`304`).

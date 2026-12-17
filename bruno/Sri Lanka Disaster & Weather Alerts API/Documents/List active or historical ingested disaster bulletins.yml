@@ -12,26 +12,32 @@ http:
     - name: source_system
       value: dmc_sitrep
       type: query
+      description: Filter documents by originating agency feed.
       disabled: true
     - name: source_system
       value: nbro_landslide
       type: query
+      description: Filter documents by originating agency feed.
       disabled: true
     - name: source_system
       value: meteo_advisory
       type: query
+      description: Filter documents by originating agency feed.
       disabled: true
     - name: source_system
       value: irrigation_hydrology
       type: query
+      description: Filter documents by originating agency feed.
       disabled: true
     - name: source_system
       value: irrigation_flood
       type: query
+      description: Filter documents by originating agency feed.
       disabled: true
     - name: source_system
       value: meteo_tsunami
       type: query
+      description: Filter documents by originating agency feed.
       disabled: true
     - name: bulletin_type
       value: sitrep
@@ -96,7 +102,7 @@ http:
     - name: include_expired
       value: "false"
       type: query
-      description: Include alerts from expired bulletins (hidden by default).
+      description: Include bulletins that have passed their expiration timestamp (hidden by default).
     - name: include_superseded
       value: "false"
       type: query
@@ -104,6 +110,7 @@ http:
     - name: limit
       value: "50"
       type: query
+      description: Maximum number of documents to return (`1–200`, default `50`).
     - name: lang
       value: en
       type: query
@@ -147,26 +154,32 @@ examples:
         - name: source_system
           value: dmc_sitrep
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: nbro_landslide
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_advisory
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_hydrology
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_flood
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_tsunami
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: bulletin_type
           value: sitrep
@@ -231,7 +244,7 @@ examples:
         - name: include_expired
           value: "false"
           type: query
-          description: Include alerts from expired bulletins (hidden by default).
+          description: Include bulletins that have passed their expiration timestamp (hidden by default).
         - name: include_superseded
           value: "false"
           type: query
@@ -239,6 +252,7 @@ examples:
         - name: limit
           value: "50"
           type: query
+          description: Maximum number of documents to return (`1–200`, default `50`).
         - name: lang
           value: en
           type: query
@@ -295,26 +309,32 @@ examples:
         - name: source_system
           value: dmc_sitrep
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: nbro_landslide
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_advisory
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_hydrology
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_flood
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_tsunami
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: bulletin_type
           value: sitrep
@@ -379,7 +399,7 @@ examples:
         - name: include_expired
           value: "false"
           type: query
-          description: Include alerts from expired bulletins (hidden by default).
+          description: Include bulletins that have passed their expiration timestamp (hidden by default).
         - name: include_superseded
           value: "false"
           type: query
@@ -387,6 +407,7 @@ examples:
         - name: limit
           value: "50"
           type: query
+          description: Maximum number of documents to return (`1–200`, default `50`).
         - name: lang
           value: en
           type: query
@@ -416,26 +437,32 @@ examples:
         - name: source_system
           value: dmc_sitrep
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: nbro_landslide
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_advisory
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_hydrology
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_flood
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_tsunami
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: bulletin_type
           value: sitrep
@@ -500,7 +527,7 @@ examples:
         - name: include_expired
           value: "false"
           type: query
-          description: Include alerts from expired bulletins (hidden by default).
+          description: Include bulletins that have passed their expiration timestamp (hidden by default).
         - name: include_superseded
           value: "false"
           type: query
@@ -508,6 +535,7 @@ examples:
         - name: limit
           value: "50"
           type: query
+          description: Maximum number of documents to return (`1–200`, default `50`).
         - name: lang
           value: en
           type: query
@@ -543,26 +571,32 @@ examples:
         - name: source_system
           value: dmc_sitrep
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: nbro_landslide
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_advisory
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_hydrology
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_flood
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_tsunami
           type: query
+          description: Filter documents by originating agency feed.
           disabled: true
         - name: bulletin_type
           value: sitrep
@@ -627,7 +661,7 @@ examples:
         - name: include_expired
           value: "false"
           type: query
-          description: Include alerts from expired bulletins (hidden by default).
+          description: Include bulletins that have passed their expiration timestamp (hidden by default).
         - name: include_superseded
           value: "false"
           type: query
@@ -635,6 +669,7 @@ examples:
         - name: limit
           value: "50"
           type: query
+          description: Maximum number of documents to return (`1–200`, default `50`).
         - name: lang
           value: en
           type: query

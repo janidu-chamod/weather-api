@@ -339,7 +339,7 @@
               <h3 class="text-sm font-semibold text-white">DMC Situation Reports</h3>
               <span class="font-mono text-xs text-zinc-500">dmc_sitrep</span>
             </div>
-            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">District and DS Division casualties, affected families, damaged houses, and safety center counts.</p>
+            <p class="mt-1.5 text-xs leading-relaxed text-zinc-400">District-level casualties, affected families, damaged houses, and safety center counts from regular and drought DMC Situation Reports.</p>
           </div>
           <div class="bg-[#0e0e11] p-5">
             <div class="flex items-center justify-between gap-2">
@@ -420,7 +420,7 @@
                   <span class="mr-2 font-semibold text-emerald-400">GET</span>
                   <span class="text-zinc-100">/v1/alerts/place?name=Badulla</span>
                 </td>
-                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Fuzzy lookup by District, DS Division, River Basin, or Marine Zone name (pass <code class="font-mono text-[11px] text-zinc-300">include_sitrep=false</code> for live warnings only).</td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Fuzzy lookup by District, DS Division, River Basin, Gauging Station/Reservoir, or Marine Zone name (pass <code class="font-mono text-[11px] text-zinc-300">include_sitrep=false</code> for live warnings only).</td>
                 <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
                   <button type="button" data-try="/v1/alerts/place?name=Badulla" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
                 </td>
@@ -440,7 +440,7 @@
                   <span class="mr-2 font-semibold text-emerald-400">GET</span>
                   <span class="text-zinc-100">/v1/alerts/geojson</span>
                 </td>
-                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">GeoJSON FeatureCollection of active alert polygons for maps and GIS tools.</td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">GeoJSON FeatureCollection of alert polygons for maps and GIS tools; each feature includes <code class="font-mono text-[11px] text-zinc-300">alert_kind</code> and supports <code class="font-mono text-[11px] text-zinc-300">include_sitrep=false</code>.</td>
                 <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
                   <button type="button" data-try="/v1/alerts/geojson" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
                 </td>
@@ -450,7 +450,7 @@
                   <span class="mr-2 font-semibold text-emerald-400">GET</span>
                   <span class="text-zinc-100">/v1/alerts/cap</span>
                 </td>
-                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">OASIS Common Alerting Protocol (CAP 1.2) XML document of active warnings.</td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">OASIS Common Alerting Protocol (CAP 1.2) XML document of active alerts with <code class="font-mono text-[11px] text-zinc-300">alert_kind</code> parameters and <code class="font-mono text-[11px] text-zinc-300">include_sitrep=false</code> for live warnings only.</td>
                 <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
                   <button type="button" data-try="/v1/alerts/cap" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
                 </td>
@@ -460,7 +460,7 @@
                   <span class="mr-2 font-semibold text-emerald-400">GET</span>
                   <span class="text-zinc-100">/v1/summary</span>
                 </td>
-                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">National impact totals, separate <code class="font-mono text-[11px] text-zinc-300">sitrep_totals</code>, hazard counts, and active documents.</td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">National impact totals, separate <code class="font-mono text-[11px] text-zinc-300">sitrep_totals</code> and <code class="font-mono text-[11px] text-zinc-300">drought_sitrep_totals</code>, hazard counts, and active documents.</td>
                 <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
                   <button type="button" data-try="/v1/summary" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
                 </td>
@@ -470,7 +470,7 @@
                   <span class="mr-2 font-semibold text-emerald-400">GET</span>
                   <span class="text-zinc-100">/v1/situation-report</span>
                 </td>
-                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Dedicated cumulative DMC Situation Report breakdown (totals, DS counts, safety centers, remarks).</td>
+                <td class="block text-xs leading-relaxed text-zinc-400 md:table-cell md:px-5 md:py-3.5 md:text-[13px]">Dedicated cumulative DMC Situation Report breakdown (totals, DS counts, safety centers, remarks); choose <code class="font-mono text-[11px] text-zinc-300">bulletin_type</code>: <code class="font-mono text-[11px] text-zinc-300">sitrep</code> (default) or <code class="font-mono text-[11px] text-zinc-300">drought_sitrep</code>.</td>
                 <td class="block pt-1 text-left md:table-cell md:px-5 md:py-3.5 md:pt-3.5 md:text-right">
                   <button type="button" data-try="/v1/situation-report" class="try-endpoint-btn font-mono text-xs text-sky-400 hover:text-sky-300">Try ↗</button>
                 </td>

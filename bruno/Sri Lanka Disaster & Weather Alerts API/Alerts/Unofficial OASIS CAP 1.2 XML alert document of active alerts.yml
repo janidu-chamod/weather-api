@@ -12,71 +12,91 @@ http:
     - name: hazard
       value: flood
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: hazard
       value: landslide
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: hazard
       value: heavy_rain
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: hazard
       value: strong_wind
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: hazard
       value: lightning
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: hazard
       value: heat
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: hazard
       value: tsunami
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: hazard
       value: general_disaster
       type: query
+      description: Filter by hazard category.
       disabled: true
     - name: severity
       value: high
       type: query
+      description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
       disabled: true
     - name: severity
       value: low
       type: query
+      description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
       disabled: true
     - name: source_system
       value: dmc_sitrep
       type: query
+      description: Filter by originating agency feed.
       disabled: true
     - name: source_system
       value: nbro_landslide
       type: query
+      description: Filter by originating agency feed.
       disabled: true
     - name: source_system
       value: meteo_advisory
       type: query
+      description: Filter by originating agency feed.
       disabled: true
     - name: source_system
       value: irrigation_hydrology
       type: query
+      description: Filter by originating agency feed.
       disabled: true
     - name: source_system
       value: irrigation_flood
       type: query
+      description: Filter by originating agency feed.
       disabled: true
     - name: source_system
       value: meteo_tsunami
       type: query
+      description: Filter by originating agency feed.
       disabled: true
     - name: include_unverified
       value: "false"
       type: query
       description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: include_sitrep
+      value: "true"
+      type: query
+      description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
   auth: inherit
 
 settings:
@@ -108,71 +128,91 @@ examples:
         - name: hazard
           value: flood
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: landslide
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: heavy_rain
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: strong_wind
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: lightning
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: heat
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: tsunami
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: general_disaster
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: severity
           value: high
           type: query
+          description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
           disabled: true
         - name: severity
           value: low
           type: query
+          description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
           disabled: true
         - name: source_system
           value: dmc_sitrep
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: nbro_landslide
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_advisory
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_hydrology
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_flood
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_tsunami
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: include_unverified
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
     response:
       status: 200
       statusText: OK
@@ -191,71 +231,91 @@ examples:
         - name: hazard
           value: flood
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: landslide
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: heavy_rain
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: strong_wind
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: lightning
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: heat
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: tsunami
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: general_disaster
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: severity
           value: high
           type: query
+          description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
           disabled: true
         - name: severity
           value: low
           type: query
+          description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
           disabled: true
         - name: source_system
           value: dmc_sitrep
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: nbro_landslide
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_advisory
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_hydrology
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_flood
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_tsunami
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: include_unverified
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
     response:
       status: 400
       statusText: Bad Request
@@ -277,71 +337,91 @@ examples:
         - name: hazard
           value: flood
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: landslide
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: heavy_rain
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: strong_wind
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: lightning
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: heat
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: tsunami
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: hazard
           value: general_disaster
           type: query
+          description: Filter by hazard category.
           disabled: true
         - name: severity
           value: high
           type: query
+          description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
           disabled: true
         - name: severity
           value: low
           type: query
+          description: Filter by normalized severity (`high` | `low`). Read `native_level` on each alert for 3-tier Red/Amber/Yellow styling.
           disabled: true
         - name: source_system
           value: dmc_sitrep
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: nbro_landslide
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_advisory
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_hydrology
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: irrigation_flood
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: source_system
           value: meteo_tsunami
           type: query
+          description: Filter by originating agency feed.
           disabled: true
         - name: include_unverified
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings. Emitted CAP `<info>` blocks include `<valueName>alert_kind</valueName>`."
     response:
       status: 500
       statusText: Internal Server Error
@@ -355,4 +435,4 @@ examples:
             "detail": "Internal server error."
           }
 
-docs: Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert. Marked `<status>Draft</status>` with an unofficial extraction `<note>`.
+docs: Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per active alert, including `<parameter><valueName>alert_kind</valueName>` (`early_warning` | `situation_report`). Pass `include_sitrep=false` to emit strictly live early warnings. Marked `<status>Draft</status>` with an unofficial extraction `<note>`.

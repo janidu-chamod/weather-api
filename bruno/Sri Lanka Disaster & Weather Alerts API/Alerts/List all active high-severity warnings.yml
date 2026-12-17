@@ -17,6 +17,10 @@ http:
       value: "false"
       type: query
       description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: include_sitrep
+      value: "true"
+      type: query
+      description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
     - name: lang
       value: en
       type: query
@@ -65,6 +69,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -124,6 +132,7 @@ examples:
                 },
                 "source_system": "nbro_landslide",
                 "bulletin_type": "landslide_ew",
+                "alert_kind": "early_warning",
                 "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
                 "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
                 "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
@@ -152,6 +161,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -186,6 +199,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -226,6 +243,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -253,4 +274,4 @@ examples:
             "detail": "Internal server error."
           }
 
-docs: Convenience endpoint returning all active alerts where `severity = "high"`. Supports `ETag` / `If-None-Match` (`304`).
+docs: Convenience endpoint returning all active alerts where `severity = "high"`, including cumulative DMC SitRep entries by default (`include_sitrep=true`); pass `include_sitrep=false` for strictly live high-severity warnings. Supports `ETag` / `If-None-Match` (`304`).

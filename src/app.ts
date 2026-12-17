@@ -658,7 +658,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       name: "include_expired",
       in: "query",
       schema: { type: "boolean", default: false },
-      description: "Include alerts from expired bulletins (hidden by default).",
+      description: "Include records from expired bulletins (hidden by default).",
     };
     const includeUnverifiedParam = {
       name: "include_unverified",
@@ -672,7 +672,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       in: "query",
       schema: { type: "boolean", default: true },
       description:
-        "Include cumulative **DMC Situation Report** district impact entries (`alert_kind: \"situation_report\"`, `source_system: \"dmc_sitrep\"`). Defaults to `true` for API backward compatibility. Pass `include_sitrep=false` to receive strictly live early warnings (`alert_kind: \"early_warning\"`); query `GET /v1/situation-report` for dedicated cumulative district impact totals.",
+        "Include cumulative **DMC Situation Report** district impact entries (`alert_kind: \"situation_report\"`, `source_system: \"dmc_sitrep\"`, both regular `sitrep` and `drought_sitrep`). Defaults to `true` for API backward compatibility. Pass `include_sitrep=false` to receive strictly live early warnings (`alert_kind: \"early_warning\"`); query `GET /v1/situation-report` (with `bulletin_type=sitrep` or `bulletin_type=drought_sitrep`) for dedicated cumulative district impact totals.",
     };
     const hazardEnum = [
       "flood",
@@ -754,7 +754,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "| :--- | :--- | :--- |",
       "| `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |",
       "| `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |",
-      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter on `/v1/alerts`, or an undocumented query parameter. |",
+      "| `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter on `/v1/alerts`, or an undocumented query parameter. |",
       "| `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province/district name with no match (`/v1/alerts/place`, `/v1/alerts/province`, `/v1/situation-report`), or a coordinate outside all Sri Lanka land DS divisions and marine zones. |",
       "| `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |",
       "| `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |",
@@ -770,7 +770,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).",
       "- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: \"river_basin\"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.",
       "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.",
-      "- **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: \"verified\"` alerts are returned by default; pass `include_unverified=true` to inspect unverified rows.",
+      "- **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: \"verified\"` alerts are returned by default; pass `include_unverified=true` to include unverified rows, or filter explicitly with `verification_status=unverified_snippet` on `/v1/alerts`.",
       "- **Feed health (`meta.data_status`):** Every major response includes `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at` / `last_success_at` / `has_error`. Error details are kept server-side; `has_error: true` means the last sync attempt failed. If `data_status === \"degraded\"`, at least one upstream government portal recently failed to sync—surface a subtle partial-data notice in your UI.",
       "- **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (with automatic English fallback). Canonical identifiers (`place`, `district`, `province`, `reason`, `native_level`) stay in English.",
       "",
@@ -788,6 +788,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "curl \"/v1/alerts/place?name=Anuradhapura&include_sitrep=false\"",
       "# Dedicated cumulative DMC Situation Report district totals & safety centers:",
       "curl \"/v1/situation-report?district=Anuradhapura\"",
+      "# Drought-specific cumulative DMC Situation Report family:",
+      "curl \"/v1/situation-report?bulletin_type=drought_sitrep&district=Anuradhapura\"",
       "```",
       "",
       "### 3. Poll efficiently with `ETag` and `/v1/events`",
@@ -808,7 +810,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "```bash",
       "curl \"/v1/alerts/cap?severity=high&include_sitrep=false\"",
       "```",
-      "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks.",
+      "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks including `<parameter><valueName>alert_kind</valueName></parameter>` (`early_warning` | `situation_report`).",
       "",
       "## Security",
       "",
@@ -837,8 +839,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
         },
       ],
       tags: [
-        { name: "Alerts", description: "Spatial point-in-polygon, place/province lookup, filtered lists, GeoJSON, and CAP 1.2 XML feeds" },
-        { name: "Summary & Events", description: "National impact KPIs, hazard breakdowns, and alert state transitions" },
+        { name: "Alerts", description: "Spatial point-in-polygon, place/province lookup, filtered lists with live-warning vs. Situational Report separation (`alert_kind` / `include_sitrep`), GeoJSON, and CAP 1.2 XML feeds" },
+        { name: "Summary & Events", description: "National impact KPIs, separate regular and drought DMC Situation Report totals, hazard breakdowns, and alert state transitions" },
         { name: "Places", description: "Sri Lanka Province, District, DS Division, River Basin, and Marine Zone lookup & GeoJSON boundaries" },
         { name: "Documents", description: "Ingested official PDF bulletin metadata and per-document alert counts" },
         { name: "Diagnostics", description: "Feed scraper health, active documents, and audit rejection logs" },
@@ -1640,7 +1642,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "bulletin_type",
                 in: "query",
                 schema: { type: "string", enum: bulletinTypeEnum },
-                description: "Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).",
+                description: "Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`). Regular DMC Situation Reports (`sitrep`) and drought reports (`drought_sitrep`) are independent cumulative families.",
               },
               { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               {
@@ -1672,6 +1674,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "verification_status",
                 in: "query",
                 schema: { type: "string", enum: ["verified", "unverified_snippet"] },
+                description:
+                  "Filter by snippet verification status. Pass `unverified_snippet` to return only unverified rows; omit to use `include_unverified` (verified rows only by default).",
               },
               {
                 name: "limit",
@@ -1934,12 +1938,18 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             description:
               "Returns ingested PDF bulletin records with source URLs, SLST timestamps, trilingual summaries, and per-document alert counts. Supports `ETag` / `If-None-Match` (`304`).",
             parameters: [
-              { name: "source_system", in: "query", schema: { type: "string", enum: sourceEnum } },
+              {
+                name: "source_system",
+                in: "query",
+                schema: { type: "string", enum: sourceEnum },
+                description: "Filter documents by originating agency feed.",
+              },
               {
                 name: "bulletin_type",
                 in: "query",
                 schema: { type: "string", enum: bulletinTypeEnum },
-                description: "Filter by bulletin classification.",
+                description:
+                  "Filter by bulletin classification. Regular DMC Situation Reports (`sitrep`) and drought reports (`drought_sitrep`) are independent cumulative families.",
               },
               includeExpiredParam,
               {
@@ -1952,6 +1962,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "limit",
                 in: "query",
                 schema: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+                description: "Maximum number of documents to return (`1–200`, default `50`).",
               },
               langParam,
             ],

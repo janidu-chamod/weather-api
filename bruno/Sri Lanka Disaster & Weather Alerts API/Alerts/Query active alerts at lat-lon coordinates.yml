@@ -13,6 +13,10 @@ http:
       value: "false"
       type: query
       description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: include_sitrep
+      value: "true"
+      type: query
+      description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
     - name: lang
       value: en
       type: query
@@ -65,6 +69,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -95,23 +103,13 @@ examples:
               "lon": 79.8612
             },
             "resolved_location": {
-              "admin_level": "marine_zone",
               "ds_division": "Colombo",
               "ds_pcode": "LK1103",
               "district": "Colombo",
               "district_pcode": "LK11",
               "province": "Western",
               "province_pcode": "LK1",
-              "marine_zone": null,
-              "marine_pcode": null,
-              "p_code": null,
               "river_basins": [
-                {
-                  "p_code": "LK-RIV-KELANI",
-                  "name": "Kelani Ganga"
-                }
-              ],
-              "covering_zones": [
                 {
                   "p_code": "LK-RIV-KELANI",
                   "name": "Kelani Ganga"
@@ -119,6 +117,8 @@ examples:
               ]
             },
             "has_active_warning": true,
+            "has_live_warning": true,
+            "has_situation_report": false,
             "alert_count": 2,
             "alerts": [
               {
@@ -150,6 +150,7 @@ examples:
                 },
                 "source_system": "nbro_landslide",
                 "bulletin_type": "landslide_ew",
+                "alert_kind": "early_warning",
                 "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
                 "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
                 "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
@@ -182,6 +183,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -226,6 +231,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -270,6 +279,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -314,6 +327,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -341,4 +358,4 @@ examples:
             "detail": "Spatial index not initialized."
           }
 
-docs: Performs point-in-polygon resolution across Sri Lanka DS Divisions, overlapping River Basins, and coastal/offshore Marine Zones (with tight shoreline GPS snapping for coastal points) and returns all active warnings covering that coordinate.
+docs: Performs point-in-polygon resolution across Sri Lanka DS Divisions, overlapping River Basins, and coastal/offshore Marine Zones (with tight shoreline GPS snapping for coastal points) and returns matching active alerts. Check `has_live_warning` vs. `has_situation_report` (or pass `include_sitrep=false`) to distinguish live early warnings from district-level cumulative DMC Situation Reports.

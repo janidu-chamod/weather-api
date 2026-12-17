@@ -17,6 +17,10 @@ http:
       value: "false"
       type: query
       description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: include_sitrep
+      value: "true"
+      type: query
+      description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
     - name: lang
       value: en
       type: query
@@ -61,6 +65,7 @@ examples:
         - name: name
           value: Uva
           type: query
+          description: Sri Lankan Province name (minimum 2 characters; supports fuzzy matching and common spelling aliases).
         - name: include_geo
           value: "false"
           type: query
@@ -69,6 +74,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -102,6 +111,8 @@ examples:
               "p_code": "LK8"
             },
             "has_active_warning": true,
+            "has_live_warning": true,
+            "has_situation_report": false,
             "alert_count": 8,
             "alerts": [
               {
@@ -133,6 +144,7 @@ examples:
                 },
                 "source_system": "nbro_landslide",
                 "bulletin_type": "landslide_ew",
+                "alert_kind": "early_warning",
                 "headline_summary": "NBRO landslide early warning issued for Badulla and Kandy districts.",
                 "source_url": "https://www.dmc.gov.lk/images/dmcreports/NBRO_EW.pdf",
                 "source_snippet": "Badulla District - Meegahakiula DS Division - Level 2 (Amber)",
@@ -156,6 +168,7 @@ examples:
         - name: name
           value: Uva
           type: query
+          description: Sri Lankan Province name (minimum 2 characters; supports fuzzy matching and common spelling aliases).
         - name: include_geo
           value: "false"
           type: query
@@ -164,6 +177,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -199,6 +216,7 @@ examples:
         - name: name
           value: Uva
           type: query
+          description: Sri Lankan Province name (minimum 2 characters; supports fuzzy matching and common spelling aliases).
         - name: include_geo
           value: "false"
           type: query
@@ -207,6 +225,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -242,6 +264,7 @@ examples:
         - name: name
           value: Uva
           type: query
+          description: Sri Lankan Province name (minimum 2 characters; supports fuzzy matching and common spelling aliases).
         - name: include_geo
           value: "false"
           type: query
@@ -250,6 +273,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -277,4 +304,4 @@ examples:
             "detail": "Internal server error."
           }
 
-docs: Returns all active alerts inside the matched Sri Lankan Province, including overlapping river basin warnings.
+docs: Returns all active alerts inside the matched Sri Lankan Province, including overlapping river basin warnings. Check `has_live_warning` vs. `has_situation_report` (or pass `include_sitrep=false`) to separate live early warnings from cumulative DMC Situation Report summaries.

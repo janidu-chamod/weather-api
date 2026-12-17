@@ -13,6 +13,10 @@ http:
       value: "false"
       type: query
       description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+    - name: include_sitrep
+      value: "true"
+      type: query
+      description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
     - name: lang
       value: en
       type: query
@@ -57,6 +61,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -122,6 +130,32 @@ examples:
               "houses_partially_damaged": 25,
               "safety_centers": 1
             },
+            "sitrep_totals": {
+              "district_count": 23,
+              "affected_families": 37371,
+              "affected_persons": 127080,
+              "deaths": 12,
+              "injured": 18,
+              "missing": 1,
+              "houses_fully_damaged": 42,
+              "houses_partially_damaged": 1205,
+              "safety_centers": 12,
+              "safe_families": 184,
+              "safe_persons": 602
+            },
+            "drought_sitrep_totals": {
+              "district_count": 0,
+              "affected_families": 0,
+              "affected_persons": 0,
+              "deaths": 0,
+              "injured": 0,
+              "missing": 0,
+              "houses_fully_damaged": 0,
+              "houses_partially_damaged": 0,
+              "safety_centers": 0,
+              "safe_families": 0,
+              "safe_persons": 0
+            },
             "active_documents": [
               {
                 "id": 0,
@@ -150,6 +184,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -180,6 +218,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -216,6 +258,10 @@ examples:
           value: "false"
           type: query
           description: "Include alerts whose `source_snippet` could not be strictly verified against the source PDF (`verification_status: unverified_snippet`). Excluded by default."
+        - name: include_sitrep
+          value: "true"
+          type: query
+          description: "Include cumulative DMC Situation Report district summaries (`alert_kind` = `situation_report`, `source_system` = `dmc_sitrep`, both regular `sitrep` and `drought_sitrep`). Defaults to `true`; pass `false` for strictly live early warnings."
         - name: lang
           value: en
           type: query
@@ -243,4 +289,4 @@ examples:
             "detail": "Internal server error."
           }
 
-docs: Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, plus active document metadata. Supports `ETag` / `If-None-Match` (`304`).
+docs: Returns national disaster impact totals, active alert counts grouped by hazard, source, and district, separate cumulative `sitrep_totals` (`sitrep`) and `drought_sitrep_totals` (`drought_sitrep`), plus active document metadata. `totals` and `by_district` impact metrics always exclude `drought_sitrep`; alert counts and `totals` follow `include_sitrep` (defaults to `true`), while both SitRep totals are always reported independently. Supports `ETag` / `If-None-Match` (`304`).

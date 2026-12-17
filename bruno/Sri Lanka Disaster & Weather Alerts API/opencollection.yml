@@ -40,7 +40,7 @@ docs:
     | :--- | :--- | :--- |
     | `200` | **OK** | Successful JSON, GeoJSON (`application/geo+json` on geometry), or CAP XML (`application/xml`) response. |
     | `304` | **Not Modified** | `If-None-Match` matched the current `ETag`. Reuse your cached payload. |
-    | `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter on `/v1/alerts`, or an undocumented query parameter. |
+    | `400` | **Bad Request** | Invalid enum (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `lang`, `verification_status`), out-of-range `limit`/`offset`, invalid `since` timestamp, `name` outside 2–100 chars, `q`/filter values longer than 100 chars, non-numeric or out-of-bounds `lat`/`lon` (outside `lat 2.0–16.0, lon 70.0–92.0`), unrecognized `district`/`province` filter on `/v1/alerts`, or an undocumented query parameter. |
     | `404` | **Not Found** | Unknown `/v1/*` path, unknown alert `id` or place `p_code`, place/province/district name with no match (`/v1/alerts/place`, `/v1/alerts/province`, `/v1/situation-report`), or a coordinate outside all Sri Lanka land DS divisions and marine zones. |
     | `429` | **Too Many Requests** | Per-IP rate limit exceeded (default 300 requests/minute). Back off and retry using the `RateLimit` response headers. |
     | `503` | **Service Unavailable** | Spatial boundary index is not yet initialized (`/v1/alerts/point` only). Retry briefly. |
@@ -51,13 +51,13 @@ docs:
     - **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert carries `alert_kind` (`"early_warning"` | `"situation_report"`) so clients never confuse cumulative damage reports with active emergency warnings:
       - `alert_kind: "early_warning"`: Time-bound active forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).
       - `alert_kind: "situation_report"`: Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries since an event commenced (individual DS divisions are not listed by DMC in SitRep tables).
-      - **`include_sitrep` parameter:** Defaults to `true` on `/v1/alerts*` and `/v1/summary`; pass **`include_sitrep=false`** to exclude cumulative SitRep entries and receive strictly live early warnings.
-      - **`has_live_warning` vs. `has_situation_report`:** On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, check `has_live_warning` for live emergency warnings vs. `has_situation_report` for cumulative SitRep data.
-      - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report metadata, national cumulative `totals` (`safe_families`, `safe_persons`), and per-district `districts` summaries.
+      - **`include_sitrep` parameter:** Defaults to `true` on `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard; pass **`include_sitrep=false`** to exclude regular and drought cumulative SitRep entries and receive strictly live early warnings.
+      - **`has_live_warning` vs. `has_situation_report`:** On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, check `has_live_warning` for live emergency warnings vs. `has_situation_report` for cumulative SitRep data; `has_active_warning` is `true` if either is present.
+      - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report metadata, national cumulative `totals` (`safe_families`, `safe_persons`), and per-district `districts` summaries. Regular `sitrep` (default) and `drought_sitrep` are independent cumulative families selected via `bulletin_type` and are never summed together; `/v1/summary` reports them separately in `sitrep_totals` and `drought_sitrep_totals` (and always excludes `drought_sitrep` from `totals` / `by_district` impact metrics).
     - **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).
     - **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: "river_basin"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.
     - **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.
-    - **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: "verified"` alerts are returned by default; pass `include_unverified=true` to inspect unverified rows.
+    - **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: "verified"` alerts are returned by default; pass `include_unverified=true` to include unverified rows, or filter explicitly with `verification_status=unverified_snippet` on `/v1/alerts`.
     - **Feed health (`meta.data_status`):** Every major response includes `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at` / `last_success_at` / `has_error`. Error details stay server-side; `has_error: true` means the last sync attempt failed. If `data_status === "degraded"`, at least one upstream government portal recently failed to sync—surface a subtle partial-data notice in your UI.
     - **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (with automatic English fallback). Canonical identifiers (`place`, `district`, `province`, `reason`, `native_level`) stay in English.
 
@@ -73,6 +73,7 @@ docs:
     ```bash
     curl "/v1/alerts/place?name=Anuradhapura&include_sitrep=false"
     curl "/v1/situation-report?district=Anuradhapura"
+    curl "/v1/situation-report?bulletin_type=drought_sitrep&district=Anuradhapura"
     ```
 
     ### 3. Poll efficiently with `ETag` and `/v1/events`
@@ -93,7 +94,7 @@ docs:
     ```bash
     curl "/v1/alerts/cap?severity=high&include_sitrep=false"
     ```
-    Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks.
+    Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and per-alert `<info>` blocks including `<parameter><valueName>alert_kind</valueName></parameter>`.
 
     ## Security
 

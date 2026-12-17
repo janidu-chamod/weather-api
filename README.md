@@ -27,7 +27,7 @@ Most alert and document endpoints support `?lang=en|si|ta` for localized `hazard
 | `GET /docs` & `GET /openapi.json` | Interactive Scalar API Reference UI and OpenAPI 3.0.3 JSON specification |
 | `GET /health` | Service liveness, total alerts, active alerts, and audit rejection count (`Cache-Control: no-store`) |
 | `GET /v1/alerts` | Filter active or historical alerts (`hazard`, `severity`, `source_system`, `bulletin_type`, `admin_level`, `district`, `province`, `p_code`, `since`, `verification_status`, `limit`, `offset`, `include_expired`, `include_sitrep`, `include_unverified`, `include_geo`, `lang`) with `ETag` support |
-| `GET /v1/alerts/{id}` | Retrieve `{ alert, meta }` for a single numeric alert ID (`include_geo`, `lang`) with `ETag` support |
+| `GET /v1/alerts/{id}` | Retrieve `{ alert, meta }` for a single active, verified, non-superseded alert ID (`include_geo`, `lang`) with `ETag` support; hidden/inactive rows return `404` |
 | `GET /v1/alerts/all` | List all active `severity=high` warnings (`include_geo`, `include_sitrep`, `include_unverified`, `lang`) with `ETag` support |
 | `GET /v1/alerts/point` | Point-in-polygon lookup by `lat` & `lon` across Sri Lanka land DS Divisions, River Basins, and coastal/offshore Marine Zones (`include_sitrep`, `include_unverified`, `lang`) |
 | `GET /v1/alerts/place` | Fuzzy lookup by District, DS Division, River Basin (`Kala Oya`, `Deduru Oya` / `Daduru Oya`, `Kelani Ganga`), Gauging Station/Reservoir (`Kala Wewa`, `Moragaswewa`), or Marine Zone `name` (`include_sitrep`, `include_unverified`, `lang`) |
@@ -36,7 +36,7 @@ Most alert and document endpoints support `?lang=en|si|ta` for localized `hazard
 | `GET /v1/alerts/cap` | Unofficial OASIS CAP 1.2 XML `<alert>` document (`<status>Draft</status>`) of active alerts with `<valueName>alert_kind</valueName>` (`hazard`, `severity`, `source_system`, `include_sitrep`, `include_unverified`) |
 | `GET /v1/documents` | List active or historical ingested PDF bulletins with per-document alert counts (`source_system`, `bulletin_type`, `include_expired`, `include_superseded`, `limit`, `lang`) with `ETag` support |
 | `GET /v1/summary` | National impact totals (`affected_families`, `affected_persons`, `deaths`, `injured`, `missing`, `houses_fully_damaged`, `houses_partially_damaged`, `safety_centers`), separate `sitrep_totals` (`sitrep`) and `drought_sitrep_totals` (`drought_sitrep`), alert counts by hazard/source/district (`total_alerts`, `by_hazard`, `by_source`, `by_district`, `active_documents`), (`include_sitrep`, `include_unverified`, `lang`) with `ETag` support |
-| `GET /v1/situation-report` | Dedicated cumulative **DMC Situation Report** endpoint returning national cumulative `totals` (including `safe_families` / `safe_persons`) and per-district `districts` impact breakdown (`bulletin_type`, `district`, `province`, `include_expired`, `lang`) with `ETag` support |
+| `GET /v1/situation-report` | Dedicated cumulative **DMC Situation Report** endpoint returning national cumulative `totals` (including `safe_families` / `safe_persons`) and per-district `districts` impact breakdown (`bulletin_type` = `sitrep` (default) or `drought_sitrep`, `district`, `province`, `include_expired`, `lang`) with `ETag` support |
 | `GET /v1/places/search` | Fuzzy autocomplete for Sri Lankan Provinces, Districts, DS Divisions, River Basins, and Marine Zones (`q`, `level`, `limit`) |
 | `GET /v1/places/{p_code}/geometry` | GeoJSON `Feature` boundary (`application/geo+json`) for a place `p_code` with `ETag` and 24-hour caching |
 | `GET /v1/status` | Per-feed scraper status, active DB backend (`turso` / `sqlite`), active documents, and recent audit rejections (`lang`) with `ETag` support |
@@ -65,14 +65,14 @@ All error responses return JSON in a uniform envelope:
 - **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert includes `alert_kind` (`"early_warning"` | `"situation_report"`) so callers never mistake cumulative damage reports for live emergency warnings:
   - `alert_kind: "early_warning"` — Time-bound forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).
   - `alert_kind: "situation_report"` — Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries (affected families/persons, casualties, damaged houses, safety centers) since an event commenced. DMC SitRep tables summarize by **district** and do not list individual DS divisions.
-  - **`include_sitrep` parameter:** Defaults to `true` across `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard so web and API defaults match. Uncheck **SitRep** on `/map` or pass **`include_sitrep=false`** to exclude cumulative SitRep entries and receive strictly live early warnings.
+  - **`include_sitrep` parameter:** Defaults to `true` across `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard so web and API defaults match. Uncheck **SitRep** on `/map` or pass **`include_sitrep=false`** to exclude regular and drought cumulative SitRep entries and receive strictly live early warnings.
   - **`has_live_warning` vs. `has_situation_report`:** On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, `has_live_warning` is `true` only when a live early warning is active, `has_situation_report` indicates cumulative SitRep coverage, and `has_active_warning` is `true` if either is present. Use **`has_live_warning`** or **`?include_sitrep=false`** for emergency warning banners/notifications.
-  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report PDF metadata, national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` breakdown (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`).
+  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report PDF metadata, national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` breakdown (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`). Regular `sitrep` (default) and `drought_sitrep` are independent cumulative families selected via `bulletin_type` and are never summed together; `/v1/summary` reports them separately in `sitrep_totals` and `drought_sitrep_totals`.
 - **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (e.g. `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).
 - **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: "river_basin"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (e.g. `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.
 - **`bulletin_type` values:** `sitrep`, `drought_sitrep`, `landslide_ew`, `general_forecast`, `heavy_rain_advisory`, `thunderstorm_advisory`, `marine_advisory`, `water_level_report`, `river_flood_warning`, `river_flood_withdrawal`, `tsunami_advisory`, `advisory` (or `general` for legacy records).
 - **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field uses ISO-8601 in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.
-- **Snippet verification:** Extracted alerts are checked against the source PDF text. Only `verification_status: "verified"` rows are returned by default; pass `include_unverified=true` to include unverified rows.
+- **Snippet verification:** Extracted alerts are checked against the source PDF text. Only `verification_status: "verified"` rows are returned by default; pass `include_unverified=true` to include unverified rows, or filter explicitly with `verification_status=unverified_snippet` on `/v1/alerts`.
 - **Feed health (`meta.data_status`):** Major responses include `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at`, `last_success_at`, and `has_error`. `has_error: true` means the last sync attempt failed — error details stay server-side and are never exposed in the public API. If `data_status === "degraded"`, one or more upstream government portals recently failed to sync.
 - **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (falling back to English when a localized headline is unavailable). Canonical fields (`place`, `district`, `province`, `reason`, `native_level`) stay in English.
 
@@ -89,11 +89,14 @@ Inspect `has_live_warning` vs. `has_situation_report` and `resolved_location` (r
 ### 2. Separate live early warnings from cumulative DMC Situation Reports
 
 ```bash
-# Strictly live early warnings (exclude cumulative DMC SitRep entries):
+# Strictly live early warnings (exclude regular and drought cumulative DMC SitRep entries):
 curl "http://localhost:3000/v1/alerts/place?name=Anuradhapura&include_sitrep=false"
 
 # Dedicated cumulative DMC Situation Report district totals & safety center occupancy:
 curl "http://localhost:3000/v1/situation-report?district=Anuradhapura"
+
+# Drought-specific cumulative DMC Situation Report family:
+curl "http://localhost:3000/v1/situation-report?bulletin_type=drought_sitrep&district=Anuradhapura"
 ```
 
 ### 3. Poll efficiently with `ETag` and `/v1/events`
@@ -187,7 +190,8 @@ pass `--env <name>`. Requests are read-only GETs, so runs are safe against produ
 
 > Note: Bruno CLI 4.4.0 does not serialize `params:` blocks when running a collection (upstream issue), so
 > sample values for required query parameters live in the request URL. The `params:` entries are kept for
-> the Bruno app and documentation. Health requests include assertions; add more under `runtime.assertions`.
+> the Bruno app and documentation. Requests include runtime assertions (health, alert routes, summary,
+> situation reports, documents, places, and diagnostics); add more under `runtime.assertions`.
 
 ## Turso Database Setup & Migration
 

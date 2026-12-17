@@ -464,15 +464,23 @@ async function loadSummaryAndStatus() {
 
   document.getElementById("kpiTotalAlerts").textContent = String(summary.total_alerts ?? 0);
   document.getElementById("kpiHighAlerts").textContent = String(summary.high_severity_count ?? 0);
-  const famCount = state.includeSitrep
-    ? summary.totals?.affected_families ?? 0
-    : (summary.totals?.affected_families ?? 0) + (summary.sitrep_totals?.affected_families ?? 0);
-  const housesCount = state.includeSitrep
-    ? (summary.totals?.houses_fully_damaged ?? 0) + (summary.totals?.houses_partially_damaged ?? 0)
-    : (summary.totals?.houses_fully_damaged ?? 0) +
-      (summary.totals?.houses_partially_damaged ?? 0) +
-      (summary.sitrep_totals?.houses_fully_damaged ?? 0) +
-      (summary.sitrep_totals?.houses_partially_damaged ?? 0);
+  // `/v1/summary` `totals` includes regular SitRep only when `include_sitrep=true` and always
+  // excludes `drought_sitrep`; `sitrep_totals` and `drought_sitrep_totals` are always reported
+  // independently, so add them explicitly to keep KPIs consistent across the toggle.
+  const famCount =
+    (state.includeSitrep
+      ? (summary.totals?.affected_families ?? 0)
+      : (summary.totals?.affected_families ?? 0) + (summary.sitrep_totals?.affected_families ?? 0)) +
+    (summary.drought_sitrep_totals?.affected_families ?? 0);
+  const housesCount =
+    (state.includeSitrep
+      ? (summary.totals?.houses_fully_damaged ?? 0) + (summary.totals?.houses_partially_damaged ?? 0)
+      : (summary.totals?.houses_fully_damaged ?? 0) +
+        (summary.totals?.houses_partially_damaged ?? 0) +
+        (summary.sitrep_totals?.houses_fully_damaged ?? 0) +
+        (summary.sitrep_totals?.houses_partially_damaged ?? 0)) +
+    (summary.drought_sitrep_totals?.houses_fully_damaged ?? 0) +
+    (summary.drought_sitrep_totals?.houses_partially_damaged ?? 0);
   document.getElementById("kpiFamilies").textContent = String(famCount);
   document.getElementById("kpiHouses").textContent = String(housesCount);
 

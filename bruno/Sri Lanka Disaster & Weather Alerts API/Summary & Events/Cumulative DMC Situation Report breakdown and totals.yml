@@ -9,6 +9,10 @@ http:
   method: GET
   url: "{{baseUrl}}/v1/situation-report"
   params:
+    - name: bulletin_type
+      value: sitrep
+      type: query
+      description: "Cumulative DMC Situation Report family to return. Defaults to `sitrep`; pass `drought_sitrep` for drought reports. Families are aggregated independently and never merged."
     - name: district
       value: Anuradhapura
       type: query
@@ -28,6 +32,16 @@ http:
       value: en
       type: query
       description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+    - name: lang
+      value: si
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+      disabled: true
+    - name: lang
+      value: ta
+      type: query
+      description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+      disabled: true
   auth: inherit
 
 settings:
@@ -42,9 +56,351 @@ runtime:
     - expression: res.status
       operator: eq
       value: "200"
+    - expression: res.body.query.bulletin_type
+      operator: isString
     - expression: res.body.district_count
       operator: isNumber
     - expression: res.body.totals.affected_families
       operator: isNumber
     - expression: res.body.districts
       operator: isArray
+
+examples:
+  - name: 200 Response
+    description: National cumulative totals and per-district DMC Situation Report breakdown for the selected `bulletin_type` family
+    request:
+      url: "{{baseUrl}}/v1/situation-report"
+      method: GET
+      params:
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: "Cumulative DMC Situation Report family to return. Defaults to `sitrep`; pass `drought_sitrep` for drought reports. Families are aggregated independently and never merged."
+        - name: district
+          value: Anuradhapura
+          type: query
+          description: Filter SitRep entries by Sri Lankan District name or `p_code`.
+          disabled: true
+        - name: province
+          value: North Central
+          type: query
+          description: Filter SitRep entries by Sri Lankan Province name or `p_code`.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include expired Situation Reports alongside active reports.
+          disabled: true
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "query": {
+              "bulletin_type": "sitrep",
+              "district": null,
+              "province": null,
+              "include_expired": false,
+              "lang": "en"
+            },
+            "document": {
+              "id": 42,
+              "source_system": "dmc_sitrep",
+              "bulletin_type": "sitrep",
+              "scope_key": "dmc_sitrep:sitrep",
+              "source_url": "https://www.dmc.gov.lk/images/dmcreports/SitRep.pdf",
+              "issued_at": "2026-12-07T12:00:00+05:30",
+              "expires_at": "2026-12-08T12:00:00+05:30",
+              "is_superseded": false,
+              "alert_count": 23,
+              "high_severity_count": 23,
+              "headline_summary": "Heavy rain and strong winds affected 23 districts.",
+              "headline_summary_si": null,
+              "headline_summary_ta": null
+            },
+            "documents": [
+              {
+                "id": 42,
+                "source_system": "dmc_sitrep",
+                "bulletin_type": "sitrep",
+                "scope_key": "dmc_sitrep:sitrep",
+                "source_url": "https://www.dmc.gov.lk/images/dmcreports/SitRep.pdf",
+                "issued_at": "2026-12-07T12:00:00+05:30",
+                "expires_at": "2026-12-08T12:00:00+05:30",
+                "is_superseded": false,
+                "alert_count": 23,
+                "high_severity_count": 23,
+                "headline_summary": "Heavy rain and strong winds affected 23 districts.",
+                "headline_summary_si": null,
+                "headline_summary_ta": null
+              }
+            ],
+            "district_count": 1,
+            "totals": {
+              "affected_families": 37371,
+              "affected_persons": 127080,
+              "deaths": 12,
+              "injured": 18,
+              "missing": 1,
+              "houses_fully_damaged": 42,
+              "houses_partially_damaged": 1205,
+              "safety_centers": 12,
+              "safe_families": 184,
+              "safe_persons": 602
+            },
+            "districts": [
+              {
+                "id": 1113,
+                "district": "Anuradhapura",
+                "district_pcode": "LK71",
+                "province": "North Central",
+                "hazard": "heavy_rain",
+                "hazard_label": "Heavy Rain",
+                "severity": "high",
+                "severity_label": "High",
+                "native_level": "16 DS Divisions",
+                "ds_divisions_count": 16,
+                "commenced_at": "2026-12-10",
+                "reason": "Cumulative DMC Situation Report across 16 DS Divisions (district-level summary — individual DS divisions not listed by DMC): Heavy rain and strong winds across 16 DS Divisions. Safety centers: 6 (50 families, 185 persons).",
+                "remarks": null,
+                "metrics": {
+                  "affected_families": 3210,
+                  "affected_persons": 11240,
+                  "deaths": 0,
+                  "injured": 1,
+                  "missing": 0,
+                  "houses_fully_damaged": 4,
+                  "houses_partially_damaged": 105,
+                  "safety_centers": 6,
+                  "safe_families": 50,
+                  "safe_persons": 185
+                },
+                "source_url": "https://www.dmc.gov.lk/images/dmcreports/SitRep.pdf",
+                "issued_at": "2026-12-07T12:00:00+05:30",
+                "expires_at": "2026-12-08T12:00:00+05:30"
+              }
+            ],
+            "meta": {
+              "data_status": "live",
+              "sources": {}
+            }
+          }
+  - name: 304 Response
+    description: Not Modified — `If-None-Match` matched the current response `ETag`.
+    request:
+      url: "{{baseUrl}}/v1/situation-report"
+      method: GET
+      params:
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: "Cumulative DMC Situation Report family to return. Defaults to `sitrep`; pass `drought_sitrep` for drought reports. Families are aggregated independently and never merged."
+        - name: district
+          value: Anuradhapura
+          type: query
+          description: Filter SitRep entries by Sri Lankan District name or `p_code`.
+          disabled: true
+        - name: province
+          value: North Central
+          type: query
+          description: Filter SitRep entries by Sri Lankan Province name or `p_code`.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include expired Situation Reports alongside active reports.
+          disabled: true
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+    response:
+      status: 304
+      statusText: Not Modified
+      body:
+        type: text
+        data: ""
+  - name: 400 Response
+    description: Invalid `bulletin_type` or `lang` query parameter.
+    request:
+      url: "{{baseUrl}}/v1/situation-report"
+      method: GET
+      params:
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: "Cumulative DMC Situation Report family to return. Defaults to `sitrep`; pass `drought_sitrep` for drought reports. Families are aggregated independently and never merged."
+        - name: district
+          value: Anuradhapura
+          type: query
+          description: Filter SitRep entries by Sri Lankan District name or `p_code`.
+          disabled: true
+        - name: province
+          value: North Central
+          type: query
+          description: Filter SitRep entries by Sri Lankan Province name or `p_code`.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include expired Situation Reports alongside active reports.
+          disabled: true
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Invalid 'bulletin_type' value 'general'. Allowed values: sitrep, drought_sitrep."
+          }
+  - name: 404 Response
+    description: Unknown district or province filter.
+    request:
+      url: "{{baseUrl}}/v1/situation-report"
+      method: GET
+      params:
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: "Cumulative DMC Situation Report family to return. Defaults to `sitrep`; pass `drought_sitrep` for drought reports. Families are aggregated independently and never merged."
+        - name: district
+          value: Anuradhapura
+          type: query
+          description: Filter SitRep entries by Sri Lankan District name or `p_code`.
+          disabled: true
+        - name: province
+          value: North Central
+          type: query
+          description: Filter SitRep entries by Sri Lankan Province name or `p_code`.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include expired Situation Reports alongside active reports.
+          disabled: true
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+    response:
+      status: 404
+      statusText: Not Found
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Could not match district 'Atlantis' to a Sri Lankan District."
+          }
+  - name: 500 Response
+    description: Unexpected server or database error.
+    request:
+      url: "{{baseUrl}}/v1/situation-report"
+      method: GET
+      params:
+        - name: bulletin_type
+          value: sitrep
+          type: query
+          description: "Cumulative DMC Situation Report family to return. Defaults to `sitrep`; pass `drought_sitrep` for drought reports. Families are aggregated independently and never merged."
+        - name: district
+          value: Anuradhapura
+          type: query
+          description: Filter SitRep entries by Sri Lankan District name or `p_code`.
+          disabled: true
+        - name: province
+          value: North Central
+          type: query
+          description: Filter SitRep entries by Sri Lankan Province name or `p_code`.
+          disabled: true
+        - name: include_expired
+          value: "false"
+          type: query
+          description: Include expired Situation Reports alongside active reports.
+          disabled: true
+        - name: lang
+          value: en
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+        - name: lang
+          value: si
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+        - name: lang
+          value: ta
+          type: query
+          description: Response language for `hazard_label`, `severity_label`, and `headline_summary` (`en` English, `si` Sinhala, `ta` Tamil).
+          disabled: true
+    response:
+      status: 500
+      statusText: Internal Server Error
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": "Internal server error."
+          }
+
+docs: Dedicated endpoint for cumulative DMC Situation Reports (`dmc_sitrep`), returning district-level impact counts, DS division counts, commenced dates, safety center occupancy (`safe_families`, `safe_persons`), and PDF `remarks` separately from live early warnings. Regular `sitrep` (default) and `drought_sitrep` are independent cumulative families selected via `bulletin_type` and are never summed together; drought totals are also exposed separately in `/v1/summary` `drought_sitrep_totals`. Supports `ETag` / `If-None-Match` (`304`).
