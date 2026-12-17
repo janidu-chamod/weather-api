@@ -1,5 +1,4 @@
-import { isLegacyTamilNoiseToken } from "./pdf.js";
-import { resolvePlacesByName } from "./places.js";
+import { isLegacyTamilNoiseToken, resolvePlacesByName } from "./places.js";
 import type { ExtractedAlertItem, PlaceRecord } from "./types.js";
 
 export interface SitrepDistrictMetrics {
