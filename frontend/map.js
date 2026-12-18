@@ -718,13 +718,15 @@ function clearSelectionAndReset(resetMapView = false) {
 }
 
 function updateHazardButtons(activeHazard) {
+  const group = document.getElementById("hazardFilterGroup");
   document.querySelectorAll(".hazard-btn").forEach((btn) => {
     const isActive = btn.dataset.hazard === activeHazard;
     btn.className = isActive
-      ? "hazard-btn shrink-0 whitespace-nowrap rounded-md bg-white px-2 py-1 text-[11.5px] font-semibold text-[#09090b]"
-      : "hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white";
-    if (isActive && typeof btn.scrollIntoView === "function") {
-      btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      ? "hazard-btn shrink-0 whitespace-nowrap rounded-md bg-white px-1.5 py-1 text-[11.5px] font-semibold text-[#09090b] 2xl:px-2"
+      : "hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2";
+    if (isActive && group && group.scrollWidth > group.clientWidth) {
+      const targetLeft = btn.offsetLeft - group.clientWidth / 2 + btn.offsetWidth / 2;
+      group.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
     }
   });
 }

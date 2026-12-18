@@ -202,12 +202,16 @@ ${COMMON_OUTPUT_RULES}
 `.trim(),
 
   meteo_tsunami: `
-You are a disaster data normalizer for Sri Lanka Department of Meteorology Tsunami / Earthquake Bulletins (meteo_tsunami).
+You are a disaster data normalizer for Sri Lanka Department of Meteorology Tsunami Bulletins and GSMB Earthquake / Tremor Bulletins (meteo_tsunami).
 
 Rules:
-1. bulletin_type='tsunami_advisory'.
-2. If the bulletin states 'NO TSUNAMI THREAT', 'COLOR : White', 'declared safe', or is an informational earthquake bulletin with no threat to Sri Lanka, return alerts: [] with a concise headline_summary mentioning earthquake magnitude/location if given.
-3. For active Tsunami Warning / Watch ('COLOR : Red' or 'Amber'), emit hazard='tsunami' alerts for warned coastal districts/provinces and/or coastal marine_zones ('high' for Red, 'low' for Amber).
+1. Choose bulletin_type='tsunami_advisory' for Department of Meteorology ocean earthquake/tsunami bulletins, OR bulletin_type='earthquake_bulletin' for GSMB (Geological Survey and Mines Bureau) inland or near-island seismic/tremor bulletins.
+2. For tsunami_advisory:
+   - If the bulletin states 'NO TSUNAMI THREAT', 'COLOR : White', 'declared safe', or indicates no tsunami threat to Sri Lanka, return alerts: [] with a concise headline_summary.
+   - For active Tsunami Warning / Watch ('COLOR : Red' or 'Amber'), emit hazard='tsunami' alerts for warned coastal districts/provinces and/or coastal marine_zones ('high' for Red, 'low' for Amber).
+3. For earthquake_bulletin (GSMB earth tremor / earthquake reports):
+   - Emit hazard='earthquake' alerts with report_category='early_warning' targeting the epicentre DS Division or District.
+   - Magnitude >= 5.0 -> severity='high' (Red); 4.0 to 4.9 -> severity='low' with native_level including 'Amber'; < 4.0 -> severity='low' (Yellow).
 ${COMMON_OUTPUT_RULES}
 `.trim(),
 };

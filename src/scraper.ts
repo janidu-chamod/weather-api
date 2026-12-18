@@ -2,7 +2,11 @@ import http from "node:http";
 import https from "node:https";
 import { load as loadHtml } from "cheerio";
 import { ingestReport, type IngestResult } from "./extractor.js";
-import { detectRiverFloodBulletinInHydrology, parseReportTimestamp } from "./places.js";
+import {
+  detectEarthquakeBulletin,
+  detectRiverFloodBulletinInHydrology,
+  parseReportTimestamp,
+} from "./places.js";
 import type { DisasterStore } from "./store.js";
 import type { SourceSystem } from "./types.js";
 
@@ -115,7 +119,9 @@ export function resolveBulletinType(sourceSystem: SourceSystem, title: string, u
     return detectRiverFloodBulletinInHydrology(url, title) ?? "water_level_report";
   }
   if (sourceSystem === "meteo_tsunami") {
-    return "tsunami_advisory";
+    return detectEarthquakeBulletin(url, title)
+      ? "earthquake_bulletin"
+      : "tsunami_advisory";
   }
   if (sourceSystem === "irrigation_flood") {
     return lower.includes("withdraw") ? "river_flood_withdrawal" : "river_flood_warning";
@@ -166,7 +172,7 @@ export function selectUnseenBatch(
     return selected;
   }
 
-  const effectiveMax = sourceSystem === "meteo_tsunami" ? Math.min(maxNew, 1) : maxNew;
+  const effectiveMax = sourceSystem === "meteo_tsunami" ? Math.min(maxNew, 2) : maxNew;
 
   if (effectiveMax <= 0 || unseen.length <= effectiveMax) {
     return unseen;
@@ -728,14 +734,21 @@ export async function pollOnce(
           });
         }
       } else if (unseen.length > 0 && sourceSystem === "meteo_tsunami") {
-        const latestIssued = await store.getLatestIssuedAtBySource(sourceSystem);
-        const latestIssuedMs = toUtcMs(latestIssued);
-        if (Number.isFinite(latestIssuedMs)) {
-          unseen = unseen.filter((item) => {
-            const itemMs = itemPublishedMs(item);
-            return !Number.isFinite(itemMs) || itemMs >= latestIssuedMs - 24 * 3600_000;
-          });
-        }
+        const [latestTsunamiIssued, latestQuakeIssued] = await Promise.all([
+          store.getLatestIssuedAtBySource(sourceSystem, ["tsunami_advisory"]),
+          store.getLatestIssuedAtBySource(sourceSystem, ["earthquake_bulletin"]),
+        ]);
+        const latestTsunamiMs = toUtcMs(latestTsunamiIssued);
+        const latestQuakeMs = toUtcMs(latestQuakeIssued);
+        unseen = unseen.filter((item) => {
+          const itemMs = itemPublishedMs(item);
+          if (!Number.isFinite(itemMs)) return true;
+          const bType = resolveBulletinType(sourceSystem, item.title, item.url);
+          if (bType === "earthquake_bulletin") {
+            return !Number.isFinite(latestQuakeMs) || itemMs >= latestQuakeMs - 24 * 3600_000;
+          }
+          return !Number.isFinite(latestTsunamiMs) || itemMs >= latestTsunamiMs - 24 * 3600_000;
+        });
       }
       if (!unseen.length) {
         await store.withWriteLock(async () => {

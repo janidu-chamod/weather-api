@@ -535,3 +535,118 @@ test("irrigation_hydrology uses limit=20, separates 48h flood cutoff from 24h wa
   assert.equal(ingested[0].bulletinType, "river_flood_warning");
   assert.match(ingested[0].sourceUrl, /Flood_Warning_Mahaweli_36h\.pdf$/);
 });
+
+test("meteo_tsunami separates earthquake_bulletin from tsunami_advisory across classification, batching, and 24h recency cutoff", async () => {
+  assert.equal(
+    resolveBulletinType(
+      "meteo_tsunami",
+      "Earth Tremor",
+      "https://www.dmc.gov.lk/images/dmcreports/Local_M_2__1797435482.pdf"
+    ),
+    "earthquake_bulletin"
+  );
+  assert.equal(
+    resolveBulletinType(
+      "meteo_tsunami",
+      "Earthquake Bulletin",
+      "https://www.dmc.gov.lk/images/dmcreports/EQ_2026.pdf"
+    ),
+    "earthquake_bulletin"
+  );
+  assert.equal(
+    resolveBulletinType(
+      "meteo_tsunami",
+      "Tsunami Bulletin No 01 - No Threat",
+      "https://www.dmc.gov.lk/images/dmcreports/TB_No_Threat.pdf"
+    ),
+    "tsunami_advisory"
+  );
+  assert.equal(
+    resolveBulletinType(
+      "meteo_tsunami",
+      "Tsunami Bulletin - Earthquake 6.5",
+      "https://www.dmc.gov.lk/images/dmcreports/TB_EQ_2026.pdf"
+    ),
+    "tsunami_advisory"
+  );
+
+  const unseenMixed = [
+    {
+      title: "Earth Tremor",
+      url: "https://www.dmc.gov.lk/images/dmcreports/Local_M_2__1797435482.pdf",
+      published_at: "2026-12-16 19:35",
+    },
+    {
+      title: "Tsunami Bulletin - No Threat",
+      url: "https://www.dmc.gov.lk/images/dmcreports/TB_01.pdf",
+      published_at: "2026-12-16 18:00",
+    },
+    {
+      title: "Earth Tremor Older",
+      url: "https://www.dmc.gov.lk/images/dmcreports/Local_M_2__older.pdf",
+      published_at: "2026-12-15 10:00",
+    },
+  ];
+  const batched = selectUnseenBatch("meteo_tsunami", unseenMixed, 5);
+  assert.equal(batched.length, 2);
+  assert.deepEqual(
+    batched.map((b) => b.url),
+    [
+      "https://www.dmc.gov.lk/images/dmcreports/Local_M_2__1797435482.pdf",
+      "https://www.dmc.gov.lk/images/dmcreports/TB_01.pdf",
+    ]
+  );
+
+  const store = await makeEmptyStore();
+  // Seed a newer tsunami_advisory from 2026-12-17, with no prior earthquake_bulletin:
+  // an earthquake_bulletin from 2026-12-15 (>24h older than tsunami) must NOT be skipped by tsunami's timestamp.
+  await store.insertDocument({
+    source_system: "meteo_tsunami",
+    bulletin_type: "tsunami_advisory",
+    source_url: "https://www.dmc.gov.lk/images/dmcreports/TB_latest.pdf",
+    content_hash: "tb-latest-hash",
+    issued_at: "2026-12-17 12:00:00",
+    expires_at: "2026-12-18 12:00:00",
+    headline_summary: "No tsunami threat",
+    headline_summary_si: null,
+    headline_summary_ta: null,
+  });
+
+  const tsunamiHtml = `
+    <table class="mtable">
+      <tr class="mhead"><th>Title</th><th>Date</th><th>Time</th><th>Download</th></tr>
+      <tr>
+        <td>Earth Tremor in Badulla</td>
+        <td>2026-12-15</td>
+        <td>10:00</td>
+        <td><a href="/images/dmcreports/Local_M_2__1797435482.pdf">Download</a></td>
+      </tr>
+      <tr>
+        <td>Tsunami Bulletin - No Threat Old</td>
+        <td>2026-12-15</td>
+        <td>09:00</td>
+        <td><a href="/images/dmcreports/TB_old.pdf">Download</a></td>
+      </tr>
+    </table>
+  `;
+  const ingested: Array<{ bulletinType: string | null; sourceUrl: string }> = [];
+  await pollOnce(store, {
+    delayMs: 0,
+    sources: ["meteo_tsunami"],
+    fetcher: async (url) => {
+      if (url.includes("report_type_id=7")) {
+        return { status: 200, text: tsunamiHtml, buffer: Buffer.from(tsunamiHtml) };
+      }
+      return { status: 200, text: "", buffer: Buffer.from("%PDF-1.4 mock") };
+    },
+    ingester: async (_s, opts) => {
+      ingested.push({ bulletinType: opts.bulletinType, sourceUrl: opts.sourceUrl });
+      return { status: "ingested", document_id: 2, alerts_inserted: 1 };
+    },
+  });
+
+  assert.equal(ingested.length, 1);
+  assert.equal(ingested[0].bulletinType, "earthquake_bulletin");
+  assert.match(ingested[0].sourceUrl, /Local_M_2__1797435482\.pdf$/);
+});
+

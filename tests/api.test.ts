@@ -1569,7 +1569,7 @@ test("API validates query enums, supports pagination/district/since filters, /v1
 
     // 2. Strict enum / range / timestamp validation returns 400 with helpful detail
     for (const badPath of [
-      "/v1/alerts?hazard=earthquake",
+      "/v1/alerts?hazard=volcano",
       "/v1/alerts?severity=extreme",
       "/v1/alerts?source_system=unknown_feed",
       "/v1/alerts?admin_level=village",
@@ -3254,6 +3254,91 @@ test("/v1/summary consistently isolates drought_sitrep impact counts even when n
     assert.equal(summaryLive.drought_sitrep_totals.affected_families, 500);
   });
 });
+
+test("/v1/alerts, /v1/alerts/geojson, /v1/alerts/cap, and /v1/summary support earthquake hazard and earthquake_bulletin", async () => {
+  const store = await buildTestStore();
+  await store.withWriteLock(async () => {
+    const doc = await store.insertDocument({
+      source_system: "meteo_tsunami",
+      bulletin_type: "earthquake_bulletin",
+      source_url: "https://www.dmc.gov.lk/images/dmcreports/Local_M_2__1797435482.pdf",
+      content_hash: "quake-api-test-hash",
+      issued_at: sqlUtcOffset(-1),
+      expires_at: sqlUtcOffset(5),
+      is_superseded: 0,
+      headline_summary: "GSMB seismic bulletin: 2 earthquake tremors reported near around 20km from Badulla (peak Magnitude 2.7 M, depth 10 km).",
+      headline_summary_si: "භූ විද්‍යා සමීක්ෂණ හා පතල් කාර්යාංශය (GSMB): Badulla ආසන්නයේ භූමිකම්පාවක් වාර්තා වී ඇත.",
+      headline_summary_ta: "புவிச்சரிதவியல் அளவை மற்றும் சுரங்கப் பணியகம் (GSMB): Badulla அருகே நிலநடுக்கம் பதிவாகியுள்ளது.",
+    });
+    await store.insertAlert({
+      document_id: doc.id,
+      source_system: "meteo_tsunami",
+      admin_level: "ds_division",
+      province_pcode: "LK1",
+      province_name: "Western",
+      district_pcode: "LK11",
+      district_name: "Colombo",
+      ds_pcode: "LK1127",
+      ds_name: "Thimbirigasyaya",
+      hazard: "earthquake",
+      severity: "low",
+      native_level: "M 2.7 (Depth 10 km)",
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+      reason: "GSMB recorded a Magnitude 2.7 earthquake tremor (around 20km from Badulla; 6.99°N, 80.82°E; depth 10 km).",
+      source_snippet: "Location M 2.7 – around 20km from Badulla Magnitude 2.7 M Depth (km) 10km Latitude 6.99°N Longitude 80.82°E",
+      verification_status: "verified",
+    });
+  });
+
+  await withServer(store, async (base) => {
+    const filtered = await fetch(`${base}/v1/alerts?hazard=earthquake`).then((r) => r.json());
+    assert.equal(filtered.alert_count, 1);
+    assert.equal(filtered.alerts[0].hazard, "earthquake");
+    assert.equal(filtered.alerts[0].hazard_label, "Earthquake");
+    assert.equal(filtered.alerts[0].bulletin_type, "earthquake_bulletin");
+
+    const byBulletin = await fetch(`${base}/v1/alerts?bulletin_type=earthquake_bulletin`).then((r) => r.json());
+    assert.equal(byBulletin.alert_count, 1);
+
+    const siAlerts = await fetch(`${base}/v1/alerts?hazard=earthquake&lang=si`).then((r) => r.json());
+    assert.equal(siAlerts.alerts[0].hazard_label, "භූමිකම්පා");
+
+    const taAlerts = await fetch(`${base}/v1/alerts?hazard=earthquake&lang=ta`).then((r) => r.json());
+    assert.equal(taAlerts.alerts[0].hazard_label, "நிலநடுக்கம்");
+
+    const geojson = await fetch(`${base}/v1/alerts/geojson?hazard=earthquake`).then((r) => r.json());
+    assert.equal(geojson.features.length, 1);
+    assert.equal(geojson.features[0].properties.hazard, "earthquake");
+
+    const capRes = await fetch(`${base}/v1/alerts/cap?hazard=earthquake`);
+    assert.equal(capRes.status, 200);
+    const capXml = await capRes.text();
+    assert.match(capXml, /<category>Geo<\/category>/);
+    assert.match(capXml, /<certainty>Observed<\/certainty>/);
+    assert.match(capXml, /<value>earthquake<\/value>/);
+    assert.match(capXml, /<value>earthquake_bulletin<\/value>/);
+    assert.match(capXml, /<note>.*GSMB bulletins\./);
+
+    const openapi = await fetch(`${base}/openapi.json`).then((r) => r.json());
+    assert.match(openapi.info.description, /GSMB/);
+    assert.match(openapi.info.description, /earthquake_bulletin/);
+    assert.match(openapi.info.description, /6h/);
+    assert.match(openapi.paths["/v1/alerts/cap"].get.description, /earthquake_bulletin/);
+
+    const summary = await fetch(`${base}/v1/summary`).then((r) => r.json());
+    assert.deepEqual(summary.by_hazard.earthquake, { total: 1, high: 0, low: 1 });
+  });
+});
+
 
 
 

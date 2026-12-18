@@ -79,6 +79,7 @@ export interface ActiveUnverifiedAlertRecord {
 
 export const DEFAULT_ALERT_TTL_HOURS = 48;
 export const DEFAULT_HYDROLOGY_TTL_HOURS = 12;
+export const DEFAULT_EARTHQUAKE_TTL_HOURS = 6;
 export const DEFAULT_REMOTE_READ_CACHE_TTL_MS = 30_000;
 
 export function getDefaultTtlHours(sourceSystem?: string | null, bulletinType?: string | null): number {
@@ -87,6 +88,9 @@ export function getDefaultTtlHours(sourceSystem?: string | null, bulletinType?: 
   }
   if (bulletinType === "water_level_report" || sourceSystem === "irrigation_hydrology") {
     return DEFAULT_HYDROLOGY_TTL_HOURS;
+  }
+  if (bulletinType === "earthquake_bulletin") {
+    return DEFAULT_EARTHQUAKE_TTL_HOURS;
   }
   return DEFAULT_ALERT_TTL_HOURS;
 }

@@ -1,10 +1,17 @@
 import {
+  CANONICAL_DISTRICTS,
+  detectEarthquakeBulletin,
+  distanceToGeometry,
   expandRiverBasinTargets,
   extractIssuedFromText,
   normalizeName,
+  parseReportTimestamp,
+  pointInGeometry,
+  resolvePlacesByName,
+  toUtcTimestamp,
   validityPeriodFromText,
 } from "./places.js";
-import type { ExtractedAlertItem, ExtractedReport } from "./types.js";
+import type { ExtractedAlertItem, ExtractedReport, PlaceRecord } from "./types.js";
 
 const RIVER_BASIN_CANONICAL_NAMES: Record<string, string> = {
   kelaniganga: "Kelani Ganga",
@@ -738,6 +745,410 @@ export function parseNoTsunamiBulletin(rawText: string): ExtractedReport | null 
     headline_summary_si: `දැනට ශ්‍රී ලංකාවට සුනාමි අවදානමක් නොමැත${magSuffixSi}; වෙරළබඩ ප්‍රදේශ ආරක්ෂිත බව ප්‍රකාශ කර ඇත.`,
     headline_summary_ta: `தற்போது இலங்கைக்கு சுனாமி அச்சுறுத்தல் இல்லை${magSuffixTa}; கரையோரப் பகுதிகள் பாதுகாப்பானவை என அறிவிக்கப்பட்டுள்ளன.`,
     alerts: [],
+  };
+}
+
+export function extractAllLatLonsFromText(text: string): Array<{ lat: number; lon: number }> {
+  const latSlices = text.match(
+    /\bLatitude\b[\s\S]*?(?=\b(?:Longitude|Origin\s+Time|Magnitude|Depth|Location|Parameters|Geological|---)\b|\n|$)/gi
+  );
+  const lonSlices = text.match(
+    /\bLongitude\b[\s\S]*?(?=\b(?:Latitude|Origin\s+Time|Magnitude|Depth|Location|Parameters|Geological|---)\b|\n|$)/gi
+  );
+  if (!latSlices?.length || !lonSlices?.length) return [];
+
+  const lats: number[] = [];
+  for (const slice of latSlices) {
+    for (const m of slice.matchAll(/(\d{1,2}(?:\.\d+)?)\s*°?\s*([NS])\b/gi)) {
+      const val = Number.parseFloat(m[1]);
+      if (Number.isFinite(val) && val >= 0 && val <= 90) {
+        lats.push(m[2].toUpperCase() === "S" ? -val : val);
+      }
+    }
+  }
+
+  const lons: number[] = [];
+  for (const slice of lonSlices) {
+    for (const m of slice.matchAll(/(\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])\b/gi)) {
+      const val = Number.parseFloat(m[1]);
+      if (Number.isFinite(val) && val >= 0 && val <= 180) {
+        lons.push(m[2].toUpperCase() === "W" ? -val : val);
+      }
+    }
+  }
+
+  const pairs: Array<{ lat: number; lon: number }> = [];
+  const count = Math.min(lats.length, lons.length);
+  for (let i = 0; i < count; i++) {
+    pairs.push({ lat: lats[i], lon: lons[i] });
+  }
+  return pairs;
+}
+
+export function extractLatLonFromText(text: string): { lat: number; lon: number } | null {
+  return extractAllLatLonsFromText(text)[0] ?? null;
+}
+
+export function resolveEarthquakePlaceFromCoords(
+  lat: number,
+  lon: number,
+  allPlaces: PlaceRecord[]
+): PlaceRecord | null {
+  if (!allPlaces.length) return null;
+  if (lat < 5.5 || lat > 10.2 || lon < 79.2 || lon > 82.2) {
+    return null;
+  }
+
+  const dsPlaces = allPlaces.filter((p) => p.admin_level === "ds_division");
+  for (const place of dsPlaces) {
+    if (
+      lon >= place.min_lon &&
+      lon <= place.max_lon &&
+      lat >= place.min_lat &&
+      lat <= place.max_lat &&
+      pointInGeometry(lon, lat, place.geometry)
+    ) {
+      return place;
+    }
+  }
+
+  const nearPad = 0.05;
+  let nearestDs: PlaceRecord | null = null;
+  let nearestDist = Infinity;
+  for (const place of dsPlaces) {
+    if (
+      lon >= place.min_lon - nearPad &&
+      lon <= place.max_lon + nearPad &&
+      lat >= place.min_lat - nearPad &&
+      lat <= place.max_lat + nearPad
+    ) {
+      const d = distanceToGeometry(lon, lat, place.geometry);
+      if (d <= nearPad && d < nearestDist) {
+        nearestDist = d;
+        nearestDs = place;
+      }
+    }
+  }
+  if (nearestDs) return nearestDs;
+
+  for (const place of allPlaces) {
+    if (place.admin_level !== "district") continue;
+    if (
+      lon >= place.min_lon &&
+      lon <= place.max_lon &&
+      lat >= place.min_lat &&
+      lat <= place.max_lat &&
+      pointInGeometry(lon, lat, place.geometry)
+    ) {
+      return place;
+    }
+  }
+  return null;
+}
+
+interface ParsedEarthquakeEvent {
+  locationText: string;
+  magnitude: number;
+  magStr: string;
+  depthKm: number | null;
+  coords: { lat: number; lon: number } | null;
+  originUtc: string | null;
+  snippet: string;
+}
+
+function cleanGsmbLocationText(raw: string): string {
+  return raw
+    .replace(/^M\s*\d+(?:\.\d+)?\s*[–—-]\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatGsmbNativeLevel(magnitude: number, magStr: string, depthKm: number | null): string {
+  const depthPart = depthKm !== null ? `Depth ${depthKm} km` : null;
+  if (magnitude >= 5.0) {
+    return depthPart ? `M ${magStr} (Red · ${depthPart})` : `M ${magStr} (Red)`;
+  }
+  if (magnitude >= 4.0) {
+    return depthPart ? `M ${magStr} (Amber · ${depthPart})` : `M ${magStr} (Amber)`;
+  }
+  return depthPart ? `M ${magStr} (${depthPart})` : `M ${magStr}`;
+}
+
+function fallbackResolveEarthquakePlace(
+  locationText: string,
+  allPlaces?: PlaceRecord[]
+): { location_name: string; parent_district: string | null; admin_level: "district" | "ds_division" } | null {
+  for (const district of CANONICAL_DISTRICTS) {
+    const escaped = district.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`\\b${escaped}\\b`, "i").test(locationText)) {
+      return { location_name: district, parent_district: district, admin_level: "district" };
+    }
+  }
+  if (allPlaces?.length) {
+    const tokens = locationText
+      .replace(/\b(?:around|near|from|area|km|approximately|approx)\b/gi, " ")
+      .split(/[-–—,/|]+|\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 3);
+    for (const token of tokens) {
+      const matched = resolvePlacesByName(allPlaces, token, ["ds_division", "district"]);
+      if (matched.length > 0) {
+        const best = matched[0];
+        return {
+          location_name: best.name_en,
+          parent_district: best.district_name,
+          admin_level: best.admin_level === "ds_division" ? "ds_division" : "district",
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function parseGsmbEarthquakeBulletin(
+  rawText: string,
+  allPlaces?: PlaceRecord[]
+): ExtractedReport | null {
+  if (!detectEarthquakeBulletin(null, "", rawText)) return null;
+
+  const plainSection = rawText.split("[STRUCTURED TABLES]")[0] || rawText;
+  const blocks = plainSection
+    .split(/(?=\bLocation(?:\s*\||\s*[:-]|\s+[A-Z0-9]))/i)
+    .filter((chunk) => /\bLocation\b/i.test(chunk) && /\bMagnitude\b/i.test(chunk));
+
+  const parseBlock = (block: string): ParsedEarthquakeEvent | null => {
+    const locMatch = block.match(/Location(?:\s*\|\s*|\s*[:-]?\s*)([^\n]+)/i);
+    if (!locMatch) return null;
+    const magMatch = block.match(/Magnitude(?:\s*\|\s*|\s*[:-]?\s*)(?:Around\s+)?(\d+(?:\.\d+)?)\s*M0?\b/i);
+    if (!magMatch) return null;
+    const magnitude = Number.parseFloat(magMatch[1]);
+    if (!Number.isFinite(magnitude) || magnitude <= 0 || magnitude >= 10) return null;
+
+    const depthMatch = block.match(/Depth(?:\s*\(km\))?(?:\s*\|\s*|\s*[:-]?\s*)(\d+(?:\.\d+)?)\s*km(?:\s*\+\/-\s*\d+\s*km0?)?/i);
+    const depthKm = depthMatch ? Number.parseFloat(depthMatch[1]) : null;
+    const latMatch = block.match(/Latitude(?:\s*\|\s*|\s*[:-]?\s*)(\d{1,2}(?:\.\d+)?)\s*°?\s*([NS])(?:\s*\+\/-\s*\d+\s*km0?)?/i);
+    const lonMatch = block.match(/Longitude(?:\s*\|\s*|\s*[:-]?\s*)(\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])(?:\s*\+\/-\s*\d+\s*km0?)?/i);
+    const coords = extractLatLonFromText(block);
+
+    let originUtc: string | null = null;
+    const utcMatch =
+      block.match(
+        /Origin\s+Time(?:\s*\|\s*|\s*[:-]?\s*)(\d{4}[-./]\d{1,2}[-./]\d{1,2})\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?)\s*\(?UTC\)?/i
+      ) ||
+      block.match(/(\d{4}[-./]\d{1,2}[-./]\d{1,2})\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?)\s*\(?UTC\)?/i);
+    if (utcMatch) {
+      const dateIso = utcMatch[1].replace(/[./]/g, "-");
+      const timeIso = utcMatch[2].replace(/\./g, ":");
+      originUtc = toUtcTimestamp(`${dateIso}T${timeIso}Z`);
+    } else {
+      const anyOrigin = block.match(/Origin\s+Time(?:\s*\|\s*|\s*[:-]?\s*)([^\n]+)/i);
+      if (anyOrigin) {
+        originUtc = parseReportTimestamp(anyOrigin[1]);
+      }
+    }
+
+    const fieldEnds = [locMatch, magMatch, depthMatch, latMatch, lonMatch, utcMatch]
+      .filter((m): m is RegExpMatchArray => Boolean(m && m.index !== undefined))
+      .map((m) => (m.index ?? 0) + m[0].length);
+    const maxFieldEnd = fieldEnds.length > 0 ? Math.max(...fieldEnds) : block.length;
+    const snippet = block.slice(0, Math.min(480, maxFieldEnd)).trim();
+    return {
+      locationText: cleanGsmbLocationText(locMatch[1]),
+      magnitude,
+      magStr: magMatch[1],
+      depthKm,
+      coords,
+      originUtc,
+      snippet,
+    };
+  };
+
+  let events = blocks.map(parseBlock).filter((e): e is ParsedEarthquakeEvent => e !== null);
+  const tableSearchStart = rawText.includes("[STRUCTURED TABLES]")
+    ? rawText.indexOf("[STRUCTURED TABLES]")
+    : 0;
+  const pipeLines: Array<{ line: string; cells: string[]; startIdx: number; endIdx: number }> = [];
+  let cursor = tableSearchStart;
+  for (const rawLine of rawText.slice(tableSearchStart).split("\n")) {
+    const startIdx = rawText.indexOf(rawLine, cursor);
+    const endIdx = (startIdx === -1 ? cursor : startIdx) + rawLine.length;
+    cursor = endIdx;
+    const trimmedLine = rawLine.trim();
+    if (trimmedLine.includes("|")) {
+      const cells = trimmedLine.split("|").map((c) => c.trim());
+      pipeLines.push({ line: trimmedLine, cells, startIdx: Math.max(0, startIdx), endIdx });
+    }
+  }
+  const findRowCells = (
+    labelRe: RegExp
+  ): { line: string; cells: string[]; startIdx: number; endIdx: number } | null => {
+    for (const row of pipeLines) {
+      if (row.cells.length >= 3 && labelRe.test(row.cells[0])) {
+        return row;
+      }
+    }
+    return null;
+  };
+  const magRow = findRowCells(/^Magnitude\b/i);
+  if (magRow && events.length <= 1) {
+    const locRow = findRowCells(/^Location\b/i);
+    const utcRow = findRowCells(/^Origin\s+Time\b/i);
+    const depthRow = findRowCells(/^Depth\b/i);
+    const latRow = findRowCells(/^Latitude\b/i);
+    const lonRow = findRowCells(/^Longitude\b/i);
+    const anchorRows = [locRow, magRow, depthRow, latRow, lonRow].filter(
+      (r): r is { line: string; cells: string[]; startIdx: number; endIdx: number } => Boolean(r)
+    );
+    const blockStart = Math.min(...anchorRows.map((r) => r.startIdx));
+    const blockEnd = Math.max(...anchorRows.map((r) => r.endIdx));
+    const contiguousSlice =
+      blockEnd > blockStart && blockEnd - blockStart <= 500
+        ? rawText.slice(blockStart, blockEnd).trim()
+        : [latRow?.line, lonRow?.line, magRow.line, locRow?.line]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 480)
+            .trim();
+
+    const colEvents: ParsedEarthquakeEvent[] = [];
+    for (let col = 1; col < magRow.cells.length; col++) {
+      const magM = magRow.cells[col]?.match(/(?:Around\s+)?(\d+(?:\.\d+)?)\s*M0?\b/i);
+      if (!magM) continue;
+      const magnitude = Number.parseFloat(magM[1]);
+      if (!Number.isFinite(magnitude) || magnitude <= 0 || magnitude >= 10) continue;
+      const locCell = locRow?.cells[col] || locRow?.cells[1] || "";
+      if (!locCell) continue;
+      const depthM = depthRow?.cells[col]?.match(/(\d+(?:\.\d+)?)\s*km\b/i);
+      const depthKm = depthM ? Number.parseFloat(depthM[1]) : null;
+      const latStr = latRow?.cells[col] || "";
+      const lonStr = lonRow?.cells[col] || "";
+      const coords =
+        latStr && lonStr
+          ? extractLatLonFromText(`Latitude ${latStr} Longitude ${lonStr}`)
+          : extractLatLonFromText(rawText);
+      const utcText = utcRow?.cells[col] || "";
+      const utcM = utcText.match(/(\d{4}[-./]\d{1,2}[-./]\d{1,2})\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?)\s*\(?UTC\)?/i);
+      const originUtc = utcM
+        ? toUtcTimestamp(`${utcM[1].replace(/[./]/g, "-")}T${utcM[2].replace(/\./g, ":")}Z`)
+        : parseReportTimestamp(utcText);
+      colEvents.push({
+        locationText: cleanGsmbLocationText(locCell),
+        magnitude,
+        magStr: magM[1],
+        depthKm,
+        coords,
+        originUtc,
+        snippet: contiguousSlice,
+      });
+    }
+    if (colEvents.length > events.length) {
+      events = colEvents;
+    }
+  }
+  if (!events.length && /\bLocation\b/i.test(rawText) && /\bMagnitude\b/i.test(rawText)) {
+    const single = parseBlock(rawText.slice(Math.max(0, rawText.search(/\bLocation\b/i))));
+    if (single) events = [single];
+  }
+  if (!events.length) return null;
+
+  let latestOriginUtc: string | null = null;
+  for (const ev of events) {
+    if (ev.originUtc && (!latestOriginUtc || ev.originUtc > latestOriginUtc)) {
+      latestOriginUtc = ev.originUtc;
+    }
+  }
+  const issuedAt = latestOriginUtc || extractIssuedFromText(rawText);
+  if (!issuedAt) return null;
+  const [, expiresAt] = validityPeriodFromText(rawText);
+
+  type PlaceGroup = {
+    location_name: string;
+    parent_district: string | null;
+    admin_level: "district" | "ds_division";
+    peak: ParsedEarthquakeEvent;
+    count: number;
+  };
+  const groups = new Map<string, PlaceGroup>();
+
+  for (const ev of events) {
+    const resolved =
+      ev.coords && allPlaces?.length
+        ? resolveEarthquakePlaceFromCoords(ev.coords.lat, ev.coords.lon, allPlaces)
+        : null;
+    const fallback = resolved ? null : fallbackResolveEarthquakePlace(ev.locationText, allPlaces);
+    const target = resolved
+      ? {
+          location_name: resolved.name_en,
+          parent_district: resolved.district_name,
+          admin_level: resolved.admin_level === "ds_division" ? ("ds_division" as const) : ("district" as const),
+        }
+      : fallback;
+    if (!target) continue;
+
+    const key = `${normalizeName(target.location_name)}:${normalizeName(target.parent_district || "")}:${target.admin_level}`;
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, { ...target, peak: ev, count: 1 });
+    } else {
+      existing.count += 1;
+      if (ev.magnitude > existing.peak.magnitude) {
+        existing.peak = ev;
+      }
+    }
+  }
+
+  const alerts: ExtractedAlertItem[] = [];
+  for (const group of groups.values()) {
+    const ev = group.peak;
+    const severity = ev.magnitude >= 5.0 ? "high" : "low";
+    const nativeLevel = formatGsmbNativeLevel(ev.magnitude, ev.magStr, ev.depthKm);
+    const coordStr = ev.coords
+      ? `${Math.abs(ev.coords.lat).toFixed(2)}°${ev.coords.lat >= 0 ? "N" : "S"}, ${Math.abs(ev.coords.lon).toFixed(2)}°${ev.coords.lon >= 0 ? "E" : "W"}`
+      : null;
+    const detailParts = [
+      ev.locationText,
+      coordStr,
+      ev.depthKm !== null ? `depth ${ev.depthKm} km` : null,
+      group.count > 1 ? `${group.count} tremors recorded, peak M ${ev.magStr}` : null,
+    ].filter(Boolean);
+    alerts.push({
+      location_name: group.location_name,
+      parent_district: group.parent_district,
+      admin_level: group.admin_level,
+      hazard: "earthquake",
+      severity,
+      native_level: nativeLevel,
+      reason: `GSMB recorded a Magnitude ${ev.magStr} earthquake tremor (${detailParts.join("; ")}). Residents advised to remain vigilant.`,
+      source_snippet: ev.snippet,
+      affected_families: null,
+      affected_persons: null,
+      deaths: null,
+      injured: null,
+      missing: null,
+      houses_fully_damaged: null,
+      houses_partially_damaged: null,
+      safety_centers: null,
+      rainfall_mm: null,
+      water_level_m: null,
+    });
+  }
+
+  if (!alerts.length) return null;
+
+  const peakEvent = [...events].sort((a, b) => b.magnitude - a.magnitude)[0];
+  const depthHeadline = peakEvent.depthKm !== null ? `, depth ${peakEvent.depthKm} km` : "";
+  const countHeadline =
+    events.length > 1 ? `${events.length} earthquake tremors` : "earthquake tremor";
+
+  return {
+    issued_at: issuedAt,
+    expires_at: expiresAt,
+    bulletin_type: "earthquake_bulletin",
+    report_category: "early_warning",
+    headline_summary: `GSMB seismic bulletin: ${countHeadline} reported near ${peakEvent.locationText} (peak Magnitude ${peakEvent.magStr} M${depthHeadline}).`,
+    headline_summary_si: `භූ විද්‍යා සමීක්ෂණ හා පතල් කාර්යාංශය (GSMB): ${peakEvent.locationText} ආසන්නයේ රික්ටර් මාපක ${peakEvent.magStr} ක භූමිකම්පාවක්${events.length > 1 ? ` (භූ කම්පන ${events.length}ක්)` : ""} වාර්තා වී ඇත.`,
+    headline_summary_ta: `புவிச்சரிதவியல் அளவை மற்றும் சுரங்கப் பணியகம் (GSMB): ${peakEvent.locationText} அருகே ரிக்டர் அளவில் ${peakEvent.magStr} நிலநடுக்கம்${events.length > 1 ? ` (${events.length} அதிர்வுகள்)` : ""} பதிவாகியுள்ளது.`,
+    alerts,
   };
 }
 

@@ -41,6 +41,7 @@ const VALID_HAZARDS = new Set([
   "lightning",
   "heat",
   "tsunami",
+  "earthquake",
   "general_disaster",
 ]);
 const VALID_SEVERITIES = new Set(["high", "low"]);
@@ -729,6 +730,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "lightning",
       "heat",
       "tsunami",
+      "earthquake",
       "general_disaster",
     ];
     const sourceEnum = [
@@ -751,6 +753,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "river_flood_warning",
       "river_flood_withdrawal",
       "tsunami_advisory",
+      "earthquake_bulletin",
       "advisory",
     ];
     const adminLevelEnum = ["province", "district", "ds_division", "marine_zone", "river_basin"];
@@ -778,9 +781,9 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
     );
 
     const apiDescription = [
-      "Spatial REST API, GeoJSON layers, and OASIS CAP 1.2 XML feed aggregating public Sri Lanka **DMC**, **NBRO**, **Department of Meteorology**, and **Irrigation Department** advisories with trilingual (`en` / `si` / `ta`) support.",
+      "Spatial REST API, GeoJSON layers, and OASIS CAP 1.2 XML feed aggregating public Sri Lanka **DMC**, **NBRO**, **Department of Meteorology**, **Irrigation Department**, and **GSMB** advisories with trilingual (`en` / `si` / `ta`) support.",
       "",
-      "> **Unofficial Feed & Life-Safety Disclaimer:** This API is an **unofficial automated extraction** from public Sri Lankan government PDF bulletins. It is **not** an official government alert channel and must **not** be used as the sole basis for life-safety or evacuation decisions. Always confirm active warnings directly with the Disaster Management Centre (DMC — 117), NBRO, Department of Meteorology, or Irrigation Department. Every alert includes `source_url` pointing to the original PDF, and `/v1/alerts/cap` emits `<status>Draft</status>`.",
+      "> **Unofficial Feed & Life-Safety Disclaimer:** This API is an **unofficial automated extraction** from public Sri Lankan government PDF bulletins. It is **not** an official government alert channel and must **not** be used as the sole basis for life-safety or evacuation decisions. Always confirm active warnings directly with the Disaster Management Centre (DMC — 117), NBRO, Department of Meteorology, Irrigation Department, or GSMB. Every alert includes `source_url` pointing to the original PDF, and `/v1/alerts/cap` emits `<status>Draft</status>`.",
       "",
       "## Access, CORS & Caching",
       "",
@@ -810,13 +813,13 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "## Data Model & Domain Semantics",
       "",
       "- **Live Early Warnings vs. Cumulative Situation Reports (`alert_kind` & `include_sitrep`):** Every alert carries `alert_kind` (`\"early_warning\"` | `\"situation_report\"`) so clients never confuse cumulative damage reports with active emergency warnings:",
-      "  - `alert_kind: \"early_warning\"`: Time-bound active forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami`, `irrigation_flood`, `irrigation_hydrology`).",
+      "  - `alert_kind: \"early_warning\"`: Time-bound active forecasts, warnings, or advisories (`nbro_landslide`, `meteo_advisory`, `meteo_tsunami` covering tsunami advisories and GSMB earthquake/tremor bulletins, `irrigation_flood`, `irrigation_hydrology`).",
       "  - `alert_kind: \"situation_report\"`: Cumulative **DMC Situation Report** (`dmc_sitrep`) district-level impact summaries (affected families/persons, casualties, damaged houses, safety centers) since an event commenced. DMC SitRep tables aggregate by **district** and do not list individual DS divisions.",
       "  - **`include_sitrep` parameter:** Defaults to `true` on `/v1/alerts*`, `/v1/summary`, and the `/map` dashboard so web and API defaults match. Uncheck `SitRep` on `/map` or pass **`include_sitrep=false`** to exclude SitRep entries and receive strictly live early warnings. On `/v1/alerts/point`, `/v1/alerts/place`, and `/v1/alerts/province`, check **`has_live_warning`** (true only when a live early warning is active) vs. **`has_situation_report`** (true when only/also a cumulative SitRep is present); `has_active_warning` is `true` if either is present.",
       "  - **Dedicated SitRep endpoint (`GET /v1/situation-report`):** Returns the active DMC Situation Report document(s), national cumulative `totals` (including `safe_families` and `safe_persons`), and the per-district `districts` array (`ds_divisions_count`, `commenced_at`, `remarks`, `metrics`). Regular `sitrep` (default) and `drought_sitrep` are independent cumulative families selected via `bulletin_type` and are never summed together; `/v1/summary` reports them separately in `sitrep_totals` and `drought_sitrep_totals`.",
-      "- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`).",
+      "- **Binary `severity` vs. 3-tier `native_level`:** `severity` is normalized to two coarse levels (`high` | `low`) for simple filtering and alert priority sorting. When rendering 3-tier **Red / Amber / Yellow** badges or flood stages, read `native_level` (for example `Level 3 (Red)`, `Level 2 (Amber)`, `Level 1 (Yellow)`, `Colour – Red`, `Colour – Amber`, `Major Flood`, `Minor Flood`, `Alert`, `Normal`, or GSMB magnitude tiers `M 5.2 (Red · Depth 12 km)`, `M 4.3 (Amber · Depth 10 km)`, `M 2.7 (Depth 10 km)`). For GSMB `earthquake_bulletin` entries, `M >= 5.0` maps to `severity: \"high\"` (Red) while `4.0–4.9` (Amber) and `< 4.0` (Yellow) map to `severity: \"low\"`.",
       "- **River basins & gauging stations:** `AlertItem.river_basin` is populated on both basin-level alerts (`admin_level: \"river_basin\"`) and DS-division river flood warnings or gauging-station water-level alerts. Querying `/v1/alerts/place?name=Kala+Oya` (or `Deduru Oya` / `Daduru Oya`) returns basin-level alerts plus all active downstream DS-division flood warnings and gauging-station water-level readings for that basin and its sub-basins. Common gauging stations and reservoirs (such as `Kala Wewa`, `Moragaswewa`, `Manampitiya`) resolve directly to their host DS Division.",
-      "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`.",
+      "- **Timestamps & expiry:** Every `issued_at`, `expires_at`, and `created_at` field is an ISO-8601 timestamp in **Sri Lanka Standard Time (`Asia/Colombo`, `+05:30`)**. Expired and superseded bulletins are excluded by default unless you pass `include_expired=true` or `include_superseded=true`. When a bulletin omits an explicit `Valid Until` time, default active windows apply (`48h` standard warnings, `12h` hydrology water-level reports, `6h` GSMB `earthquake_bulletin` alerts).",
       "- **Snippet verification:** Each extracted alert is checked against its source PDF text. Only `verification_status: \"verified\"` alerts are returned by default; pass `include_unverified=true` to include unverified rows, or filter explicitly with `verification_status=unverified_snippet` on `/v1/alerts`.",
       "- **Feed health (`meta.data_status`):** Every major response includes `meta.data_status` (`live`, `degraded`, or `seeded_or_local`) and per-source `last_checked_at` / `last_success_at` / `has_error`. Error details are kept server-side; `has_error: true` means the last sync attempt failed. If `data_status === \"degraded\"`, at least one upstream government portal recently failed to sync—surface a subtle partial-data notice in your UI.",
       "- **Localization (`lang=en|si|ta`):** Localizes `hazard_label`, `severity_label`, and `headline_summary` (with automatic English fallback). Canonical identifiers (`place`, `district`, `province`, `reason`, `native_level`) stay in English.",
@@ -856,10 +859,12 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
       "### 5. Consume OASIS CAP 1.2 XML",
       "```bash",
       "curl \"/v1/alerts/cap?severity=high&include_sitrep=false&lang=en\"",
+      "# Filter recent seismic/earthquake bulletins (include_expired=true for >6h history):",
+      "curl \"/v1/alerts/cap?hazard=earthquake&include_expired=true\"",
       "# Drought-specific cumulative DMC Situation Report family:",
       "curl \"/v1/alerts/cap?source_system=dmc_sitrep&bulletin_type=drought_sitrep\"",
       "```",
-      "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per matching alert (live early warnings ordered first). Each `<info>` carries `<language>` from `lang`, localized `hazard_label`/headline, `<parameter>` metadata (`alert_id`, `source_system`, `alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction`), and `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when boundary geometry is available. Supports the same filter parameters as `/v1/alerts/geojson`; pass `include_sitrep=false` for strictly live early warnings or `bulletin_type=sitrep|drought_sitrep` for one cumulative DMC family.",
+      "Returns `application/xml` conforming to `urn:oasis:names:tc:emergency:cap:1.2` with `<status>Draft</status>` and one `<info>` block per matching alert (live early warnings ordered first). Each `<info>` carries `<language>` from `lang`, `<category>` (`Met` for weather/flood alerts, `Geo` for landslide, tsunami, and earthquake alerts), `<certainty>` (`Observed` for cumulative SitReps and recorded `earthquake_bulletin` tremors, `Likely` for other live warnings), localized `event`/`headline`, `<parameter>` metadata (`alert_id`, `source_system`, `alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction`), and `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when boundary geometry is available. Supports the same filter parameters as `/v1/alerts/geojson`; pass `include_sitrep=false` for strictly live early warnings or `bulletin_type=sitrep|drought_sitrep` for one cumulative DMC family.",
       "",
       "## Security",
       "",
@@ -958,7 +963,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               native_level: {
                 type: "string",
                 nullable: true,
-                description: "Original agency-native tier (e.g. `Level 3 (Red)`, `Level 2 (Amber)`, `Colour – Red`, `Major Flood`, `Minor Flood`, `Alert`).",
+                description:
+                  "Original agency-native tier (e.g. `Level 3 (Red)`, `Level 2 (Amber)`, `Colour – Red`, `Major Flood`, `Minor Flood`, `Alert`, or `M 2.7 (Depth 10 km)`).",
                 example: "Level 2 (Amber)",
               },
               reason: { type: "string", example: "Be ready to evacuate if rainfall continues." },
@@ -1000,7 +1006,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 type: "string",
                 format: "date-time",
                 nullable: true,
-                description: "ISO-8601 expiry timestamp in Sri Lanka Standard Time (Asia/Colombo, +05:30).",
+                description:
+                  "ISO-8601 expiry timestamp in Sri Lanka Standard Time (Asia/Colombo, +05:30). Defaults to 48h (12h hydrology water-level reports, 6h GSMB earthquake bulletins) when omitted from source PDF.",
                 example: "2026-12-08T12:00:00+05:30",
               },
               geometry: {
@@ -1691,7 +1698,8 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
                 name: "bulletin_type",
                 in: "query",
                 schema: { type: "string", enum: bulletinTypeEnum },
-                description: "Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`). Regular DMC Situation Reports (`sitrep`) and drought reports (`drought_sitrep`) are independent cumulative families.",
+                description:
+                  "Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`). Regular DMC Situation Reports (`sitrep`) and drought reports (`drought_sitrep`) are independent cumulative families.",
               },
               { name: "admin_level", in: "query", schema: { type: "string", enum: adminLevelEnum } },
               {
@@ -1753,7 +1761,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
               "304": notModifiedResponse,
               "400": errorRef(
                 "Invalid query parameter value, range, timestamp, or unrecognized district/province.",
-                "Invalid 'hazard' value 'cyclone'. Allowed values: flood, landslide, heavy_rain, strong_wind, lightning, heat, tsunami, general_disaster."
+                "Invalid 'hazard' value 'cyclone'. Allowed values: flood, landslide, heavy_rain, strong_wind, lightning, heat, tsunami, earthquake, general_disaster."
               ),
               "500": internalErrorResponse,
             },
@@ -1959,7 +1967,7 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             tags: ["Alerts"],
             summary: "Unofficial OASIS CAP 1.2 XML alert document of active alerts",
             description:
-              "Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per matching alert, ordered with live early warnings before cumulative SitReps. Each block includes `<language>` from `lang`, localized `event`/`headline`, `<parameter>` metadata (`alert_id`, `source_system`, `alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, and per-alert metrics), and an `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when geometry is available. Marked `<status>Draft</status>` with an unofficial extraction `<note>`. Supports the same filters as `/v1/alerts/geojson`; pass `include_sitrep=false` to emit strictly live early warnings or `bulletin_type=sitrep|drought_sitrep` for a single cumulative DMC Situation Report family.",
+              "Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per matching alert, ordered with live early warnings before cumulative SitReps. Each block includes `<language>` from `lang`, `<category>` (`Met` for weather/flood alerts, `Geo` for landslide, tsunami, and earthquake alerts), `<certainty>` (`Observed` for cumulative SitReps and recorded `earthquake_bulletin` tremors, `Likely` for other live warnings), localized `event`/`headline`, `<parameter>` metadata (`alert_id`, `source_system`, `alert_kind`, `bulletin_type`, `hazard`, `admin_level`, `native_level`, `verification_status`, and per-alert metrics), and an `<area>` with `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when geometry is available. Marked `<status>Draft</status>` with an unofficial extraction `<note>`. Supports the same filters as `/v1/alerts/geojson`; pass `include_sitrep=false` to emit strictly live early warnings or `bulletin_type=sitrep|drought_sitrep` for a single cumulative DMC Situation Report family.",
             parameters: [
               { name: "hazard", in: "query", schema: { type: "string", enum: hazardEnum } },
               { name: "severity", in: "query", schema: { type: "string", enum: ["high", "low"] } },
@@ -2995,9 +3003,14 @@ export function createApp(store: DisasterStore, options: CreateAppOptions = {}) 
             ? "Met"
             : "Geo";
         const isSituationReport = item.alert_kind === "situation_report";
+        const isObservedEvent =
+          isSituationReport ||
+          item.source_system === "dmc_sitrep" ||
+          item.hazard === "earthquake" ||
+          item.bulletin_type === "earthquake_bulletin";
         const urgency = item.severity === "high" ? "Immediate" : "Expected";
         const sev = item.severity === "high" ? "Severe" : "Moderate";
-        const certainty = isSituationReport || item.source_system === "dmc_sitrep" ? "Observed" : "Likely";
+        const certainty = isObservedEvent ? "Observed" : "Likely";
         const effectiveIso = toCapIsoTimestamp(item.issued_at);
         const effectiveTag = effectiveIso ? `<effective>${xmlEscape(effectiveIso)}</effective>` : "";
         const expiresTag = item.expires_at
@@ -3069,7 +3082,7 @@ ${metadataParameters}
   <status>Draft</status>
   <msgType>Alert</msgType>
   <scope>Public</scope>
-  <note>Unofficial automated extraction from public Sri Lanka DMC, NBRO, Department of Meteorology, and Irrigation Department bulletins. Not an official government alert feed.</note>${infoBlocks}
+  <note>Unofficial automated extraction from public Sri Lanka DMC, NBRO, Department of Meteorology, Irrigation Department, and GSMB bulletins. Not an official government alert feed.</note>${infoBlocks}
 </alert>`;
 
     res.type("application/xml").send(xml);

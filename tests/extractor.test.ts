@@ -11,6 +11,7 @@ import {
   deriveGeneralForecastScopeKeys,
   deriveIrrigationFloodScopeKeys,
   enforceFeedSeverity,
+  extractReportFromPdf,
   extractTextWithProviderChain,
   extractWithGroq,
   getGeminiApiKey,
@@ -60,7 +61,13 @@ import {
   validityPeriodFromText,
 } from "../src/places.js";
 import { extractSitrepDistrictTotals, reconcileSitrepAlerts } from "../src/sitrep.js";
-import { DisasterStore, getDefaultTtlHours, isDocActive } from "../src/store.js";
+import {
+  DEFAULT_EARTHQUAKE_TTL_HOURS,
+  DisasterStore,
+  getDefaultTtlHours,
+  isDocActive,
+  loadPlacesFromFile,
+} from "../src/store.js";
 import {
   ExtractedReportSchema,
   type ExtractedAlertItem,
@@ -68,10 +75,13 @@ import {
   type SeedDataset,
 } from "../src/types.js";
 import {
+  extractLatLonFromText,
   parseFloodWithdrawalBulletin,
+  parseGsmbEarthquakeBulletin,
   parseNoTsunamiBulletin,
   parseSubBasinFloodNotice,
   parseWaterLevelReport,
+  resolveEarthquakePlaceFromCoords,
 } from "../src/waterlevel.js";
 
 function makePolygon(minLon: number, minLat: number, maxLon: number, maxLat: number) {
@@ -5245,6 +5255,222 @@ test("report_category promotes verified SitRep tables cleanly while empty non-ta
     /Extraction quality guard/
   );
 });
+
+test("parseGsmbEarthquakeBulletin parses Badulla & Buttala GSMB PDFs with Option A DS resolution, 6h TTL, and supersession isolation", async () => {
+  assert.equal(DEFAULT_EARTHQUAKE_TTL_HOURS, 6);
+  assert.equal(getDefaultTtlHours("meteo_tsunami", "earthquake_bulletin"), 6);
+
+  const allPlaces = loadPlacesFromFile(path.resolve(process.cwd(), "data", "places.json"));
+
+  // 1. Real 2026-12-16 2-event Badulla tremor PDF (note GSMB's 2025 year typo on LOCAL line)
+  const badullaRaw = [
+    "Bulletin Order - Level 2",
+    "SEISMIC DATA ANALYSIS AND TSUNAMI EARLY WARNING",
+    "Geological Survey and Mines Bureau",
+    "St1 Event",
+    "Location M 2.3 – around 20km from Badulla",
+    "Origin Time",
+    "2026-12-16 13.59.28 (UTC)",
+    "2025-12-16 19:29:28 (LOCAL)",
+    "Magnitude 2.3 M",
+    "Depth (km) 10km",
+    "Latitude 6.99°N",
+    "Longitude 80.82°E",
+    "nd2 Event",
+    "Location M 2.7 – around 20km from Badulla",
+    "Origin Time",
+    "2026-12-16 14.05.02 (UTC)",
+    "2025-12-16 19:35:02 (LOCAL)",
+    "Magnitude 2.7 M",
+    "Depth (km) 10km",
+    "Latitude 6.99°N",
+    "Longitude 80.82°E",
+  ].join("\n");
+
+  const coords = extractLatLonFromText(badullaRaw);
+  assert.deepEqual(coords, { lat: 6.99, lon: 80.82 });
+  const resolvedPlace = resolveEarthquakePlaceFromCoords(coords!.lat, coords!.lon, allPlaces);
+  assert.ok(resolvedPlace, "Expected Sri Lanka DS division for 6.99N, 80.82E");
+  assert.equal(resolvedPlace!.admin_level, "ds_division");
+  assert.equal(resolvedPlace!.name_en, "Nuwara Eliya");
+
+  const badullaParsed = parseGsmbEarthquakeBulletin(badullaRaw, allPlaces);
+  assert.ok(badullaParsed);
+  assert.equal(badullaParsed!.issued_at, "2026-12-16 14:05:02");
+  assert.equal(badullaParsed!.expires_at, null);
+  assert.equal(badullaParsed!.bulletin_type, "earthquake_bulletin");
+  assert.equal(badullaParsed!.report_category, "early_warning");
+  assert.equal(badullaParsed!.alerts.length, 1, "Two same-epicentre events collapse to peak event");
+  assert.equal(badullaParsed!.alerts[0].location_name, "Nuwara Eliya");
+  assert.equal(badullaParsed!.alerts[0].admin_level, "ds_division");
+  assert.equal(badullaParsed!.alerts[0].hazard, "earthquake");
+  assert.equal(badullaParsed!.alerts[0].severity, "low");
+  assert.equal(badullaParsed!.alerts[0].native_level, "M 2.7 (Depth 10 km)");
+  assert.match(badullaParsed!.alerts[0].reason, /around 20km from Badulla/);
+  assert.match(badullaParsed!.alerts[0].reason, /2 tremors recorded/);
+
+  // 2. Real 2023-02-22 Buttala-Wellawaya PDF format (M0 + +/- uncertainties)
+  const buttalaRaw = [
+    "GEOLOGICAL SURVEY AND MINES BUREAU SEISMIC MONITORING CENTER",
+    "Location Buttala-Wellawaya Area",
+    "Origin Time 2023/02/22 06:14:51 UTC",
+    "Magnitude Around 3.3 M0",
+    "Latitude 6.71 N +/- 3 Km0",
+    "Longitude 81.07 E +/- 19 Km",
+    "Depth 7Km +/- 7Km",
+  ].join("\n");
+  const buttalaParsed = await extractReportFromPdf(
+    Buffer.alloc(0),
+    buttalaRaw,
+    "meteo_tsunami",
+    "earthquake_bulletin",
+    "https://www.dmc.gov.lk/images/dmcreports/2023__1677048942.pdf",
+    allPlaces
+  );
+  assert.equal(buttalaParsed.issued_at, "2023-02-22 06:14:51");
+  assert.equal(buttalaParsed.bulletin_type, "earthquake_bulletin");
+  assert.equal(buttalaParsed.alerts[0].location_name, "Haldummulla");
+  assert.equal(buttalaParsed.alerts[0].parent_district, "Badulla");
+  assert.equal(buttalaParsed.alerts[0].native_level, "M 3.3 (Depth 7 km)");
+
+  // 3. Magnitude severity mapping (4.0-4.9 -> Amber/low, >=5.0 -> Red/high) + explicit Valid Until override
+  const utcNowMinus1h = new Date(Date.now() - 3600_000).toISOString().replace("T", " ").slice(0, 16);
+  const mag4Raw = [
+    "Geological Survey and Mines Bureau",
+    "Location around 20km from Badulla",
+    `Origin Time ${utcNowMinus1h}:00 (UTC)`,
+    "Valid Until 2099-01-01 12:00:00",
+    "Magnitude 4.3 M",
+    "Depth (km) 10km",
+    "Latitude 6.99°N",
+    "Longitude 80.82°E",
+  ].join("\n");
+  const mag4Parsed = parseGsmbEarthquakeBulletin(mag4Raw, allPlaces);
+  assert.ok(mag4Parsed);
+  assert.equal(mag4Parsed!.alerts[0].severity, "low");
+  assert.equal(mag4Parsed!.alerts[0].native_level, "M 4.3 (Amber · Depth 10 km)");
+  assert.ok(mag4Parsed!.expires_at, "Explicit Valid Until parsed");
+
+  const mag5Raw = [
+    "Geological Survey and Mines Bureau",
+    "Location around 20km from Badulla",
+    `Origin Time ${utcNowMinus1h}:00 (UTC)`,
+    "Magnitude 5.2 M",
+    "Depth (km) 12km",
+    "Latitude 6.99°N",
+    "Longitude 80.82°E",
+  ].join("\n");
+  const mag5Parsed = parseGsmbEarthquakeBulletin(mag5Raw, allPlaces);
+  assert.ok(mag5Parsed);
+  assert.equal(mag5Parsed!.alerts[0].severity, "high");
+  assert.equal(mag5Parsed!.alerts[0].native_level, "M 5.2 (Red · Depth 12 km)");
+
+  // 4. End-to-end ingest + verification_status ("verified" even though snippet says Badulla & place is Nuwara Eliya DS)
+  //    + default 6h TTL + supersession isolation from NO TSUNAMI THREAT bulletins
+  const store = await DisasterStore.create(
+    ":memory:",
+    { places: allPlaces, documents: [], alerts: [], audit_rejected: [], system_status: [], alert_events: [] },
+    null
+  );
+  const recentQuakeRaw = [
+    "Bulletin Order - Level 2",
+    "Geological Survey and Mines Bureau",
+    "St1 Event",
+    "Location M 2.7 – around 20km from Badulla",
+    `Origin Time ${utcNowMinus1h}:00 (UTC)`,
+    "Magnitude 2.7 M",
+    "Depth (km) 10km",
+    "Latitude 6.99°N",
+    "Longitude 80.82°E",
+  ].join("\n");
+
+  const quakeIngest = await ingestReport(store, {
+    sourceSystem: "meteo_tsunami",
+    bulletinType: "earthquake_bulletin",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Local_M_2__recent.pdf",
+    rawText: recentQuakeRaw,
+  });
+  assert.equal(quakeIngest.status, "ingested");
+  assert.equal(quakeIngest.alerts_inserted, 1);
+
+  const quakeAlerts = await store.queryFilteredAlerts({ hazard: "earthquake", include_expired: false });
+  assert.equal(quakeAlerts.length, 1);
+  assert.equal(quakeAlerts[0].ds_name, "Nuwara Eliya");
+  assert.equal(quakeAlerts[0].verification_status, "verified");
+
+  const quakeDocs = await store.getDocuments({ source_system: "meteo_tsunami", include_expired: true });
+  assert.equal(quakeDocs.length, 1);
+  const diffHours =
+    (Date.parse(quakeDocs[0].expires_at!.replace(" ", "T") + "Z") -
+      Date.parse(quakeDocs[0].issued_at.replace(" ", "T") + "Z")) /
+    3600_000;
+  assert.equal(Math.round(diffHours), 6, "Earthquake bulletin defaults to 6h TTL when no expiry given");
+
+  // Ingesting a "NO TSUNAMI THREAT" bulletin on meteo_tsunami must NOT supersede the active earthquake
+  const noTsunamiRaw = [
+    "DEPARTMENT OF METEOROLOGY TSUNAMI EARLY WARNING",
+    `Date and time issued: ${new Date().toISOString().slice(0, 10)} 15:00`,
+    "Magnitude 6.2",
+    "NO TSUNAMI THREAT TO SRI LANKA. Coastal areas are declared safe.",
+    "COLOR : White",
+  ].join("\n");
+  const tsunamiIngest = await ingestReport(store, {
+    sourceSystem: "meteo_tsunami",
+    bulletinType: "tsunami_advisory",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/No_Tsunami.pdf",
+    rawText: noTsunamiRaw,
+  });
+  assert.equal(tsunamiIngest.status, "ingested");
+
+  const activeQuakesAfterTsunami = await store.queryFilteredAlerts({
+    hazard: "earthquake",
+    include_expired: false,
+  });
+  assert.equal(
+    activeQuakesAfterTsunami.length,
+    1,
+    "NO TSUNAMI THREAT bulletin must not supersede active earthquake alerts"
+  );
+
+  // 5. Side-by-side 2-column GSMB pipe-table + footer trimming -> verbatim verified snippets without office boilerplate
+  const pipeTableQuakeRaw = [
+    "Geological Survey and Mines Bureau - Seismic Data Analysis",
+    "[STRUCTURED TABLES]",
+    "Parameters | 1st Event | 2nd Event",
+    "Location | around 20km from Badulla | Buttala-Wellawaya Area",
+    `Origin Time | ${utcNowMinus1h}:00 (UTC) | ${utcNowMinus1h}:05 (UTC)`,
+    "Magnitude | 2.4 M | 3.1 M",
+    "Depth (km) | 10km | 7km",
+    "Latitude | 6.99°N | 6.71°N",
+    "Longitude | 80.82°E | 81.07°E",
+    "Geological Survey and Mines Bureau, No 569, Epitamulla Road, Pitakotte. Tel: 011-2887773",
+  ].join("\n");
+
+  const pipeParsed = parseGsmbEarthquakeBulletin(pipeTableQuakeRaw, allPlaces);
+  assert.ok(pipeParsed);
+  assert.equal(pipeParsed!.alerts.length, 2);
+  assert.equal(pipeParsed!.alerts[0].source_snippet.includes("011-2887773"), false);
+  assert.equal(pipeParsed!.alerts[1].source_snippet.includes("011-2887773"), false);
+
+  const pipeIngest = await ingestReport(store, {
+    sourceSystem: "meteo_tsunami",
+    bulletinType: "earthquake_bulletin",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Local_Pipe_Table.pdf",
+    rawText: pipeTableQuakeRaw,
+  });
+  assert.equal(pipeIngest.status, "ingested");
+  assert.equal(pipeIngest.alerts_inserted, 2);
+  const pipeAlerts = await store.queryFilteredAlerts({ hazard: "earthquake", include_expired: false });
+  assert.equal(pipeAlerts.length, 2);
+  assert.deepEqual(
+    pipeAlerts.map((a) => a.ds_name).sort(),
+    ["Haldummulla", "Nuwara Eliya"]
+  );
+  for (const a of pipeAlerts) {
+    assert.equal(a.verification_status, "verified");
+  }
+});
+
 
 
 

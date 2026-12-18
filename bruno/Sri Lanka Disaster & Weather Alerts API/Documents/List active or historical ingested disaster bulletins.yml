@@ -95,6 +95,11 @@ http:
       description: Filter by bulletin classification.
       disabled: true
     - name: bulletin_type
+      value: earthquake_bulletin
+      type: query
+      description: Filter by bulletin classification.
+      disabled: true
+    - name: bulletin_type
       value: advisory
       type: query
       description: Filter by bulletin classification.
@@ -233,6 +238,11 @@ examples:
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
           type: query
           description: Filter by bulletin classification.
           disabled: true
@@ -392,6 +402,11 @@ examples:
           description: Filter by bulletin classification.
           disabled: true
         - name: bulletin_type
+          value: earthquake_bulletin
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
           value: advisory
           type: query
           description: Filter by bulletin classification.
@@ -516,6 +531,11 @@ examples:
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
           type: query
           description: Filter by bulletin classification.
           disabled: true
@@ -650,6 +670,11 @@ examples:
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification.
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
           type: query
           description: Filter by bulletin classification.
           disabled: true

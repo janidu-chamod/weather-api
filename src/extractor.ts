@@ -14,6 +14,7 @@ import {
   canonicalizeSlSpelling,
   CANONICAL_DISTRICTS,
   CANONICAL_PROVINCES,
+  distanceToGeometry,
   DS_CAPITAL_ALIASES,
   DS_ONLY_ALIASES,
   expandMarineZoneTargets,
@@ -26,6 +27,7 @@ import {
   normalizeName,
   parseReportTimestamp,
   PLACE_ALIASES,
+  pointInGeometry,
   resolvePlacesByName,
   RIVER_BASIN_ALIASES,
   sanitizeLocalizedHeadline,
@@ -45,7 +47,9 @@ import {
   type ActiveAlertSnapshotEntry,
 } from "./store.js";
 import {
+  extractAllLatLonsFromText,
   parseFloodWithdrawalBulletin,
+  parseGsmbEarthquakeBulletin,
   parseNoTsunamiBulletin,
   parseSubBasinFloodNotice,
   parseWaterLevelReport,
@@ -340,7 +344,23 @@ export function enforceFeedSeverity(
     return item.severity;
   }
 
-  if (sourceSystem === "meteo_tsunami" || bulletinType === "tsunami_advisory") {
+  if (
+    sourceSystem === "meteo_tsunami" ||
+    bulletinType === "tsunami_advisory" ||
+    bulletinType === "earthquake_bulletin"
+  ) {
+    if (bulletinType === "earthquake_bulletin" || item.hazard === "earthquake") {
+      const magText = `${item.native_level || ""} ${item.reason || ""}`;
+      const magMatch =
+        magText.match(/\bM\s*(\d+(?:\.\d+)?)\b/i) ||
+        magText.match(/\bMagnitude\s+(?:Around\s+)?(\d+(?:\.\d+)?)\b/i);
+      if (magMatch) {
+        const mag = Number.parseFloat(magMatch[1]);
+        if (Number.isFinite(mag)) {
+          return mag >= 5.0 ? "high" : "low";
+        }
+      }
+    }
     if (/\bred\b/.test(level) || level.includes("warning")) return "high";
     if (/\bamber\b/.test(level) || /\byellow\b/.test(level) || level.includes("watch") || level.includes("advisory")) {
       return "low";
@@ -411,7 +431,7 @@ const GEMINI_RESPONSE_SCHEMA: Schema = {
       type: Type.STRING,
       nullable: true,
       description:
-        "One of: sitrep, drought_sitrep, landslide_ew, general_forecast, heavy_rain_advisory, thunderstorm_advisory, marine_advisory, water_level_report, river_flood_warning, river_flood_withdrawal, tsunami_advisory, advisory.",
+        "One of: sitrep, drought_sitrep, landslide_ew, general_forecast, heavy_rain_advisory, thunderstorm_advisory, marine_advisory, water_level_report, river_flood_warning, river_flood_withdrawal, tsunami_advisory, earthquake_bulletin, advisory.",
     },
     report_category: {
       type: Type.STRING,
@@ -455,6 +475,7 @@ const GEMINI_RESPONSE_SCHEMA: Schema = {
               "lightning",
               "heat",
               "tsunami",
+              "earthquake",
               "general_disaster",
             ],
           },
@@ -1151,6 +1172,20 @@ export function verifySnippet(
     const { item, place } = context;
     const normSnip = normalizeName(snippet);
     let locationMatched = snippetMatchesLocation(cleanSnip, normSnip, item, place);
+    let skipContradictoryDistrict = false;
+    if (item.hazard === "earthquake" && place) {
+      const coordPairs = extractAllLatLonsFromText(cleanSnip);
+      const matchedByCoord = coordPairs.some(
+        (coords) =>
+          pointInGeometry(coords.lon, coords.lat, place.geometry) ||
+          (place.admin_level === "ds_division" &&
+            distanceToGeometry(coords.lon, coords.lat, place.geometry) <= 0.05)
+      );
+      if (matchedByCoord) {
+        locationMatched = true;
+        skipContradictoryDistrict = true;
+      }
+    }
     if (!locationMatched && verbatimIdx !== -1 && ANAPHORIC_AREA_RE.test(cleanSnip)) {
       // Allow verbatim back-reference snippets (e.g. "Heavy falls above 100 mm are likely at some places in these areas.")
       // ONLY when the named place literally appears in the immediately preceding sentence on the same PDF page.
@@ -1167,7 +1202,7 @@ export function verifySnippet(
     if (!locationMatched) {
       return "unverified_snippet";
     }
-    if (hasContradictoryDistrict(cleanSnip, place)) {
+    if (!skipContradictoryDistrict && hasContradictoryDistrict(cleanSnip, place)) {
       return "unverified_snippet";
     }
     if (hasContradictoryNativeLevel(cleanSnip, item.native_level)) {
@@ -1271,6 +1306,7 @@ const BULLETIN_FALLBACK_LABELS: Record<string, string> = {
   river_flood_warning: "River flood warning",
   river_flood_withdrawal: "River flood warning withdrawal",
   tsunami_advisory: "Tsunami advisory",
+  earthquake_bulletin: "Earthquake bulletin",
   advisory: "Disaster advisory",
 };
 
@@ -1439,10 +1475,10 @@ async function getOpenrouterCandidateModels(): Promise<string[]> {
 function buildOpenAiCompatibleJsonSystemPrompt(baseInstruction: string): string {
   return `${baseInstruction}\n\nReturn ONLY a single valid JSON object (no markdown fences, no commentary) with keys:
 - issued_at (string), expires_at (string|null)
-- bulletin_type: one of "sitrep" | "drought_sitrep" | "landslide_ew" | "general_forecast" | "heavy_rain_advisory" | "thunderstorm_advisory" | "marine_advisory" | "water_level_report" | "river_flood_warning" | "river_flood_withdrawal" | "tsunami_advisory" | "advisory"
+- bulletin_type: one of "sitrep" | "drought_sitrep" | "landslide_ew" | "general_forecast" | "heavy_rain_advisory" | "thunderstorm_advisory" | "marine_advisory" | "water_level_report" | "river_flood_warning" | "river_flood_withdrawal" | "tsunami_advisory" | "earthquake_bulletin" | "advisory"
 - report_category: one of "early_warning" | "situation_report" | "routine_forecast" | null
 - headline_summary (string, concise English), headline_summary_si (string|null, clean Unicode Sinhala translation), headline_summary_ta (string|null, clean Unicode Tamil translation)
-- alerts: array of {location_name, parent_district, admin_level ("province"|"district"|"ds_division"|"marine_zone"|"river_basin"), hazard ("flood"|"landslide"|"heavy_rain"|"strong_wind"|"lightning"|"heat"|"tsunami"|"general_disaster"), severity ("high"|"low"), native_level, reason, source_snippet, affected_families, affected_persons, deaths, injured, missing, houses_fully_damaged, houses_partially_damaged, safety_centers, rainfall_mm, water_level_m}.`;
+- alerts: array of {location_name, parent_district, admin_level ("province"|"district"|"ds_division"|"marine_zone"|"river_basin"), hazard ("flood"|"landslide"|"heavy_rain"|"strong_wind"|"lightning"|"heat"|"tsunami"|"earthquake"|"general_disaster"), severity ("high"|"low"), native_level, reason, source_snippet, affected_families, affected_persons, deaths, injured, missing, houses_fully_damaged, houses_partially_damaged, safety_centers, rainfall_mm, water_level_m}.`;
 }
 
 export async function extractWithGroq(
@@ -1839,7 +1875,8 @@ export async function extractReportFromPdf(
   rawText: string,
   sourceSystem: string,
   bulletinType?: string | null,
-  sourceUrl = ""
+  sourceUrl = "",
+  allPlaces?: PlaceRecord[]
 ): Promise<ExtractedReport> {
   if (rawText.trim().length >= 50) {
     if (
@@ -1851,7 +1888,13 @@ export async function extractReportFromPdf(
       const deterministic = parseWaterLevelReport(rawText);
       if (deterministic) return deterministic;
     }
-    if (sourceSystem === "meteo_tsunami" || bulletinType === "tsunami_advisory") {
+    if (
+      sourceSystem === "meteo_tsunami" ||
+      bulletinType === "tsunami_advisory" ||
+      bulletinType === "earthquake_bulletin"
+    ) {
+      const earthquake = parseGsmbEarthquakeBulletin(rawText, allPlaces);
+      if (earthquake) return earthquake;
       const deterministic = parseNoTsunamiBulletin(rawText);
       if (deterministic) return deterministic;
     }
@@ -2111,7 +2154,8 @@ export async function ingestReport(
       rawText,
       sourceSystem,
       deterministicBulletinType,
-      sourceUrl ?? ""
+      sourceUrl ?? "",
+      store.allPlaces
     );
     reportNeedsHeadlineVerification = true;
   }

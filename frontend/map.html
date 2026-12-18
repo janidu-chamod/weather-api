@@ -82,7 +82,7 @@
   <section class="border-b border-white/[0.08] bg-[#0c0c0f]">
     <div class="mx-auto flex max-w-[1600px] flex-col gap-2 px-4 py-2.5 sm:px-6 xl:flex-row xl:items-center xl:justify-between">
       <!-- Inline Unboxed KPI Strip -->
-      <dl class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+      <dl class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums 2xl:gap-x-4">
         <div class="flex items-baseline gap-1.5">
           <dt class="text-zinc-500">Active</dt>
           <dd id="kpiTotalAlerts" class="font-mono text-sm font-semibold text-white">—</dd>
@@ -106,25 +106,26 @@
       </dl>
 
       <!-- Hazard Segmented Controls + Language & Options -->
-      <div class="flex min-w-0 flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:gap-1.5 xl:flex-nowrap">
+      <div class="flex min-w-0 flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:gap-1.5 2xl:flex-nowrap">
         <div
           id="hazardFilterGroup"
-          class="no-scrollbar flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#09090b] p-0.5 xl:shrink-0"
+          class="no-scrollbar flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#09090b] p-0.5"
           role="group"
           aria-label="Filter by hazard"
         >
-          <button type="button" data-hazard="" class="hazard-btn shrink-0 whitespace-nowrap rounded-md bg-white px-2 py-1 text-[11.5px] font-semibold text-[#09090b]">All</button>
-          <button type="button" data-hazard="landslide" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Landslide</button>
-          <button type="button" data-hazard="flood" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Flood</button>
-          <button type="button" data-hazard="heavy_rain" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Heavy Rain</button>
-          <button type="button" data-hazard="strong_wind" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Wind</button>
-          <button type="button" data-hazard="lightning" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Lightning</button>
-          <button type="button" data-hazard="heat" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Extreme Heat</button>
-          <button type="button" data-hazard="tsunami" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Tsunami</button>
-          <button type="button" data-hazard="general_disaster" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white">Disaster</button>
+          <button type="button" data-hazard="" class="hazard-btn shrink-0 whitespace-nowrap rounded-md bg-white px-1.5 py-1 text-[11.5px] font-semibold text-[#09090b] 2xl:px-2">All</button>
+          <button type="button" data-hazard="landslide" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Landslide</button>
+          <button type="button" data-hazard="flood" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Flood</button>
+          <button type="button" data-hazard="heavy_rain" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Heavy Rain</button>
+          <button type="button" data-hazard="strong_wind" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Wind</button>
+          <button type="button" data-hazard="lightning" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Lightning</button>
+          <button type="button" data-hazard="heat" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Extreme Heat</button>
+          <button type="button" data-hazard="tsunami" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Tsunami</button>
+          <button type="button" data-hazard="earthquake" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Earthquake</button>
+          <button type="button" data-hazard="general_disaster" class="hazard-btn shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11.5px] font-medium text-zinc-400 hover:text-white 2xl:px-2">Disaster</button>
         </div>
 
-        <div class="flex shrink-0 flex-wrap items-center gap-1 sm:gap-1.5 xl:flex-nowrap">
+        <div class="flex shrink-0 flex-wrap items-center gap-1 2xl:flex-nowrap 2xl:gap-1.5">
           <select
             id="severityFilter"
             aria-label="Filter by severity"

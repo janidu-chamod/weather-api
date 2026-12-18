@@ -25,8 +25,8 @@ const FEED_CATALOG = [
   },
   {
     key: "meteo_tsunami",
-    name: "Tsunami Early Warning",
-    desc: "Indian Ocean seismic and coastal tsunami bulletins issued via DMC and Meteorology.",
+    name: "Tsunami & Earthquake",
+    desc: "Coastal tsunami advisories and GSMB inland earthquake / tremor bulletins issued via DMC and Meteorology.",
   },
   {
     key: "irrigation_hydrology",

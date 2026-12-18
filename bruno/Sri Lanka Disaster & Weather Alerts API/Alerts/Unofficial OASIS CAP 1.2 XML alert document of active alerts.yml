@@ -45,6 +45,11 @@ http:
       description: Filter by hazard category.
       disabled: true
     - name: hazard
+      value: earthquake
+      type: query
+      description: Filter by hazard category.
+      disabled: true
+    - name: hazard
       value: general_disaster
       type: query
       description: Filter by hazard category.
@@ -141,6 +146,11 @@ http:
       disabled: true
     - name: bulletin_type
       value: tsunami_advisory
+      type: query
+      description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+      disabled: true
+    - name: bulletin_type
+      value: earthquake_bulletin
       type: query
       description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
       disabled: true
@@ -267,6 +277,11 @@ examples:
           description: Filter by hazard category.
           disabled: true
         - name: hazard
+          value: earthquake
+          type: query
+          description: Filter by hazard category.
+          disabled: true
+        - name: hazard
           value: general_disaster
           type: query
           description: Filter by hazard category.
@@ -363,6 +378,11 @@ examples:
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
           type: query
           description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
           disabled: true
@@ -473,6 +493,11 @@ examples:
           description: Filter by hazard category.
           disabled: true
         - name: hazard
+          value: earthquake
+          type: query
+          description: Filter by hazard category.
+          disabled: true
+        - name: hazard
           value: general_disaster
           type: query
           description: Filter by hazard category.
@@ -569,6 +594,11 @@ examples:
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
           type: query
           description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
           disabled: true
@@ -682,6 +712,11 @@ examples:
           description: Filter by hazard category.
           disabled: true
         - name: hazard
+          value: earthquake
+          type: query
+          description: Filter by hazard category.
+          disabled: true
+        - name: hazard
           value: general_disaster
           type: query
           description: Filter by hazard category.
@@ -782,6 +817,11 @@ examples:
           description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
           disabled: true
         - name: bulletin_type
+          value: earthquake_bulletin
+          type: query
+          description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
+          disabled: true
+        - name: bulletin_type
           value: advisory
           type: query
           description: Filter by bulletin classification (`sitrep` and `drought_sitrep` are independent cumulative DMC Situation Report families).
@@ -851,4 +891,4 @@ examples:
           }
 
 docs: >-
-  Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per matching alert (live early warnings ordered first), marked `<status>Draft</status>` with an unofficial extraction `<note>` and `<parameter>` metadata including `alert_kind` (`early_warning` | `situation_report`), `bulletin_type` (including `sitrep` / `drought_sitrep`), `hazard`, `admin_level`, optional `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction=true`. `<language>`, `<event>`, and headline labels are localized via `lang`; `<area>` carries `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when geometry is available. Supports the same filters as `/v1/alerts/geojson`: pass `include_sitrep=false` for strictly live early warnings, or `bulletin_type=sitrep` / `bulletin_type=drought_sitrep` to isolate one cumulative DMC Situation Report family.
+  Returns an OASIS Common Alerting Protocol 1.2 (`urn:oasis:names:tc:emergency:cap:1.2`) XML `<alert>` document containing one `<info>` block per matching alert (live early warnings ordered first), marked `<status>Draft</status>` with an unofficial extraction `<note>`, `<category>` (`Met` for weather/flood alerts, `Geo` for landslide, tsunami, and earthquake alerts), `<certainty>` (`Observed` for cumulative SitReps and recorded `earthquake_bulletin` tremors, `Likely` for other live warnings), and `<parameter>` metadata including `alert_kind` (`early_warning` | `situation_report`), `bulletin_type` (including `sitrep` / `drought_sitrep` / `earthquake_bulletin`), `hazard`, `admin_level`, optional `native_level`, `verification_status`, per-alert metrics, and `unofficial_extraction=true`. `<language>`, `<event>`, and headline labels are localized via `lang`; `<area>` carries `<areaDesc>` plus WGS84 `<polygon>` shapes in CAP `latitude,longitude` order when geometry is available. Supports the same filters as `/v1/alerts/geojson`: pass `include_sitrep=false` for strictly live early warnings, or `bulletin_type=sitrep` / `bulletin_type=drought_sitrep` to isolate one cumulative DMC Situation Report family.

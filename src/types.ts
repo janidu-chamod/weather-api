@@ -47,6 +47,17 @@ export const HazardSchema = z.preprocess((v) => {
   if (norm === "strong_winds" || norm === "high_wind" || norm === "high_winds") return "strong_wind";
   if (norm === "thunderstorm" || norm === "thunderstorms") return "lightning";
   if (norm === "heavy_rainfall") return "heavy_rain";
+  if (
+    norm === "earthquakes" ||
+    norm === "earth_quake" ||
+    norm === "earth_tremor" ||
+    norm === "earth_tremors" ||
+    norm === "tremor" ||
+    norm === "tremors" ||
+    norm === "seismic"
+  ) {
+    return "earthquake";
+  }
   return norm;
 }, z.enum([
   "flood",
@@ -56,6 +67,7 @@ export const HazardSchema = z.preprocess((v) => {
   "lightning",
   "heat",
   "tsunami",
+  "earthquake",
   "general_disaster",
 ]));
 export const SeveritySchema = z.preprocess(

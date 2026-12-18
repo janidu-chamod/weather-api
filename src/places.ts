@@ -807,6 +807,7 @@ export const BULLETIN_TYPES = [
   "river_flood_warning",
   "river_flood_withdrawal",
   "tsunami_advisory",
+  "earthquake_bulletin",
   "advisory",
 ] as const;
 
@@ -819,6 +820,7 @@ export const HAZARD_LABELS: Record<Lang, Record<string, string>> = {
     lightning: "Severe Lightning",
     heat: "Extreme Heat",
     tsunami: "Tsunami",
+    earthquake: "Earthquake",
     general_disaster: "Disaster Alert",
   },
   si: {
@@ -829,6 +831,7 @@ export const HAZARD_LABELS: Record<Lang, Record<string, string>> = {
     lightning: "ප්‍රබල අකුණු",
     heat: "අධික උෂ්ණත්වය",
     tsunami: "සුනාමි",
+    earthquake: "භූමිකම්පා",
     general_disaster: "ආපදා නිවේදනය",
   },
   ta: {
@@ -839,6 +842,7 @@ export const HAZARD_LABELS: Record<Lang, Record<string, string>> = {
     lightning: "கடும் மின்னல்",
     heat: "அதிக வெப்பம்",
     tsunami: "சுனாமி",
+    earthquake: "நிலநடுக்கம்",
     general_disaster: "பேரிடர் எச்சரிக்கை",
   },
 };
@@ -1165,12 +1169,59 @@ export function extractIssuedFromText(rawText: string): string | null {
     const parsed = parseReportTimestamp(nbroNextLineMatch[1]);
     if (parsed) return parsed;
   }
+  const gsmUtcMatches = [
+    ...rawText.matchAll(
+      /Origin\s+Time(?:\s*\|\s*|\s*[:-]?\s*)(\d{4}[-./]\d{1,2}[-./]\d{1,2})\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?)\s*\(?UTC\)?/gi
+    ),
+  ];
+  if (gsmUtcMatches.length > 0) {
+    let latestUtc: string | null = null;
+    for (const m of gsmUtcMatches) {
+      const dateIso = m[1].replace(/[./]/g, "-");
+      const timeIso = m[2].replace(/\./g, ":");
+      const parsed = toUtcTimestamp(`${dateIso}T${timeIso}Z`);
+      if (parsed && (!latestUtc || parsed > latestUtc)) {
+        latestUtc = parsed;
+      }
+    }
+    if (latestUtc) return latestUtc;
+  }
   const plainIsoDateMatch = rawText.match(/\bDate\s+(\d{4}[./-]\d{1,2}[./-]\d{1,2})\b/);
   if (plainIsoDateMatch) {
     const parsed = parseReportTimestamp(plainIsoDateMatch[1]);
     if (parsed) return parsed;
   }
   return tableIssued;
+}
+
+export function detectEarthquakeBulletin(
+  sourceUrl: string | null = null,
+  headline = "",
+  rawText = ""
+): boolean {
+  const meta = `${sourceUrl || ""} ${headline}`.toLowerCase().replace(/[_-]+/g, " ");
+  const body = rawText.toLowerCase();
+  if (
+    body.includes("no tsunami threat") ||
+    /\btsunami\s+(?:warning|watch|alert)\b/i.test(body) ||
+    body.includes("declared safe") ||
+    body.includes("indian ocean") ||
+    /colou?r\s*[:–—-]+\s*(?:white|red|amber)/i.test(rawText)
+  ) {
+    return false;
+  }
+  if (rawText.trim()) {
+    return (
+      body.includes("geological survey and mines bureau") ||
+      body.includes("seismic monitoring center") ||
+      body.includes("seismic data analysis") ||
+      body.includes("seismo@gsmb.gov.lk") ||
+      /\bgsmb\b/.test(body) ||
+      (body.includes("earth tremor") && !body.includes("tsunami"))
+    );
+  }
+  if (/\bno\s+threat\b|tsunami|\btb\b/.test(meta)) return false;
+  return /\b(?:earth\s*quake|earthquake|earth\s*tremor|tremor|seismic|gsmb|local\s+m\s*\d)\b/i.test(meta);
 }
 
 export function detectRiverFloodBulletinInHydrology(
@@ -1216,7 +1267,11 @@ export function inferBulletinType(
   if (sourceSystem === "irrigation_hydrology") {
     return detectRiverFloodBulletinInHydrology(sourceUrl, headline, rawText) ?? "water_level_report";
   }
-  if (sourceSystem === "meteo_tsunami") return "tsunami_advisory";
+  if (sourceSystem === "meteo_tsunami") {
+    return detectEarthquakeBulletin(sourceUrl, headline, rawText)
+      ? "earthquake_bulletin"
+      : "tsunami_advisory";
+  }
   if (sourceSystem === "irrigation_flood") {
     const h = `${sourceUrl || ""} ${headline} ${rawText.slice(0, 2000)}`.toLowerCase();
     return h.includes("withdraw") ? "river_flood_withdrawal" : "river_flood_warning";

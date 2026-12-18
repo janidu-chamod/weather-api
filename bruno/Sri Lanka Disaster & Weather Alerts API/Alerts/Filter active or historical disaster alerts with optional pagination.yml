@@ -45,6 +45,11 @@ http:
       description: Filter by hazard category.
       disabled: true
     - name: hazard
+      value: earthquake
+      type: query
+      description: Filter by hazard category.
+      disabled: true
+    - name: hazard
       value: general_disaster
       type: query
       description: Filter by hazard category.
@@ -92,62 +97,67 @@ http:
     - name: bulletin_type
       value: sitrep
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: drought_sitrep
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: landslide_ew
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: general_forecast
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: heavy_rain_advisory
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: thunderstorm_advisory
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: marine_advisory
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: water_level_report
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: river_flood_warning
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: river_flood_withdrawal
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: tsunami_advisory
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
+      disabled: true
+    - name: bulletin_type
+      value: earthquake_bulletin
+      type: query
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: bulletin_type
       value: advisory
       type: query
-      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+      description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
       disabled: true
     - name: admin_level
       value: province
@@ -304,6 +314,11 @@ examples:
           description: Filter by hazard category.
           disabled: true
         - name: hazard
+          value: earthquake
+          type: query
+          description: Filter by hazard category.
+          disabled: true
+        - name: hazard
           value: general_disaster
           type: query
           description: Filter by hazard category.
@@ -351,62 +366,67 @@ examples:
         - name: bulletin_type
           value: sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: drought_sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: landslide_ew
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: general_forecast
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: heavy_rain_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: thunderstorm_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: marine_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: water_level_report
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_warning
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_withdrawal
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: admin_level
           value: province
@@ -615,6 +635,11 @@ examples:
           description: Filter by hazard category.
           disabled: true
         - name: hazard
+          value: earthquake
+          type: query
+          description: Filter by hazard category.
+          disabled: true
+        - name: hazard
           value: general_disaster
           type: query
           description: Filter by hazard category.
@@ -662,62 +687,67 @@ examples:
         - name: bulletin_type
           value: sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: drought_sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: landslide_ew
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: general_forecast
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: heavy_rain_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: thunderstorm_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: marine_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: water_level_report
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_warning
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_withdrawal
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: admin_level
           value: province
@@ -856,6 +886,11 @@ examples:
           description: Filter by hazard category.
           disabled: true
         - name: hazard
+          value: earthquake
+          type: query
+          description: Filter by hazard category.
+          disabled: true
+        - name: hazard
           value: general_disaster
           type: query
           description: Filter by hazard category.
@@ -903,62 +938,67 @@ examples:
         - name: bulletin_type
           value: sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: drought_sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: landslide_ew
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: general_forecast
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: heavy_rain_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: thunderstorm_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: marine_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: water_level_report
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_warning
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_withdrawal
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: admin_level
           value: province
@@ -1059,7 +1099,7 @@ examples:
         type: json
         data: |-
           {
-            "detail": "Invalid 'hazard' value 'cyclone'. Allowed values: flood, landslide, heavy_rain, strong_wind, lightning, heat, tsunami, general_disaster."
+            "detail": "Invalid 'hazard' value 'cyclone'. Allowed values: flood, landslide, heavy_rain, strong_wind, lightning, heat, tsunami, earthquake, general_disaster."
           }
   - name: 500 Response
     description: Unexpected server or database error.
@@ -1099,6 +1139,11 @@ examples:
           disabled: true
         - name: hazard
           value: tsunami
+          type: query
+          description: Filter by hazard category.
+          disabled: true
+        - name: hazard
+          value: earthquake
           type: query
           description: Filter by hazard category.
           disabled: true
@@ -1150,62 +1195,67 @@ examples:
         - name: bulletin_type
           value: sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: drought_sitrep
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: landslide_ew
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: general_forecast
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: heavy_rain_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: thunderstorm_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: marine_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: water_level_report
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_warning
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: river_flood_withdrawal
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: tsunami_advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
+          disabled: true
+        - name: bulletin_type
+          value: earthquake_bulletin
+          type: query
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: bulletin_type
           value: advisory
           type: query
-          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`).
+          description: Filter by bulletin classification (e.g. `river_flood_warning`, `water_level_report`, `landslide_ew`, `marine_advisory`, `tsunami_advisory`, `earthquake_bulletin`).
           disabled: true
         - name: admin_level
           value: province
