@@ -166,19 +166,34 @@ function highlightJson(obj) {
     raw.length > 28000
       ? `${raw.slice(0, 28000)}\n\n// ... truncated — open raw JSON link above for full output`
       : raw;
-  return esc(clipped).replace(
-    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
-    (match) => {
-      if (match.startsWith('"')) {
-        return match.endsWith(":")
-          ? `<span class="hl-key">${match}</span>`
-          : `<span class="hl-str">${match}</span>`;
-      }
-      if (match === "true" || match === "false") return `<span class="hl-bool">${match}</span>`;
-      if (match === "null") return `<span class="hl-null">${match}</span>`;
-      return `<span class="hl-num">${match}</span>`;
+  const tokenRe =
+    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g;
+  let out = "";
+  let lastIdx = 0;
+  for (const match of clipped.matchAll(tokenRe)) {
+    const idx = match.index ?? 0;
+    if (idx > lastIdx) {
+      out += esc(clipped.slice(lastIdx, idx));
     }
-  );
+    const tok = match[0];
+    const safe = esc(tok);
+    if (tok.startsWith('"')) {
+      out += tok.endsWith(":")
+        ? `<span class="hl-key">${safe}</span>`
+        : `<span class="hl-str">${safe}</span>`;
+    } else if (tok === "true" || tok === "false") {
+      out += `<span class="hl-bool">${safe}</span>`;
+    } else if (tok === "null") {
+      out += `<span class="hl-null">${safe}</span>`;
+    } else {
+      out += `<span class="hl-num">${safe}</span>`;
+    }
+    lastIdx = idx + tok.length;
+  }
+  if (lastIdx < clipped.length) {
+    out += esc(clipped.slice(lastIdx));
+  }
+  return out;
 }
 
 function setApiInspector(path, payload) {

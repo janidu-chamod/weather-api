@@ -17,7 +17,7 @@ import {
   SUBBASIN_PARENT_BASINS,
 } from "./places.js";
 import { parseSitrepDistrictTotalSnippet } from "./sitrep.js";
-import { DisasterStore, extractAlertBasinSlugs, getAlertKind, toIsoSlst } from "./store.js";
+import { DisasterStore, extractAlertBasinSlugs, getAlertKind, parseUtcTimestampMs, toIsoSlst } from "./store.js";
 import {
   SourceSystemSchema,
   type Lang,
@@ -95,6 +95,11 @@ function parseLangStrict(raw: unknown): { value: Lang; error?: string } {
   return { value: res.value ?? "en" };
 }
 
+function alertIssuedMs(issuedAt: string): number {
+  const ms = parseUtcTimestampMs(issuedAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function parseOptionalIntRange(
   raw: unknown,
   paramName: string,
@@ -104,7 +109,10 @@ function parseOptionalIntRange(
   if (raw === undefined || raw === null || raw === "") {
     return { value: undefined };
   }
-  const str = typeof raw === "string" ? raw.trim() : String(raw);
+  if (typeof raw !== "string") {
+    return { error: `Query parameter '${paramName}' must be an integer between ${min} and ${max}.` };
+  }
+  const str = raw.trim();
   if (!/^-?\d+$/.test(str)) {
     return { error: `Query parameter '${paramName}' must be an integer between ${min} and ${max}.` };
   }
@@ -3373,14 +3381,6 @@ ${metadataParameters}
       ? allActiveAlerts
       : allActiveAlerts.filter((a) => getAlertKind(a.source_system, a.bulletin_type) === "early_warning");
 
-    const alertIssuedMs = (issuedAt: string): number => {
-      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(issuedAt)
-        ? `${issuedAt.replace(" ", "T")}Z`
-        : issuedAt;
-      const ms = Date.parse(normalized);
-      return Number.isFinite(ms) ? ms : 0;
-    };
-
     const sitrepDistrictRows = new Map<string, (typeof allActiveAlerts)[number]>();
     const droughtDistrictRows = new Map<string, (typeof allActiveAlerts)[number]>();
     const putNewestDistrictRow = (
@@ -3678,13 +3678,6 @@ ${metadataParameters}
 
     // Keep at most one row per district (from the newest matching report) so multiple
     // un-superseded reports (e.g. include_expired=true) never double-count cumulative totals.
-    const alertIssuedMs = (issuedAt: string): number => {
-      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(issuedAt)
-        ? `${issuedAt.replace(" ", "T")}Z`
-        : issuedAt;
-      const ms = Date.parse(normalized);
-      return Number.isFinite(ms) ? ms : 0;
-    };
     const sortedSitrepRows = [...rawRows].sort((a, b) => {
       const msDiff = alertIssuedMs(b.issued_at) - alertIssuedMs(a.issued_at);
       if (msDiff !== 0) return msDiff;

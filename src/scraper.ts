@@ -207,10 +207,18 @@ export function selectUnseenBatch(
   return selected;
 }
 
+const TOTAL_TIMEOUT_MS = Math.max(TIMEOUT_MS * 2, 30_000);
+
 export function assertAllowedDmcUrl(rawUrl: string): URL {
   const parsed = new URL(rawUrl, BASE_URL);
   if (parsed.protocol !== "https:") {
     throw new Error(`Disallowed protocol '${parsed.protocol}' for DMC feed URL; HTTPS is required.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Disallowed credentials in DMC feed URL.");
+  }
+  if (parsed.port && parsed.port !== "443") {
+    throw new Error(`Disallowed port '${parsed.port}' for DMC feed URL; standard HTTPS port 443 is required.`);
   }
   if (!ALLOWED_DMC_HOSTS.has(parsed.hostname.toLowerCase())) {
     throw new Error(`Disallowed host '${parsed.hostname}'; expected dmc.gov.lk.`);
@@ -233,8 +241,33 @@ function requestOnce(
   redirectsLeft: number
 ): Promise<HttpResponsePayload> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let req: http.ClientRequest | undefined;
+    const deadlineTimer = setTimeout(() => {
+      const err = new Error(`Request exceeded total deadline of ${TOTAL_TIMEOUT_MS}ms`);
+      if (req) {
+        req.destroy(err);
+      }
+      fail(err);
+    }, TOTAL_TIMEOUT_MS);
+    deadlineTimer.unref?.();
+
+    const succeed = (payload: HttpResponsePayload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      resolve(payload);
+    };
+
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      reject(err);
+    };
+
     const client = targetUrl.protocol === "https:" ? https : http;
-    const req = client.request(
+    req = client.request(
       targetUrl,
       {
         method: "GET",
@@ -247,27 +280,28 @@ function requestOnce(
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
+          clearTimeout(deadlineTimer);
           if (redirectsLeft <= 0) {
-            return reject(new Error("Too many redirects"));
+            return fail(new Error("Too many redirects"));
           }
           try {
             const nextUrl = assertAllowedDmcUrl(new URL(res.headers.location, targetUrl).toString());
-            requestOnce(nextUrl, verifyTls, redirectsLeft - 1).then(resolve, reject);
+            requestOnce(nextUrl, verifyTls, redirectsLeft - 1).then(succeed, fail);
           } catch (err) {
-            reject(err);
+            fail(err);
           }
           return;
         }
 
         if (status >= 400) {
           res.resume();
-          return reject(new FetchStatusError(status, targetUrl.toString()));
+          return fail(new FetchStatusError(status, targetUrl.toString()));
         }
 
         const contentLength = Number(res.headers["content-length"]);
         if (Number.isFinite(contentLength) && contentLength > MAX_PAYLOAD_BYTES) {
           res.resume();
-          return reject(new Error(`Payload exceeds ${MAX_PAYLOAD_BYTES} bytes limit`));
+          return fail(new Error(`Payload exceeds ${MAX_PAYLOAD_BYTES} bytes limit`));
         }
 
         const chunks: Buffer[] = [];
@@ -275,27 +309,27 @@ function requestOnce(
         res.on("data", (chunk: Buffer) => {
           totalBytes += chunk.length;
           if (totalBytes > MAX_PAYLOAD_BYTES) {
-            req.destroy(new Error(`Payload exceeds ${MAX_PAYLOAD_BYTES} bytes limit`));
+            req?.destroy(new Error(`Payload exceeds ${MAX_PAYLOAD_BYTES} bytes limit`));
             return;
           }
           chunks.push(chunk);
         });
         res.on("end", () => {
           const buffer = Buffer.concat(chunks);
-          resolve({
+          succeed({
             status,
             buffer,
             text: buffer.toString("utf-8"),
           });
         });
-        res.on("error", reject);
+        res.on("error", fail);
       }
     );
 
     req.on("timeout", () => {
-      req.destroy(new Error(`Request timeout after ${TIMEOUT_MS}ms`));
+      req?.destroy(new Error(`Request timeout after ${TIMEOUT_MS}ms`));
     });
-    req.on("error", reject);
+    req.on("error", fail);
     req.end();
   });
 }

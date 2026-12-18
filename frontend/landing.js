@@ -82,25 +82,34 @@ function formatBytes(bytes) {
 function highlightJson(obj) {
   const raw = JSON.stringify(obj, null, 2);
   const clipped = raw.length > 18000 ? `${raw.slice(0, 18000)}\n\n// ... truncated for preview — open raw response for full payload` : raw;
-  const escaped = escHtml(clipped);
-  return escaped.replace(
-    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
-    (match) => {
-      if (match.startsWith('"')) {
-        if (match.endsWith(":")) {
-          return `<span class="hl-key">${match}</span>`;
-        }
-        return `<span class="hl-str">${match}</span>`;
-      }
-      if (match === "true" || match === "false") {
-        return `<span class="hl-bool">${match}</span>`;
-      }
-      if (match === "null") {
-        return `<span class="hl-null">${match}</span>`;
-      }
-      return `<span class="hl-num">${match}</span>`;
+  const tokenRe =
+    /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g;
+  let out = "";
+  let lastIdx = 0;
+  for (const match of clipped.matchAll(tokenRe)) {
+    const idx = match.index ?? 0;
+    if (idx > lastIdx) {
+      out += escHtml(clipped.slice(lastIdx, idx));
     }
-  );
+    const tok = match[0];
+    const safe = escHtml(tok);
+    if (tok.startsWith('"')) {
+      out += tok.endsWith(":")
+        ? `<span class="hl-key">${safe}</span>`
+        : `<span class="hl-str">${safe}</span>`;
+    } else if (tok === "true" || tok === "false") {
+      out += `<span class="hl-bool">${safe}</span>`;
+    } else if (tok === "null") {
+      out += `<span class="hl-null">${safe}</span>`;
+    } else {
+      out += `<span class="hl-num">${safe}</span>`;
+    }
+    lastIdx = idx + tok.length;
+  }
+  if (lastIdx < clipped.length) {
+    out += escHtml(clipped.slice(lastIdx));
+  }
+  return out;
 }
 
 function highlightXml(xml) {

@@ -1220,7 +1220,7 @@ export function verifySnippet(
 }
 
 const MAX_HEADLINE_LENGTH = 400;
-const HEADLINE_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
+const HEADLINE_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 // URLs, HTML/XML tags, markdown links, executable schemes, and email addresses
 // have no legitimate place in a one-sentence disaster headline.
 const HEADLINE_UNSAFE_RE =

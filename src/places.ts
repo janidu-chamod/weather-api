@@ -1004,11 +1004,35 @@ function slLocalToUtcDate(
   minute = 0,
   second = 0
 ): Date | null {
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    !Number.isInteger(hour) ||
+    !Number.isInteger(minute) ||
+    !Number.isInteger(second) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
     return null;
   }
-  const ms = Date.UTC(year, month - 1, day, hour, minute, second);
-  return new Date(ms - SL_OFFSET_MINUTES * 60_000);
+  const probe = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return new Date(probe.getTime() - SL_OFFSET_MINUTES * 60_000);
 }
 
 function parseNaiveParts(raw: string): Date | null {

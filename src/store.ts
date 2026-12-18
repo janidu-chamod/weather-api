@@ -196,7 +196,7 @@ export function toIsoSlst(ts: string | number | Date | null | undefined): string
   return `${slst.toISOString().slice(0, 19)}+05:30`;
 }
 
-function parseUtcTimestampMs(ts: string): number {
+export function parseUtcTimestampMs(ts: string): number {
   const iso = toIsoUtc(ts);
   return iso ? Date.parse(iso) : NaN;
 }
@@ -862,25 +862,30 @@ export class DisasterStore {
     });
     await prev;
 
-    const tx = await this.client.transaction("write");
+    let tx: Transaction | undefined;
     try {
+      tx = await this.client.transaction("write");
       const result = await this.txStorage.run(tx, async () => await fn());
       await tx.commit();
       this.clearReadCache();
       await this.persistAtomic();
       return result;
     } catch (err) {
-      try {
-        await tx.rollback();
-      } catch {
-        // Ignore rollback failure if transaction was already closed
+      if (tx) {
+        try {
+          await tx.rollback();
+        } catch {
+          // Ignore rollback failure if transaction was already closed
+        }
       }
       throw err;
     } finally {
-      try {
-        tx.close();
-      } catch {
-        // Ignore already-closed tx
+      if (tx) {
+        try {
+          tx.close();
+        } catch {
+          // Ignore already-closed tx
+        }
       }
       release();
     }
