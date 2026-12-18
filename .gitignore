@@ -22,8 +22,9 @@ data/*.geojson
 !data/places.json
 !data/disaster-data.json
 
-# Private architecture notes (local only)
+# Private architecture and audit notes (local only)
 architecture/
+walkthrough.md
 
 # Tooling, logs & OS files
 .aistudio/
