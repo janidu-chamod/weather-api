@@ -173,10 +173,14 @@ Rules:
 2. For routine normal/calm sea area forecasts that state no warning or normal 25-35 kmph winds without any rough-sea, heavy-rain, squall, low-pressure, depression, cyclone, or fisherman caution, return alerts: [] with an accurate headline_summary.
 3. When a marine bulletin warns naval or fishing communities, multi-day boats, or specific sea areas:
    - Use admin_level='marine_zone' for warned sea stretches or deep-sea regions using canonical port spellings (${CANONICAL_COASTAL_MARINE_ZONES.map((z) => `'${z}'`).join(", ")}) or multi-sector ranges using those exact port spellings (e.g., 'Kankesanthurai to Galle via Mannar, Puttalam and Colombo' or 'Pottuvil to Trincomalee via Batticaloa'), and regional names (${CANONICAL_REGIONAL_MARINE_ZONES.map((z) => `'${z}'`).join(", ")}).
-   - Quote a verbatim source_snippet that explicitly names the warned sea area or stretch (e.g., the heading/sentence mentioning 'Bay of Bengal' or 'Puttalam to Hambantota').
+   - Quote a verbatim source_snippet that explicitly names the warned sea area or stretch (e.g., the heading/sentence mentioning 'Bay of Bengal', 'For the Bay of Bengal and Arabian Sea', or 'Puttalam to Hambantota').
+   - For graphical 3-day Fishermen bulletins showing a map and legend categories:
+     * Inspect the shaded map panels directly — ONLY emit sea areas ('Bay of Bengal', 'Arabian Sea') that actually show shaded warning/caution patterns on at least one day panel. Do NOT emit a sea area (such as 'Arabian Sea') solely because it appears in the title if its map region is blank/white/unshaded.
+     * Ignore any legend tier labeled 'No Warnings for this category' (or 'මෙම මට්ටමේ අනතුරු ඇඟවීම් නොමැත') — NEVER cite its wind range (such as 60-70 kmph) in headline_summary or alert reasons.
+     * Map the legend tiers as: Yellow / dotted (40-50 kmph, rough at times) -> severity='low', native_level='Yellow / 40-50 kmph'; Amber / cross-hatched (50-60 kmph, very rough at times, vigilant) -> severity='low', native_level='Amber / 50-60 kmph (Vigilant)'; Red (60-70 kmph, ONLY if actively shaded and NOT labeled 'No Warnings for this category') -> severity='high', native_level='Red / 60-70 kmph'.
    - Also emit affected land districts (admin_level='district') ONLY if the bulletin explicitly places specific land districts under warning.
    - Choose hazard='strong_wind' for wind/rough-sea/depression/cyclone/multi-day boat advisories, or 'heavy_rain' / 'tsunami' if that is the primary sea warning.
-   - Map severity='high' for Red / Rough to Very Rough seas / Deep Depression / Cyclone / Warning; severity='low' for Amber / Yellow / Advisory / Fairly Rough seas / Strong winds caution (50-60 kmph).
+   - Map severity='high' for Red / Deep Depression / Cyclone / Do-not-venture Warning (or 'very rough' warnings without Amber/Yellow); severity='low' for Amber / Yellow / Advisory / Vigilant / Fairly Rough seas / Strong winds caution (50-60 kmph).
 4. Read 'Issued at' and 'Valid Until' (or 'Valid till') for issued_at / expires_at.
 ${COMMON_OUTPUT_RULES}
 `.trim(),
@@ -244,12 +248,23 @@ export function resolveFeedProfile(
   if (
     lower.includes("lsa/") ||
     /multi[-\s]?day[\s_]+boats?/i.test(lower) ||
-    lower.includes("bay of bengal")
+    /\bfishermen\s+bulletin\b/i.test(lower) ||
+    /\bfor\s+the\s+bay\s+of\s+bengal\s+and\s+arabian\s+sea\b/i.test(lower)
   ) {
     return "meteo_marine";
   }
   if (lower.includes("general weather forecast") || lower.includes("weather forecast for main cities")) {
     return "meteo_general_forecast";
+  }
+  if (
+    /\b(?:advisory|warning)\s+for\s+heavy\s+rain\b/i.test(lower) ||
+    /\bsevere\s+lightning\b/i.test(lower) ||
+    /\bheat\s+index\b/i.test(lower)
+  ) {
+    return "meteo_warning";
+  }
+  if (lower.includes("bay of bengal")) {
+    return "meteo_marine";
   }
   return "meteo_warning";
 }

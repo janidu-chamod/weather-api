@@ -275,6 +275,58 @@ export function deriveGeneralForecastScopeKeys(
   return hasSea ? ["land", "marine"] : ["land"];
 }
 
+export const REGIONAL_MARINE_PCODES = new Set(["LK-SEA-BOB", "LK-SEA-ARB"]);
+
+export function isGraphicalMarineBulletin(
+  rawText: string,
+  sourceUrl = "",
+  bulletinType?: string | null
+): boolean {
+  const btype = (bulletinType || "").trim().toLowerCase();
+  if (btype && btype !== "marine_advisory" && btype !== "advisory") return false;
+  const lower = (rawText || "").toLowerCase();
+  const urlLower = (sourceUrl || "").toLowerCase();
+  const hasFishermenBulletin =
+    /\bfishermen\s+bulletin\b/.test(lower) ||
+    /fishermen[_-]?bulletin/.test(urlLower) ||
+    /\barea\s+under\s+fishermen\s+warning\b/.test(lower);
+  if (!hasFishermenBulletin) return false;
+  const hasMapLegendCues =
+    /\bfor\s+the\s+bay\s+of\s+bengal\s+and\s+arabian\s+sea\b/.test(lower) ||
+    /\bforecast\s+for\s+next\s+three\s+days\b/.test(lower) ||
+    /\bno\s+warnings?\s+for\s+this\s+category\b/.test(lower) ||
+    /\bthese\s+sea\s+areas\s+will\s+be\b/.test(lower);
+  return hasMapLegendCues || urlLower.includes("fishermen_bulletin");
+}
+
+export function deriveMarineAdvisoryScopeKeys(
+  stagedAlerts: Array<{ place: PlaceRecord }>,
+  rawText = "",
+  sourceUrl = ""
+): string[] {
+  if (stagedAlerts.length > 0) {
+    const scopes = new Set<string>();
+    for (const s of stagedAlerts) {
+      scopes.add(REGIONAL_MARINE_PCODES.has(s.place.p_code) ? "regional" : "coastal");
+    }
+    return [...scopes].sort();
+  }
+  const lower = (rawText || "").toLowerCase();
+  const urlLower = (sourceUrl || "").toLowerCase();
+  if (
+    isGraphicalMarineBulletin(rawText, sourceUrl, "marine_advisory") ||
+    /\/fa\d{6,}/i.test(urlLower) ||
+    (/\bbay\s+of\s+bengal\b/.test(lower) &&
+      /\barabian\s+sea\b/.test(lower) &&
+      !/\b(?:puttalam|colombo|galle|hambantota|pottuvil|batticaloa|trincomalee|kankesanthurai|mannar|sea\s+areas\s+around\s+the\s+island)\b/.test(
+        lower
+      ))
+  ) {
+    return ["regional"];
+  }
+  return ["coastal"];
+}
+
 export function isExplicitAllNilSitrep(rawText: string): boolean {
   const lower = (rawText || "").toLowerCase();
   const hasTableFooter =
@@ -1870,13 +1922,24 @@ export async function extractTextWithProviderChain(
   throw lastErr;
 }
 
+export interface PdfExtractionOverrides extends TextExtractionProviderOverrides {
+  geminiPdfVision?: (
+    pdfBytes: Uint8Array | Buffer,
+    sourceSystem: string,
+    feedProfile: string,
+    systemInstruction: string,
+    userPrompt: string
+  ) => Promise<ExtractedReport>;
+}
+
 export async function extractReportFromPdf(
   pdfBytes: Uint8Array | Buffer,
   rawText: string,
   sourceSystem: string,
   bulletinType?: string | null,
   sourceUrl = "",
-  allPlaces?: PlaceRecord[]
+  allPlaces?: PlaceRecord[],
+  overrides: PdfExtractionOverrides = {}
 ): Promise<ExtractedReport> {
   if (rawText.trim().length >= 50) {
     if (
@@ -1910,11 +1973,62 @@ export async function extractReportFromPdf(
     }
 
     const promptConfig = buildFeedPromptConfig(rawText, sourceSystem, bulletinType);
+    if (
+      pdfBytes &&
+      pdfBytes.length > 0 &&
+      isGraphicalMarineBulletin(rawText, sourceUrl, bulletinType)
+    ) {
+      const visionPrompt =
+        `${promptConfig.userPrompt}\n\n` +
+        "[CRITICAL VISUAL CHECK: This Fishermen bulletin contains a color/pattern-shaded 3-day map on Page 2. " +
+        "Inspect the PDF graphics directly alongside the legend text above. ONLY emit sea areas that actually show shaded " +
+        "warning/caution patterns on the map, NEVER emit blank/unshaded sea basins like Arabian Sea when white, and ignore " +
+        "any legend category labeled 'No Warnings for this category'.]";
+      if (overrides.geminiPdfVision) {
+        return overrides.geminiPdfVision(
+          pdfBytes,
+          sourceSystem,
+          promptConfig.feedProfile,
+          promptConfig.systemInstruction,
+          visionPrompt
+        );
+      }
+      if (getGeminiApiKey()) {
+        console.info(`[extractor] Graphical Fishermen marine bulletin detected; routing PDF to Gemini vision`);
+        const ai = getGenAiClient();
+        const base64Pdf = Buffer.from(pdfBytes).toString("base64");
+        return generateGeminiJsonWithFallback(
+          ai,
+          {
+            parts: [
+              { text: visionPrompt },
+              { inlineData: { mimeType: "application/pdf", data: base64Pdf } },
+            ],
+          },
+          promptConfig.systemInstruction
+        );
+      }
+      console.warn(
+        "[extractor] Graphical Fishermen marine bulletin detected without GEMINI_API_KEY; falling back to text extraction."
+      );
+    }
+
     const llmOpts = {
       systemInstruction: promptConfig.systemInstruction,
       userPrompt: promptConfig.userPrompt,
     };
-    return extractTextWithProviderChain(promptConfig.preparedText, sourceSystem, llmOpts);
+    return extractTextWithProviderChain(promptConfig.preparedText, sourceSystem, llmOpts, overrides);
+  }
+
+  if (overrides.geminiPdfVision) {
+    const feedConfig = buildFeedPromptConfig("", sourceSystem, bulletinType);
+    return overrides.geminiPdfVision(
+      pdfBytes,
+      sourceSystem,
+      feedConfig.feedProfile,
+      feedConfig.systemInstruction,
+      `Extract disaster alert data from this scanned ${sourceSystem} (${feedConfig.feedProfile}) PDF document:`
+    );
   }
 
   if (!getGeminiApiKey()) {
@@ -2116,8 +2230,13 @@ export async function ingestReport(
     return { status: "skipped_non_english", document_id: 0 };
   }
 
-  const isScanned = Boolean(pdfBytes && pdfBytes.length > 0 && rawText.trim().length < 50);
-  const hashInput = isScanned
+  const useBinaryHash = Boolean(
+    pdfBytes &&
+      pdfBytes.length > 0 &&
+      (rawText.trim().length < 50 ||
+        isGraphicalMarineBulletin(rawText, sourceUrl ?? "", explicitType))
+  );
+  const hashInput = useBinaryHash
     ? Buffer.from(pdfBytes!)
     : Buffer.from(rawText || JSON.stringify(options.report ?? {}), "utf-8");
   const contentHash = crypto.createHash("sha256").update(hashInput).digest("hex");
@@ -2392,11 +2511,15 @@ export async function ingestReport(
     resolvedBulletinType === "river_flood_withdrawal";
   const isGeneralForecast =
     sourceSystem === "meteo_advisory" && resolvedBulletinType === "general_forecast";
+  const isMarineAdvisory =
+    sourceSystem === "meteo_advisory" && resolvedBulletinType === "marine_advisory";
   const scopeKeys = isRiverFloodBulletin
     ? deriveIrrigationFloodScopeKeys(stagedAlerts, rawText, sourceUrl, report.headline_summary)
     : isGeneralForecast
       ? deriveGeneralForecastScopeKeys(stagedAlerts, rawText)
-      : null;
+      : isMarineAdvisory
+        ? deriveMarineAdvisoryScopeKeys(stagedAlerts, rawText, sourceUrl ?? "")
+        : null;
   const isLandOnlyGeneralForecast =
     isGeneralForecast && Boolean(scopeKeys && !scopeKeys.includes("marine"));
   const scopeKeyStr = scopeKeys ? scopeKeys.join(",") : null;
@@ -2433,6 +2556,7 @@ export async function ingestReport(
     let targetGeneralDocIds: number[] = [];
     let carriedMarineAlerts: Awaited<ReturnType<DisasterStore["getAlertsForDocument"]>> = [];
     let effectiveScopeKeyStr = scopeKeyStr;
+    const usesCustomTargetDocs = isGeneralForecast || isMarineAdvisory;
 
     let latestActive: Awaited<ReturnType<DisasterStore["getLatestActiveDocument"]>>;
     if (isGeneralForecast) {
@@ -2468,6 +2592,68 @@ export async function ingestReport(
         latestActive = unsuperseded[0];
         targetGeneralDocIds = unsuperseded.map((d) => d.id);
       }
+    } else if (isMarineAdvisory) {
+      const unsuperseded = await store.getUnsupersededDocuments(
+        supersessionSources,
+        supersessionScope
+      );
+      const incomingScopeSet = new Set(scopeKeys ?? ["coastal"]);
+      const effectiveScopeSet = new Set(incomingScopeSet);
+      const targetDocs: typeof unsuperseded = [];
+      const carriedKeys = new Set<string>();
+
+      for (const existingDoc of unsuperseded) {
+        let docScopes: Set<string>;
+        let existingAlerts: Awaited<ReturnType<DisasterStore["getAlertsForDocument"]>> | null = null;
+        if (existingDoc.scope_key) {
+          docScopes = new Set(
+            existingDoc.scope_key
+              .split(",")
+              .map((k) => k.trim().toLowerCase())
+              .filter(Boolean)
+          );
+        } else {
+          existingAlerts = await store.getAlertsForDocument(existingDoc.id);
+          docScopes = new Set<string>();
+          for (const a of existingAlerts) {
+            docScopes.add(REGIONAL_MARINE_PCODES.has(a.ds_pcode || "") ? "regional" : "coastal");
+          }
+          if (docScopes.size === 0) {
+            const docSourceUrl = existingDoc.source_url || "";
+            const isRegionalUrl =
+              isGraphicalMarineBulletin("", docSourceUrl, "marine_advisory") ||
+              /\/fa\d{6,}/i.test(docSourceUrl);
+            docScopes.add(isRegionalUrl ? "regional" : "coastal");
+          }
+        }
+
+        const hasOverlap = [...docScopes].some((s) => incomingScopeSet.has(s));
+        if (!hasOverlap) {
+          continue;
+        }
+
+        targetDocs.push(existingDoc);
+        if (isDocActive(existingDoc, false, snapshotAsOfMs)) {
+          if (!existingAlerts) {
+            existingAlerts = await store.getAlertsForDocument(existingDoc.id);
+          }
+          for (const a of existingAlerts) {
+            const alertScope = REGIONAL_MARINE_PCODES.has(a.ds_pcode || "") ? "regional" : "coastal";
+            if (incomingScopeSet.has(alertScope)) continue;
+            const pCode = a.ds_pcode || a.district_pcode || a.province_pcode;
+            const key = `${pCode}::${a.hazard}`;
+            if (!carriedKeys.has(key)) {
+              carriedKeys.add(key);
+              carriedMarineAlerts.push(a);
+              effectiveScopeSet.add(alertScope);
+            }
+          }
+        }
+      }
+
+      effectiveScopeKeyStr = [...effectiveScopeSet].sort().join(",");
+      latestActive = targetDocs[0];
+      targetGeneralDocIds = targetDocs.map((d) => d.id);
     } else {
       // Chronological guard: never let an older delayed report supersede a newer active bulletin
       latestActive = await store.getLatestActiveDocument(
@@ -2512,7 +2698,7 @@ export async function ingestReport(
       };
     }
 
-    const previousAlerts = isGeneralForecast
+    const previousAlerts = usesCustomTargetDocs
       ? await store.snapshotAlertsForDocuments(targetGeneralDocIds, snapshotAsOfMs)
       : await store.snapshotActiveAlerts(
           supersessionSources,
@@ -2520,7 +2706,7 @@ export async function ingestReport(
           scopeKeys,
           snapshotAsOfMs
         );
-    if (isGeneralForecast) {
+    if (usesCustomTargetDocs) {
       await store.supersedeDocumentIds(targetGeneralDocIds);
     } else {
       await store.supersedeDocuments(supersessionSources, supersessionScope, scopeKeys);

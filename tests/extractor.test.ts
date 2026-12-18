@@ -10,6 +10,7 @@ import {
   buildFeedPromptConfig,
   deriveGeneralForecastScopeKeys,
   deriveIrrigationFloodScopeKeys,
+  deriveMarineAdvisoryScopeKeys,
   enforceFeedSeverity,
   extractReportFromPdf,
   extractTextWithProviderChain,
@@ -28,6 +29,7 @@ import {
   isGeminiModelUnavailableError,
   isGeminiOverloadedError,
   isGeminiQuotaError,
+  isGraphicalMarineBulletin,
   isRetryableLlmError,
   preparePromptText,
   pruneCache,
@@ -59,6 +61,7 @@ import {
   sanitizeLocalizedHeadline,
   toUtcTimestamp,
   validityPeriodFromText,
+  pointInGeometry,
 } from "../src/places.js";
 import { extractSitrepDistrictTotals, reconcileSitrepAlerts } from "../src/sitrep.js";
 import {
@@ -5470,6 +5473,284 @@ test("parseGsmbEarthquakeBulletin parses Badulla & Buttala GSMB PDFs with Option
     assert.equal(a.verification_status, "verified");
   }
 });
+
+test("graphical Fishermen bulletin vision routing, marine_advisory coastal vs regional scoping, Bay of Bengal polygon boundaries, and deep-sea coordinates", async () => {
+  const fishermenText = [
+    "Fishermen bulletin for strong winds and rough seas",
+    "Issued by Marine Forecasting Division, National Meteorological Centre",
+    "Issued at 03.00 p.m. on 18 December 2026",
+    "For the Bay of Bengal and Arabian Sea",
+    "Forecast for next three days",
+    "Wind speed will be (40-50) kmph gusting up to 60 kmph. These sea areas will be rough at times.",
+    "Wind speed will be (50-60) kmph gusting up to 70 kmph. These sea areas will be very rough at times. Naval and fishing communities are request to be vigilant.",
+    "No Warnings for this category.",
+  ].join("\n");
+
+  // 1. Graphical Fishermen bulletin detection + multimodal PDF vision routing
+  assert.equal(
+    isGraphicalMarineBulletin(
+      fishermenText,
+      "https://www.dmc.gov.lk/images/dmcreports/Fishermen_bulletin_18__1797588331.pdf",
+      "marine_advisory"
+    ),
+    true
+  );
+  assert.equal(
+    isGraphicalMarineBulletin(
+      "LSA/26/11/30/01-EN Sea areas off the coast extending from Colombo to Hambantota via Galle.",
+      "https://www.dmc.gov.lk/images/dmcreports/LSA_coastal.pdf",
+      "marine_advisory"
+    ),
+    false
+  );
+
+  let visionCalled = false;
+  let visionPromptSeen = "";
+  const visionExtracted = await extractReportFromPdf(
+    Buffer.from("%PDF-1.4 fake graphical pdf"),
+    fishermenText,
+    "meteo_advisory",
+    "marine_advisory",
+    "https://www.dmc.gov.lk/images/dmcreports/Fishermen_bulletin_18__1797588331.pdf",
+    undefined,
+    {
+      geminiPdfVision: async (_bytes, _source, feedProfile, sysInstr, userPrompt) => {
+        visionCalled = true;
+        visionPromptSeen = userPrompt;
+        assert.equal(feedProfile, "meteo_marine");
+        assert.match(sysInstr, /No Warnings for this category/);
+        return {
+          issued_at: "2026-12-18 15:00",
+          expires_at: null,
+          bulletin_type: "marine_advisory",
+          report_category: "early_warning",
+          headline_summary:
+            "Wind speeds of 50-60 kmph gusting to 70 kmph and rough seas are expected in the Bay of Bengal.",
+          headline_summary_si: null,
+          headline_summary_ta: null,
+          alerts: [
+            {
+              location_name: "Bay of Bengal",
+              parent_district: null,
+              admin_level: "marine_zone",
+              hazard: "strong_wind",
+              severity: "low",
+              native_level: "Amber / 50-60 kmph (Vigilant)",
+              reason: "These sea areas will be very rough at times; naval and fishing communities requested to be vigilant.",
+              source_snippet: "For the Bay of Bengal and Arabian Sea",
+              affected_families: null,
+              affected_persons: null,
+              deaths: null,
+              injured: null,
+              missing: null,
+              houses_fully_damaged: null,
+              houses_partially_damaged: null,
+              safety_centers: null,
+              rainfall_mm: null,
+              water_level_m: null,
+            },
+          ],
+        };
+      },
+    }
+  );
+  assert.equal(visionCalled, true, "Graphical Fishermen PDF must route through Gemini PDF vision");
+  assert.match(visionPromptSeen, /CRITICAL VISUAL CHECK/);
+  assert.equal(visionExtracted.alerts.length, 1);
+  assert.equal(visionExtracted.alerts[0].location_name, "Bay of Bengal");
+
+  // 2. resolveFeedProfile does not misroute land heavy-rain warnings mentioning Bay of Bengal
+  const landHeavyRainCfg = buildFeedPromptConfig(
+    "ADVISORY FOR HEAVY RAIN\nDue to a deep depression over the Bay of Bengal, heavy falls above 100mm are likely in Western province.",
+    "meteo_advisory",
+    null
+  );
+  assert.equal(landHeavyRainCfg.feedProfile, "meteo_warning");
+
+  // enforceFeedSeverity honors Amber vigilant tier even when reason mentions "very rough"
+  assert.equal(
+    enforceFeedSeverity("meteo_advisory", "marine_advisory", visionExtracted.alerts[0]),
+    "low"
+  );
+
+  // 3. Coastal vs regional marine_advisory bulletins never clobber each other
+  const allPlaces = [...makeSeedPlaces(), ...makeMarinePlaces()];
+  const store = await DisasterStore.create(
+    {
+      places: allPlaces,
+      documents: [],
+      alerts: [],
+      audit_rejected: [],
+      system_status: [],
+      alert_events: [],
+    },
+    null
+  );
+
+  const now = Date.now();
+  const utcAt = (offsetHours: number) => new Date(now + offsetHours * 3600_000).toISOString();
+
+  const coastal1 = await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "marine_advisory",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Coastal_Warning_1.pdf",
+    rawText:
+      "LSA/26/12/18/01-EN Sea areas off the coast extending from Colombo to Galle. Wind speed up to 65 kmph.",
+    report: {
+      issued_at: utcAt(-6),
+      expires_at: utcAt(18),
+      bulletin_type: "marine_advisory",
+      report_category: "early_warning",
+      headline_summary: "Strong winds warned off Colombo to Galle.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Colombo to Galle",
+          parent_district: null,
+          admin_level: "marine_zone",
+          hazard: "strong_wind",
+          severity: "high",
+          native_level: "Warning / Rough Seas",
+          reason: "Very rough seas and strong winds off Colombo to Galle.",
+          source_snippet: "Sea areas off the coast extending from Colombo to Galle",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(coastal1.status, "ingested");
+
+  const regional1 = await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "marine_advisory",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Fishermen_bulletin_18__1797588331.pdf",
+    rawText: fishermenText,
+    report: {
+      ...visionExtracted,
+      issued_at: utcAt(-4),
+      expires_at: utcAt(44),
+    },
+  });
+  assert.equal(regional1.status, "ingested");
+
+  const activeAfterBoth = await store.queryFilteredAlerts({
+    bulletin_type: "marine_advisory",
+    include_expired: false,
+  });
+  assert.equal(
+    activeAfterBoth.length,
+    2,
+    "Regional Fishermen bulletin must not supersede active coastal marine warning"
+  );
+  assert.ok(activeAfterBoth.some((a) => a.ds_pcode === "LK-SEA-CMB-GAL"));
+  assert.ok(activeAfterBoth.some((a) => a.ds_pcode === "LK-SEA-BOB"));
+
+  // Subsequent coastal update supersedes ONLY coastal1, preserving regional1 (Bay of Bengal)
+  const coastal2 = await ingestReport(store, {
+    sourceSystem: "meteo_advisory",
+    bulletinType: "marine_advisory",
+    sourceUrl: "https://www.dmc.gov.lk/images/dmcreports/Coastal_Warning_2.pdf",
+    rawText:
+      "LSA/26/12/18/02-EN Sea areas off the coast extending from Galle to Hambantota. Wind speed up to 60 kmph.",
+    report: {
+      issued_at: utcAt(-2),
+      expires_at: utcAt(22),
+      bulletin_type: "marine_advisory",
+      report_category: "early_warning",
+      headline_summary: "Strong winds warned off Galle to Hambantota.",
+      headline_summary_si: null,
+      headline_summary_ta: null,
+      alerts: [
+        {
+          location_name: "Galle to Hambantota",
+          parent_district: null,
+          admin_level: "marine_zone",
+          hazard: "strong_wind",
+          severity: "high",
+          native_level: "Warning / Rough Seas",
+          reason: "Strong winds off Galle to Hambantota.",
+          source_snippet: "Sea areas off the coast extending from Galle to Hambantota",
+          affected_families: null,
+          affected_persons: null,
+          deaths: null,
+          injured: null,
+          missing: null,
+          houses_fully_damaged: null,
+          houses_partially_damaged: null,
+          safety_centers: null,
+          rainfall_mm: null,
+          water_level_m: null,
+        },
+      ],
+    },
+  });
+  assert.equal(coastal2.status, "ingested");
+  assert.deepEqual(
+    deriveMarineAdvisoryScopeKeys(
+      [{ place: allPlaces.find((p) => p.p_code === "LK-SEA-BOB")! }],
+      fishermenText,
+      ""
+    ),
+    ["regional"]
+  );
+
+  const activeAfterCoastalUpdate = await store.queryFilteredAlerts({
+    bulletin_type: "marine_advisory",
+    include_expired: false,
+  });
+  assert.deepEqual(
+    activeAfterCoastalUpdate.map((a) => a.ds_pcode).sort(),
+    ["LK-SEA-BOB", "LK-SEA-GAL-HMB"]
+  );
+
+  // 4. Coordinate-bounded deep sea phrase resolves cleanly to srilankadeepsea without breaking stretches
+  assert.deepEqual(
+    expandMarineZoneTargets("Deep sea areas bounded by 03N-06N and 80E-85E"),
+    ["srilankadeepsea"]
+  );
+  assert.deepEqual(
+    expandMarineZoneTargets("Deep and shallow sea areas off the coast from Pottuvil to Trincomalee via Batticaloa"),
+    ["pottuviltobatticaloa", "batticaloatotrincomalee"]
+  );
+  assert.deepEqual(expandMarineZoneTargets("Southeast Bay of Bengal deep sea"), ["bayofbengal"]);
+
+  // 5. Real data/places.json Bay of Bengal & Arabian Sea boundaries exclude Palk Bay & inland SL/India
+  const realPlaces = loadPlacesFromFile(path.resolve(process.cwd(), "data", "places.json"));
+  const marineAt = (lat: number, lon: number) =>
+    realPlaces
+      .filter((p) => p.admin_level === "marine_zone" && pointInGeometry(lon, lat, p.geometry))
+      .map((p) => p.p_code);
+
+  const palkBayZones = marineAt(9.3, 79.7);
+  assert.ok(palkBayZones.includes("LK-SEA-KKS-MAN"));
+  assert.equal(palkBayZones.includes("LK-SEA-BOB"), false, "Palk Bay must NOT resolve to Bay of Bengal");
+  assert.equal(palkBayZones.includes("LK-SEA-ARB"), false, "Palk Bay must NOT resolve to Arabian Sea");
+
+  const bobSeaZones = marineAt(7.0, 82.5);
+  assert.equal(bobSeaZones.includes("LK-SEA-BOB"), true);
+  assert.equal(bobSeaZones.includes("LK-SEA-ARB"), false);
+
+  const arbSeaZones = marineAt(7.0, 76.0);
+  assert.equal(arbSeaZones.includes("LK-SEA-ARB"), true);
+  assert.equal(arbSeaZones.includes("LK-SEA-BOB"), false);
+
+  // Sri Lanka mainland (Colombo 6.93,79.86; Jaffna 9.7,80.1; Central 7.5,80.6) outside both macro basins
+  assert.equal(marineAt(6.93, 79.86).some((c) => c === "LK-SEA-ARB" || c === "LK-SEA-BOB"), false);
+  assert.equal(marineAt(9.7, 80.1).some((c) => c === "LK-SEA-ARB" || c === "LK-SEA-BOB"), false);
+  assert.equal(marineAt(7.5, 80.6).some((c) => c === "LK-SEA-ARB" || c === "LK-SEA-BOB"), false);
+  store.close();
+});
+
 
 
 

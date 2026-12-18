@@ -641,6 +641,10 @@ export function expandMarineZoneTargets(rawName: string): string[] | null {
     return [...targets];
   }
 
+  if (targets.size === 0 && /\bdeep[-\s]+sea\b/.test(lower)) {
+    targets.add("srilankadeepsea");
+  }
+
   return targets.size > 0 ? [...targets] : null;
 }
 
