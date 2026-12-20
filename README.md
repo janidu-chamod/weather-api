@@ -4,6 +4,60 @@ Node.js 22+, TypeScript, Express 5, and **Turso / libSQL (`@libsql/client`)** se
 
 > **Unofficial Feed & Life-Safety Disclaimer:** This project is an **unofficial automated extraction** from public Sri Lankan government PDF bulletins. It is **not** an official government warning channel and must **not** be used as the sole basis for life-safety or evacuation decisions. Always confirm active warnings directly with the Disaster Management Centre (**DMC — 117**), NBRO, Department of Meteorology, Irrigation Department, or GSMB. Every alert includes `source_url` pointing to the original PDF, and `/v1/alerts/cap` emits `<status>Draft</status>`.
 
+## System Architecture
+
+```mermaid
+---
+config:
+  layout: elk
+  theme: dark
+---
+flowchart LR
+    CRON["Cloudflare Worker<br/>External Cron<br/>(Every 30 min)"]
+    INGEST[["GitHub Actions +<br/>DMC Scraper & PDF<br/>6 Feeds • pdfjs-dist"]]
+
+    ZERO["Zero-LLM Parsers<br/>waterlevel.ts<br/>Hydrology & Tsunami"]
+    LLM["Multi-LLM Failover<br/>Gemini → Groq → OpenRouter<br/>+ PDF Vision Fallback"]
+    SITREP["SitRep Parser<br/>sitrep.ts<br/>District Reconciliation"]
+
+    GUARDS["Place Resolver &<br/>Quality Guards<br/>Bounds • Verify • Diffs"]
+
+    CLIENTS["Web UI / Leaflet Map<br/>Mobile • GIS • CAP<br/>Consumers"]
+    GATEWAY["Vercel Edge CDN +<br/>Express 5 API<br/>CORS • 300 req/m • ETag"]
+
+    ALERTS_API["Alerts & Events (/v1)<br/>/alerts • /summary<br/>/events • /documents"]
+    GEO_API["Geospatial & CAP (/v1)<br/>/point • /geojson<br/>/cap (CAP 1.2 XML)"]
+    STATIC_DOCS["Static UI & Docs<br/>/ • /map • /docs<br/>Scalar OpenAPI"]
+
+    LLMCACHE[("SHA-256 Disk Cache<br/>data/cache/<br/>Zod Schemas")]
+    SPATIAL[("RAM Spatial Data<br/>places.json (~2.5 MB)<br/>414 Polygons")]
+    LRU[("LRU Read Cache<br/>30s TTL • 256 Keys<br/>In-Memory")]
+    DB[("Turso / libSQL DB<br/>+ SQLite WAL Fallback<br/>7 Operational Tables")]
+
+    CRON -->|"workflow_dispatch"| INGEST
+    INGEST --> ZERO
+    INGEST --> LLM
+    INGEST --> SITREP
+
+    LLM <--> LLMCACHE
+    ZERO --> GUARDS
+    LLM --> GUARDS
+    SITREP --> GUARDS
+
+    GUARDS <--> SPATIAL
+    GUARDS -->|"Write Lock + 30d Prune"| DB
+
+    CLIENTS -->|"HTTPS"| GATEWAY
+    GATEWAY --> ALERTS_API
+    GATEWAY --> GEO_API
+    GATEWAY -->|"0 Fn Invocations"| STATIC_DOCS
+
+    GEO_API <--> SPATIAL
+    ALERTS_API <--> LRU
+    GEO_API <--> LRU
+    LRU <-->|"Read-Only Token"| DB
+```
+
 ## API Access, CORS & Caching
 
 - **Interactive docs:** Scalar API Reference at **`/docs`** and OpenAPI 3.0.3 spec at **`/openapi.json`**.
